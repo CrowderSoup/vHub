@@ -119,3 +119,25 @@ def test_allauth_pages_use_the_vhub_layout(client, db, settings):
     settings.SOCIALACCOUNT_PROVIDERS = POCKET_ID
     html = client.get("/accounts/oidc/pocketid/login/").content.decode()
     assert "auth-card" in html
+
+
+def test_accept_locks_without_an_outer_join(household, adult, django_user_model):
+    """Postgres refuses FOR UPDATE on the nullable side of an outer join,
+    which broke Avery's first sign-in. CI runs this on Postgres."""
+    from apps.households.invites import accept
+
+    avery = avery_row(household)
+    invite = HouseholdInvite.objects.create(household=household, member=avery, display_name="Avery", email="a@example.com", role="admin")
+    user = django_user_model.objects.create_user("averyquinn", email="a@example.com")
+    assert accept(invite, user) == avery
+
+
+def test_a_failed_join_never_stops_sign_in(household, django_user_model, monkeypatch):
+    from apps.households import invites
+
+    def boom(user):
+        raise RuntimeError("database said no")
+
+    monkeypatch.setattr(invites, "accept_by_email", boom)
+    user = django_user_model.objects.create_user("z", email="z@example.com")
+    user_logged_in.send(sender=user.__class__, request=None, user=user)  # doesn't raise

@@ -99,7 +99,9 @@ def send_invite_email(request, invite: HouseholdInvite) -> bool:
 @transaction.atomic
 def accept(invite: HouseholdInvite, user) -> HouseholdMember:
     """Put `user` in the invite's household. Safe to call twice."""
-    invite = HouseholdInvite.objects.select_for_update().select_related("member").get(pk=invite.pk)
+    # Lock only the invite row. select_related("member") here would be an
+    # outer join (member is nullable), which Postgres won't lock FOR UPDATE.
+    invite = HouseholdInvite.objects.select_for_update().get(pk=invite.pk)
     existing = HouseholdMember.objects.filter(household_id=invite.household_id, user=user).first()
     if existing is not None:
         member = existing
