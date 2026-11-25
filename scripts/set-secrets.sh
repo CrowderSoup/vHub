@@ -8,6 +8,9 @@
 #   KAMAL_REGISTRY_PASSWORD, POCKET_ID_CLIENT_ID, POCKET_ID_CLIENT_SECRET, VTODO_API_TOKEN,
 #   VJOURNAL_API_TOKEN
 # Filled in for you when unset:
+#   KAMAL_REGISTRY_PASSWORD from FORGEJO_KAMAL_REGISTRY_PASSWORD if that's set: the
+#                          registry is Forgejo's, and plain KAMAL_REGISTRY_PASSWORD
+#                          may be another registry's
 #   CROWDER_CLOUD_SSH_KEY  from ~/.ssh/crowder-cloud
 #   DATABASE_URL           the vhub pool's URI, from crowder-cloud's Terraform output
 #                          (CROWDER_CLOUD_DIR, default ~/Projects/github.com/CrowderSoup/crowder-cloud)
@@ -18,6 +21,9 @@ REPO=CrowderSoup/vHub
 API=https://git.crowdersoup.com/api/v1/repos/$REPO/actions/secrets
 TOKEN=$(cat "${FORGEJO_TOKEN_FILE:-$HOME/.config/forgejo/token}")
 
+if [ -n "${FORGEJO_KAMAL_REGISTRY_PASSWORD:-}" ]; then
+  KAMAL_REGISTRY_PASSWORD=$FORGEJO_KAMAL_REGISTRY_PASSWORD
+fi
 if [ -z "${CROWDER_CLOUD_SSH_KEY:-}" ] && [ -r "$HOME/.ssh/crowder-cloud" ]; then
   CROWDER_CLOUD_SSH_KEY=$(cat "$HOME/.ssh/crowder-cloud")
 fi
