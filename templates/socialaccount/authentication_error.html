@@ -1,0 +1,7 @@
+{% extends "accounts/_auth.html" %}
+{% block title %}Couldn't sign in · vHub{% endblock %}
+{% block card %}
+  <h1>That didn't work</h1>
+  <p class="muted">Signing in with Pocket ID didn't finish. It may have timed out, or been cancelled.</p>
+  <a class="button primary wide" href="{% url 'login' %}">Try again</a>
+{% endblock %}

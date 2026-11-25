@@ -93,3 +93,58 @@ class HouseholdList(models.Model):
 
     def __str__(self):
         return self.title_override or str(self.vjournal_list_id)
+
+
+def _invite_token():
+    import secrets
+
+    return secrets.token_urlsafe(24)
+
+
+def _invite_expiry():
+    import datetime as dt
+
+    from django.utils import timezone
+
+    return timezone.now() + dt.timedelta(days=14)
+
+
+class HouseholdInvite(models.Model):
+    """An adult invited by email. They join when they sign in with Pocket ID,
+    either because their Pocket ID email matches or because they came in
+    through the invite link (apps/households/invites.py)."""
+
+    household = models.ForeignKey(Household, on_delete=models.CASCADE, related_name="invites")
+    # The member row they'll take over (e.g. one made by seed_cpu), or a new one.
+    member = models.ForeignKey(HouseholdMember, on_delete=models.CASCADE, null=True, blank=True, related_name="invites")
+    display_name = models.CharField(max_length=40)
+    email = models.EmailField()
+    role = models.CharField(max_length=10, choices=HouseholdMember.Role.choices, default=HouseholdMember.Role.MEMBER)
+    token = models.CharField(max_length=64, unique=True, default=_invite_token)
+    invited_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(default=_invite_expiry)
+    emailed_at = models.DateTimeField(null=True, blank=True)
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    accepted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.email} → {self.household}"
+
+    @property
+    def is_open(self):
+        from django.utils import timezone
+
+        return self.accepted_at is None and self.expires_at > timezone.now()
+
+    @property
+    def inviter_name(self):
+        user = self.invited_by
+        if user is None:
+            return "Someone"
+        return user.first_name or user.get_full_name() or user.get_username()

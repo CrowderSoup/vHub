@@ -1,0 +1,9 @@
+{% extends "accounts/_auth.html" %}
+{% block title %}Sign in · vHub{% endblock %}
+{% block card %}
+  <h1>Sign in</h1>
+  <p class="muted">Continue to {{ provider.name }} to sign in to vHub.</p>
+  <form method="post">{% csrf_token %}
+    <button class="button primary wide" type="submit">Continue to {{ provider.name }}</button>
+  </form>
+{% endblock %}

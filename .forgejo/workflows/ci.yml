@@ -50,6 +50,8 @@ jobs:
       VUPLOAD_APP_KEY: ${{ secrets.VUPLOAD_APP_KEY }}
       # Optional: empty keeps the lists on the fixture.
       VJOURNAL_API_TOKEN: ${{ secrets.VJOURNAL_API_TOKEN }}
+      # Optional: empty means invites show a link to copy instead of emailing.
+      EMAIL_HOST_PASSWORD: ${{ secrets.EMAIL_HOST_PASSWORD }}
       # Optional: empty sends nothing to GlitchTip or Pyroscope.
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
       PYROSCOPE_PASSWORD: ${{ secrets.PYROSCOPE_PASSWORD }}
@@ -110,6 +112,7 @@ jobs:
           VTODO_API_TOKEN=$VTODO_API_TOKEN
           VUPLOAD_APP_KEY=$VUPLOAD_APP_KEY
           VJOURNAL_API_TOKEN=$VJOURNAL_API_TOKEN
+          EMAIL_HOST_PASSWORD=$EMAIL_HOST_PASSWORD
           SENTRY_DSN=$SENTRY_DSN
           PYROSCOPE_PASSWORD=$PYROSCOPE_PASSWORD
           SECRETS

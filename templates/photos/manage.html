@@ -2,10 +2,8 @@
 {% block title %}Photos · vHub{% endblock %}
 {% block body %}
 <main class="page">
-  <header class="page-head">
-    <h1>Slideshow photos</h1>
-    <a href="{% url 'hub:home' %}">Hub</a>
-  </header>
+  {% include "_account_nav.html" %}
+  <header class="page-head"><h1>Slideshow photos</h1></header>
   {% for message in messages %}<p class="notice {{ message.tags }}" role="status">{{ message }}</p>{% endfor %}
   <form class="upload" method="post" enctype="multipart/form-data" data-upload>
     {% csrf_token %}

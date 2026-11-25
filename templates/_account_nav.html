@@ -1,0 +1,7 @@
+{# Phone pages' header links and sign-out. #}
+<nav class="account-nav" aria-label="vHub">
+  <a href="{% url 'hub:home' %}">Hub</a>
+  <a href="{% url 'photos:manage' %}"{% if request.resolver_match.url_name == "manage" %} aria-current="page"{% endif %}>Photos</a>
+  <a href="{% url 'household' %}"{% if request.resolver_match.url_name == "household" %} aria-current="page"{% endif %}>Household</a>
+  <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit">Sign out</button></form>
+</nav>

@@ -224,3 +224,64 @@ body.idle.is-night .idle-clock, body.idle.is-night .idle-date { color: #5d6670; 
   .chores { grid-template-columns: 1fr; }
   .idle-clock { font-size: 4rem; }
 }
+
+/* Signing in, invites, and allauth's pages */
+body.auth {
+  min-height: 100dvh;
+  background:
+    radial-gradient(1200px 500px at 50% -10%, var(--teal-soft), transparent 70%),
+    var(--paper);
+}
+.auth-wrap { min-height: 100dvh; display: grid; place-content: center; padding: 32px var(--gutter); gap: 16px; }
+.auth-card {
+  width: min(26rem, calc(100vw - 2 * var(--gutter)));
+  padding: 32px 28px 28px; border-radius: 24px;
+  background: var(--card); box-shadow: var(--shadow-md); border: 1px solid var(--line-soft);
+}
+.auth-mark { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; font-size: 1.5rem; font-weight: 800; }
+.auth-mark img { border-radius: 14px; }
+.auth-card h1 { font-size: 1.6rem; margin: 0 0 6px; }
+.auth-card p { margin: 0 0 20px; }
+.auth-card form { margin: 0; }
+.auth-foot { text-align: center; font-size: 0.85rem; margin: 0; }
+.button.wide { width: 100%; min-height: 52px; font-size: 1.05rem; }
+/* allauth's own pages render plain elements; give them the same feel. */
+.allauth h1 { font-size: 1.6rem; margin: 0 0 10px; }
+.allauth button, .allauth input[type=submit] {
+  width: 100%; min-height: 52px; margin-top: 12px; border: 0; border-radius: 999px;
+  background: var(--teal); color: var(--on-teal); font: inherit; font-weight: 700; cursor: pointer;
+}
+.allauth input:not([type=submit]):not([type=hidden]), .field input, .field select {
+  width: 100%; min-height: 48px; padding: 0 14px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--paper-2); color: var(--ink); font: inherit;
+}
+.allauth a { color: var(--teal); }
+
+/* Phone pages: header nav, household */
+.account-nav { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin: 0 0 20px; }
+.account-nav a, .account-nav button {
+  min-height: 40px; padding: 0 14px; display: inline-flex; align-items: center; border-radius: 999px;
+  color: var(--ink-soft); text-decoration: none; font: inherit; font-weight: 700; background: none; border: 0; cursor: pointer;
+}
+.account-nav a[aria-current="page"] { background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm); }
+.account-nav form { margin: 0 0 0 auto; }
+.page h2 { font-size: 1.15rem; margin: 28px 0 10px; }
+.card { background: var(--card); border-radius: 18px; padding: 18px; box-shadow: var(--shadow-sm); }
+.members { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.member { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 14px 16px; border-radius: 16px; background: var(--card); box-shadow: var(--shadow-sm); }
+.member-text { display: flex; flex-direction: column; flex: 1; min-width: 10rem; }
+.member-name { font-weight: 800; }
+.role { font-weight: 600; font-size: 0.8rem; color: var(--ink-soft); margin-left: 6px; }
+.member-status { font-size: 0.9rem; }
+.member form { margin: 0; }
+.button.small { min-height: 40px; padding: 0 16px; font-size: 0.9rem; }
+.invite-inline { flex-basis: 100%; }
+.invite-inline[open] summary { display: none; }
+.invite-inline:not([open]) { flex-basis: auto; }
+.invite-inline summary { list-style: none; }
+.invite-inline summary::-webkit-details-marker { display: none; }
+.invite-form { display: grid; gap: 12px; margin-top: 4px; }
+.field { display: grid; gap: 6px; font-size: 0.9rem; font-weight: 600; color: var(--ink-soft); }
+.invite-link p { margin: 0 0 10px; }
+.copy-row { display: flex; gap: 8px; margin-bottom: 10px; }
+.copy-row input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper-2); color: var(--ink); font: inherit; font-size: 0.85rem; }

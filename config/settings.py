@@ -199,6 +199,23 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
 DATA_UPLOAD_MAX_NUMBER_FILES = 40
 
+# Invites go out by email (apps/households/invites.py). Production uses Zoho,
+# as vTodo does; without EMAIL_HOST_PASSWORD nothing is sent and the
+# Household page shows the invite link to copy instead.
+EMAIL_BACKEND = env("EMAIL_BACKEND", default="django.core.mail.backends.console.EmailBackend")
+EMAIL_HOST = env("EMAIL_HOST", default="")
+EMAIL_PORT = env.int("EMAIL_PORT", default=465)
+EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_SSL = env.bool("EMAIL_USE_SSL", default=False)
+EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=False)
+EMAIL_TIMEOUT = 10
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="vHub <noreply@localhost>")
+SERVER_EMAIL = DEFAULT_FROM_EMAIL
+EMAIL_ENABLED = env.bool(
+    "EMAIL_ENABLED", default=not EMAIL_BACKEND.endswith("smtp.EmailBackend") or bool(EMAIL_HOST_PASSWORD)
+)
+
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
