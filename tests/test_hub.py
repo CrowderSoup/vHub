@@ -136,3 +136,14 @@ def test_seed_cpu(db, django_user_model):
     user.refresh_from_db()
     assert user.is_staff and user.is_superuser
     assert household.lists.count() == 2
+
+
+def test_login_posts_straight_to_pocket_id(client, db, settings):
+    settings.SOCIALACCOUNT_PROVIDERS = {
+        "openid_connect": {"APPS": [{"provider_id": "pocketid", "name": "Pocket ID", "client_id": "x", "secret": "y",
+                                     "settings": {"server_url": "https://id.example.test"}}]}
+    }
+    html = client.get("/login/?next=/hub/").content.decode()
+    # A POST form (with CSRF), not a link: a GET lands on allauth's unstyled confirm page.
+    assert 'method="post" action="/accounts/oidc/pocketid/login/?next=%2Fhub%2F"' in html
+    assert "csrfmiddlewaretoken" in html
