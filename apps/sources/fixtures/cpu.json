@@ -1,0 +1,54 @@
+{
+  "_about": "A made-up household. Due dates are days from today (due_offset) so the prototype always has something due. The people, chores and lists are all invented.",
+  "workspace_id": 4,
+  "chore_project_ids": [1],
+  "statuses": [
+    {"slug": "backlog", "name": "Backlog", "is_done": false},
+    {"slug": "todo", "name": "To Do", "is_done": false},
+    {"slug": "in_progress", "name": "In Progress", "is_done": false},
+    {"slug": "done", "name": "Done", "is_done": true}
+  ],
+  "assignees": [
+    {"id": 1, "name": "CrowderSoup"},
+    {"id": 3, "name": "Avery Jones"},
+    {"id": 4, "name": "Eloise Jones"},
+    {"id": 5, "name": "Rosa Jones"}
+  ],
+  "tasks": [
+    {"id": 490, "title": "Sweep the porch (quick)", "status": "backlog", "project": 1, "assignee": null, "due_offset": -2, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 523, "title": "Clean the fish tank (glass + filter)", "status": "backlog", "project": 1, "assignee": null, "due_offset": -1, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 491, "title": "Sweep the porch (deep)", "status": "backlog", "project": 1, "assignee": null, "due_offset": 1, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 534, "title": "Water the plants", "status": "backlog", "project": 1, "assignee": null, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "due_date"},
+    {"id": 453, "title": "Dust the shelves", "status": "todo", "project": 1, "assignee": 1, "due_offset": -2, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 9001, "title": "Make your bed", "status": "todo", "project": 1, "assignee": 4, "due_offset": 0, "recurrence_days": 1, "recurrence_from": "due_date"},
+    {"id": 9002, "title": "Unload the dishwasher", "status": "todo", "project": 1, "assignee": 4, "due_offset": 0, "recurrence_days": 1, "recurrence_from": "due_date"},
+    {"id": 9003, "title": "Make your bed", "status": "todo", "project": 1, "assignee": 5, "due_offset": 0, "recurrence_days": 1, "recurrence_from": "due_date"},
+    {"id": 9004, "title": "Tidy your room", "status": "todo", "project": 1, "assignee": 5, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 9005, "title": "Put laundry away", "status": "done", "project": 1, "assignee": 5, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "completion", "completed_today": true},
+    {"id": 9006, "title": "Plan this week's dinners", "status": "todo", "project": 1, "assignee": 3, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "due_date"}
+  ],
+  "lists": [
+    {
+      "id": "aaaaaaaa-0000-4000-8000-000000000001",
+      "title": "Grocery List",
+      "items": [
+        {"id": "g1", "text": "Milk", "checked": false},
+        {"id": "g2", "text": "Bananas", "checked": false},
+        {"id": "g3", "text": "Tortillas", "checked": false},
+        {"id": "g4", "text": "Eggs", "checked": true},
+        {"id": "g5", "text": "Shredded cheese", "checked": true},
+        {"id": "g6", "text": "Apples", "checked": true},
+        {"id": "g7", "text": "Bread", "checked": true}
+      ]
+    },
+    {
+      "id": "aaaaaaaa-0000-4000-8000-000000000002",
+      "title": "Costco",
+      "items": [
+        {"id": "c1", "text": "Paper towels", "checked": false},
+        {"id": "c2", "text": "Chicken thighs", "checked": true},
+        {"id": "c3", "text": "Coffee beans", "checked": true}
+      ]
+    }
+  ]
+}

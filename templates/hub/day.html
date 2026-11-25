@@ -1,0 +1,27 @@
+{% extends "hub/_hub_base.html" %}
+{% load hub %}
+{% block title %}{{ tile.name }} · vHub{% endblock %}
+{% block hub_title %}<span class="avatar small" style="--who: {{ tile.color }}">{{ tile.initial }}</span> {{ tile.name }}{% endblock %}
+{% block main %}
+<section class="day" style="--who: {{ tile.color }}" data-day>
+  {% if tile.chores %}
+  <div class="chores">
+    {% for chore in tile.chores %}
+    <button type="button" class="chore{% if chore.done %} is-done{% endif %}"
+            {% if chore.done %}disabled{% else %}data-chore="{{ chore.id }}" data-url="{% url 'hub:complete-chore' chore.id %}"{% endif %}>
+      <span class="check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg></span>
+      <span class="chore-text">
+        <span class="chore-title">{{ chore.title }}</span>
+        {% with sub=chore|chore_subtitle:today %}{% if sub %}<span class="chore-sub">{{ sub }}</span>{% endif %}{% endwith %}
+      </span>
+    </button>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <div class="celebrate" data-celebrate {% if not tile.all_done %}hidden{% endif %}>
+    <div class="burst" aria-hidden="true">{% for i in "123456789012" %}<i></i>{% endfor %}</div>
+    <p>All done, {{ tile.name }}!</p>
+  </div>
+  {% if not tile.chores %}<p class="empty">Nothing to do today.</p>{% endif %}
+</section>
+{% endblock %}

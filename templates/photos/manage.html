@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Photos · vHub{% endblock %}
+{% block body %}
+<main class="page">
+  <header class="page-head">
+    <h1>Slideshow photos</h1>
+    <a href="{% url 'hub:home' %}">Hub</a>
+  </header>
+  {% for message in messages %}<p class="notice {{ message.tags }}" role="status">{{ message }}</p>{% endfor %}
+  <form class="upload" method="post" enctype="multipart/form-data" data-upload>
+    {% csrf_token %}
+    <label class="button primary">
+      Add photos
+      <input type="file" name="photos" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif" multiple required hidden onchange="this.form.requestSubmit()">
+    </label>
+    <p class="muted">Up to {{ max_mb }} MB each. vHub keeps a smaller copy for the kitchen screen, without location or camera details, and doesn't keep the original.</p>
+    <p class="muted uploading" hidden>Uploading…</p>
+  </form>
+  <ul class="photo-grid">
+    {% for photo in photos %}
+    <li class="{% if photo.is_hidden %}is-hidden{% endif %}">
+      <img src="{% url 'photos:image' photo.pk %}" alt="" loading="lazy" width="{{ photo.width }}" height="{{ photo.height }}">
+      {% if photo.can_change %}
+      <div class="photo-actions">
+        <form method="post" action="{% url 'photos:toggle-hidden' photo.pk %}">{% csrf_token %}<button>{% if photo.is_hidden %}Show{% else %}Hide{% endif %}</button></form>
+        <form method="post" action="{% url 'photos:delete' photo.pk %}" onsubmit="return confirm('Delete this photo?')">{% csrf_token %}<button class="danger">Delete</button></form>
+      </div>
+      {% endif %}
+    </li>
+    {% empty %}
+    <li class="muted empty">No photos yet.</li>
+    {% endfor %}
+  </ul>
+</main>
+<script>
+  document.querySelector("[data-upload]").addEventListener("submit", (e) => {
+    e.target.querySelector(".uploading").hidden = false;
+  });
+</script>
+{% endblock %}

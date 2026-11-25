@@ -1,0 +1,38 @@
+{% extends "hub/_hub_base.html" %}
+{% block title %}{{ household.name }} · vHub{% endblock %}
+{% block main %}
+<section class="tiles" aria-label="Today's chores">
+  {% for tile in tiles %}
+  <a class="tile{% if tile.all_done %} is-complete{% endif %}" style="--who: {{ tile.color }}"
+     href="{% if tile.member %}{% url 'hub:day' tile.member.pk %}{% else %}{% url 'hub:day-everyone' %}{% endif %}">
+    <span class="avatar">{{ tile.initial }}</span>
+    <span class="tile-name">{{ tile.name }}</span>
+    {% if tile.total %}
+      <span class="progress" role="img" aria-label="{{ tile.done_count }} of {{ tile.total }} done"><span style="width: {{ tile.percent }}%"></span></span>
+      <span class="tile-next">{% if tile.all_done %}All done!{% else %}{{ tile.next_chore.title }}{% endif %}</span>
+      <span class="tile-count">{{ tile.done_count }}/{{ tile.total }}</span>
+    {% else %}
+      <span class="tile-next muted">Nothing today</span>
+    {% endif %}
+  </a>
+  {% endfor %}
+</section>
+
+<div class="home-lower">
+  <section class="agenda" aria-label="Today">
+    <h2>Today</h2>
+    <p class="muted">The family calendar arrives in Phase 1.</p>
+  </section>
+  <section class="list-cards" aria-label="Lists">
+    {% for lst in lists %}
+    <a class="list-card" href="{% url 'hub:list' lst.id %}">
+      <h2>{{ lst.title }} <span class="count">{{ lst.open_items|length }}</span></h2>
+      <ul>
+        {% for item in lst.open_items|slice:":4" %}<li>{{ item.text }}</li>{% empty %}<li class="muted">Empty. Tap to add.</li>{% endfor %}
+        {% if lst.open_items|length > 4 %}<li class="muted">+{{ lst.open_items|length|add:"-4" }} more</li>{% endif %}
+      </ul>
+    </a>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

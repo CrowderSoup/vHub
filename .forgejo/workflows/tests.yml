@@ -1,0 +1,30 @@
+name: tests
+
+on:
+  push:
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: docker
+    container:
+      image: python:3.13-bookworm
+    timeout-minutes: 15
+    env:
+      UV_VERSION: 0.12.24
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        run: pip install --no-cache-dir "uv==$UV_VERSION"
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Check for missing migrations
+        run: uv run python manage.py makemigrations --check --dry-run
+      - name: Tests
+        run: uv run pytest -q

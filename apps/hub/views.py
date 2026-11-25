@@ -1,0 +1,155 @@
+import logging
+
+from django.conf import settings
+from django.http import Http404, HttpResponse
+from django.shortcuts import render
+from django.views.decorators.http import require_POST
+
+from apps.households.access import household_required
+from apps.photos.models import SlideshowConfig, SlideshowPhoto
+from apps.sources import SourceError, get_source
+
+from .state import EVERYONE, tiles_for, today_for, visible_lists
+
+log = logging.getLogger(__name__)
+
+
+def _hub_context(request, **extra):
+    config = SlideshowConfig.for_household(request.household)
+    return {
+        "household": request.household,
+        "idle_after": int(request.GET.get("idle", 0)) or config.idle_after_seconds,
+        "undo_seconds": settings.CHORE_UNDO_SECONDS,
+        **extra,
+    }
+
+
+def _chores(request):
+    """Today's chores, or [] and an error message if vTodo didn't answer."""
+    today = today_for(request.household)
+    try:
+        return today, get_source().chores(request.household, today), ""
+    except SourceError as exc:
+        log.warning("chores unavailable: %s", exc)
+        return today, [], "Couldn't reach vTodo. Chores will be back shortly."
+
+
+@household_required
+def home(request):
+    source = get_source()
+    today, chores, error = _chores(request)
+    try:
+        lists = visible_lists(request.household, source)
+    except SourceError as exc:
+        log.warning("lists unavailable: %s", exc)
+        lists = []
+    tiles = tiles_for(request.household, chores)
+    return render(
+        request,
+        "hub/home.html",
+        _hub_context(request, today=today, tiles=tiles, lists=lists, error=error, screen="home"),
+    )
+
+
+@household_required
+def day(request, member_id=None):
+    today, chores, error = _chores(request)
+    tiles = tiles_for(request.household, chores)
+    key = str(member_id) if member_id is not None else EVERYONE
+    tile = next((t for t in tiles if t.key == key), None)
+    if tile is None:
+        member = request.household.members.filter(pk=member_id).first() if member_id else None
+        if member is None and key != EVERYONE:
+            raise Http404()
+        # A person (or Everyone) with nothing due today.
+        from .state import Tile
+
+        tile = (
+            Tile(str(member.pk), member.display_name, member.initial, member.color, [], member)
+            if member
+            else Tile(EVERYONE, "Everyone", "★", "#6E7A86", [])
+        )
+    return render(
+        request,
+        "hub/day.html",
+        _hub_context(request, today=today, tile=tile, error=error, screen="day"),
+    )
+
+
+@require_POST
+@household_required
+def complete_chore(request, task_id):
+    """Called when a tap's Undo window has run out, so it's final: the
+    hub never reopens a chore (a recurring one has spawned its next copy)."""
+    today, chores, _ = _chores(request)
+    if not any(c.id == task_id for c in chores):
+        # Not one of this household's chores for today (or already gone).
+        raise Http404()
+    try:
+        get_source().complete_chore(request.household, task_id)
+    except SourceError as exc:
+        log.error("couldn't complete chore %s: %s", task_id, exc)
+        return HttpResponse("vTodo didn't take it. Try again.", status=502)
+    return HttpResponse(status=204)
+
+
+def _find_list(request, list_id):
+    source = get_source()
+    lists = visible_lists(request.household, source)
+    current = next((lst for lst in lists if lst.id == str(list_id)), None)
+    if current is None:
+        raise Http404()
+    return source, lists, current
+
+
+@household_required
+def list_detail(request, list_id):
+    try:
+        _, lists, current = _find_list(request, list_id)
+    except SourceError as exc:
+        log.warning("lists unavailable: %s", exc)
+        raise Http404() from exc
+    return render(
+        request,
+        "hub/list.html",
+        _hub_context(request, lists=lists, current=current, screen="list"),
+    )
+
+
+@require_POST
+@household_required
+def add_item(request, list_id):
+    source, lists, current = _find_list(request, list_id)
+    text = (request.POST.get("text") or "").strip()[:200]
+    error = ""
+    if text:
+        try:
+            source.add_to_list(request.household, current.id, text)
+        except SourceError as exc:
+            log.error("couldn't add to list %s: %s", list_id, exc)
+            error = "That didn't save. Try again."
+        _, lists, current = _find_list(request, list_id)
+    return render(request, "hub/_list_body.html", {"current": current, "error": error})
+
+
+@household_required
+def idle(request):
+    config = SlideshowConfig.for_household(request.household)
+    photos = list(
+        SlideshowPhoto.objects.filter(household=request.household, is_hidden=False).order_by("-created_at")
+    )
+    today, chores, _ = _chores(request)
+    next_up = next((c for c in chores if not c.done), None)
+    return render(
+        request,
+        "hub/idle.html",
+        _hub_context(
+            request,
+            config=config,
+            photos=photos,
+            night=config.is_night(request.household),
+            next_up=next_up,
+            open_count=sum(1 for c in chores if not c.done),
+            screen="idle",
+        ),
+    )
