@@ -147,3 +147,8 @@ def test_login_posts_straight_to_pocket_id(client, db, settings):
     # A POST form (with CSRF), not a link: a GET lands on allauth's unstyled confirm page.
     assert 'method="post" action="/accounts/oidc/pocketid/login/?next=%2Fhub%2F"' in html
     assert "csrfmiddlewaretoken" in html
+
+
+def test_hub_links_to_the_household_page(signed_in):
+    html = signed_in.get("/hub/").content.decode()
+    assert 'class="hub-menu" href="/household/"' in html

@@ -7,6 +7,8 @@
     {% if screen != "home" %}<a class="hub-back" href="{% url 'hub:home' %}" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></a>{% endif %}
     <div class="hub-clock"><span data-clock>{% now "g:i" %}</span><small data-date>{% now "l, F j" %}</small></div>
     <div class="hub-title">{% block hub_title %}{{ household.name }}{% endblock %}</div>
+    {# The way to the phone pages (Household: invites, sign out; Photos). Paired kitchen screens hide it in Phase 1. #}
+    <a class="hub-menu" href="{% url 'household' %}" aria-label="Household, photos and settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg></a>
   </header>
   <main id="main" class="hub-main"
         hx-get="{{ request.get_full_path }}" hx-trigger="every 30s" data-refresh
