@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.kamal/secrets
+db.sqlite3
+staticfiles/
+var/
+.pytest_cache/
+.ruff_cache/
