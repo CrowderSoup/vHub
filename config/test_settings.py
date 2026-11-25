@@ -17,6 +17,7 @@ SECURE_HSTS_SECONDS = 0
 ALLOWED_HOSTS = ["testserver", "localhost"]
 HUB_SOURCE = "fixture"
 VTODO_API_TOKEN = ""
+VJOURNAL_API_TOKEN = ""
 VUPLOAD_URL = ""
 VUPLOAD_APP_KEY = ""
 PHOTO_LOCAL_DIR = Path(tempfile.mkdtemp(prefix="vhub-photos-"))
