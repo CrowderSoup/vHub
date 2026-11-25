@@ -13,6 +13,20 @@ jobs:
     # own Python 3.13.
     runs-on: docker
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: vhub
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # Postgres, as in production: SQLite allows things Postgres refuses.
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/vhub
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
