@@ -21,3 +21,5 @@ VJOURNAL_API_TOKEN = ""
 VUPLOAD_URL = ""
 VUPLOAD_APP_KEY = ""
 PHOTO_LOCAL_DIR = Path(tempfile.mkdtemp(prefix="vhub-photos-"))
+EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+EMAIL_ENABLED = True

@@ -1,0 +1,7 @@
+{% extends "accounts/_auth.html" %}
+{% block title %}Invite expired · vHub{% endblock %}
+{% block card %}
+  <h1>This invite has ended</h1>
+  <p class="muted">It was used already, cancelled, or it's more than two weeks old. Ask for a new one, or sign in if you've already joined.</p>
+  <a class="button primary wide" href="{% url 'login' %}">Sign in</a>
+{% endblock %}

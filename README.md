@@ -14,6 +14,7 @@ the idle photo slideshow, which stores its photos in vUpload.
 | List | `/hub/lists/<vjournal list id>/` | Open items, an Add box, and quick-add chips from checked items (re-adding unchecks) |
 | Idle | `/hub/idle/` | Photos, clock, Next up. Shown after `idle_after_seconds` without a touch; a dim clock at night |
 | Photos | `/photos/` | Adults add, hide and delete slideshow photos from a phone |
+| Household | `/household/` | Who's in it; admins invite adults by email (they join when they sign in with Pocket ID) |
 
 ## How it works
 

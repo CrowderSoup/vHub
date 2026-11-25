@@ -1,16 +1,19 @@
-{% extends "base.html" %}
+{% extends "accounts/_auth.html" %}
 {% block title %}Sign in · vHub{% endblock %}
-{% block body %}
-<main class="page narrow center">
-  <h1>vHub</h1>
-  <p class="muted">The family hub.</p>
+{% block card %}
+  {% if invite %}
+    <h1>Join {{ invite.household.name }}</h1>
+    <p class="muted">{{ invite.inviter_name }} invited you to {{ invite.household.name }} on vHub: chores, lists and photos for the family screen. Sign in to join.</p>
+  {% else %}
+    <h1>Sign in</h1>
+    <p class="muted">Chores, lists and photos for the family screen.</p>
+  {% endif %}
   {% if configured %}
-    {# allauth starts a sign-in only on POST; a GET shows its own bare "Continue" page. #}
+    {# allauth starts a sign-in only on POST; a GET shows its own "Continue" page. #}
     <form method="post" action="{{ start_url }}">{% csrf_token %}
-      <button class="button primary" type="submit">Sign in with Pocket ID</button>
+      <button class="button primary wide" type="submit">Sign in with Pocket ID</button>
     </form>
   {% else %}
     <p>Sign-in isn't set up here (POCKET_ID_* settings). For local development, use <code>manage.py createsuperuser</code> and <a href="/admin/login/?next=/hub/">the admin sign-in</a>.</p>
   {% endif %}
-</main>
 {% endblock %}

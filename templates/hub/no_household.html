@@ -1,8 +1,7 @@
-{% extends "base.html" %}
-{% block body %}
-<main class="page narrow">
+{% extends "accounts/_auth.html" %}
+{% block title %}No household · vHub{% endblock %}
+{% block card %}
   <h1>No household yet</h1>
-  <p>You're signed in as {{ request.user.get_username }}, but you're not an adult member of a household. Ask whoever set up vHub to add you.</p>
-  <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="button">Sign out</button></form>
-</main>
+  <p class="muted">You're signed in as {{ request.user.get_full_name|default:request.user.get_username }}, but you're not in a household. Ask whoever runs yours to invite you, at the email address you use for Pocket ID.</p>
+  <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="button wide" type="submit">Sign out</button></form>
 {% endblock %}

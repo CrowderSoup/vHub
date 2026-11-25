@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% load static %}
+{# The look for signing in: our login page, invites, and every page allauth shows (allauth/layouts/base.html). #}
+{% block body_class %}auth{% endblock %}
+{% block body %}
+<main class="auth-wrap">
+  <div class="auth-card">
+    <div class="auth-mark"><img src="{% static 'hub/favicon.svg' %}" alt="" width="56" height="56"><span>vHub</span></div>
+    {% for message in messages %}<p class="notice {{ message.tags }}" role="status">{{ message }}</p>{% endfor %}
+    {% block card %}{% endblock %}
+  </div>
+  <p class="auth-foot muted">The family hub, part of vSuite.</p>
+</main>
+{% endblock %}

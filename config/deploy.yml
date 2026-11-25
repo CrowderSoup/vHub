@@ -42,6 +42,14 @@ env:
     # docs/database-users.md). Remove it to connect directly.
     DATABASE_PORT: "25061"
     POCKET_ID_URL: https://id.crowdersoup.com
+    # Invite emails, through Zoho as vTodo sends. Off (the Household page
+    # shows the link to copy) while EMAIL_HOST_PASSWORD is empty.
+    EMAIL_BACKEND: django.core.mail.backends.smtp.EmailBackend
+    EMAIL_HOST: smtppro.zoho.com
+    EMAIL_PORT: "465"
+    EMAIL_USE_SSL: "True"
+    EMAIL_HOST_USER: aaron@crowder.cloud
+    DEFAULT_FROM_EMAIL: vHub <aaron@crowder.cloud>
     # Chores from vTodo (VTODO_API_TOKEN below), lists from vJournal
     # (VJOURNAL_API_TOKEN; empty keeps them on the fixture).
     HUB_SOURCE: live
@@ -64,6 +72,8 @@ env:
     - VTODO_API_TOKEN
     # The token of a vJournal agent ("vHub", on vJournal's Agents page)
     - VJOURNAL_API_TOKEN
+    # Zoho app password for aaron@crowder.cloud (the same one vTodo uses)
+    - EMAIL_HOST_PASSWORD
     # `kamal app exec --reuse "/vupload apps create vhub --max-file 5MiB --max-owner 1GiB --types image/webp"` in the vUpload repo
     - VUPLOAD_APP_KEY
     # GlitchTip DSN for the "vhub" project (errors.crowder.cloud)

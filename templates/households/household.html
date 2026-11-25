@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ household.name }} · vHub{% endblock %}
+{% block body %}
+<main class="page">
+  {% include "_account_nav.html" %}
+  <header class="page-head"><h1>{{ household.name }}</h1></header>
+  {% for message in messages %}<p class="notice {{ message.tags }}" role="status">{{ message }}</p>{% endfor %}
+
+  {% if new_link %}
+  <div class="card invite-link">
+    <p><strong>Invite link for {{ new_link_invite.display_name }}</strong>{% if not email_enabled %} (email isn't set up here, so send it yourself){% endif %}</p>
+    <div class="copy-row">
+      <input type="text" readonly value="{{ new_link }}" aria-label="Invite link" data-copy-source>
+      <button class="button" type="button" data-copy>Copy</button>
+    </div>
+    <p class="muted">Works for two weeks. They sign in with Pocket ID and they're in.</p>
+  </div>
+  {% endif %}
+
+  <h2>People</h2>
+  <ul class="members">
+    {% for m in members %}
+    <li class="member" style="--who: {{ m.color }}">
+      <span class="avatar small">{{ m.initial }}</span>
+      <div class="member-text">
+        <span class="member-name">{{ m.display_name }} <span class="role">{{ m.get_role_display }}</span></span>
+        <span class="muted member-status">
+          {% if m.user %}Signed in as {{ m.user.email|default:m.user.get_username }}
+          {% elif m.role == "kid" %}Uses the kitchen screen
+          {% elif m.pending %}Invited {{ m.pending.email }}{% if m.pending.emailed_at %}, emailed{% endif %}
+          {% else %}Not invited yet{% endif %}
+        </span>
+      </div>
+      {% if is_admin and not m.user and m.role != "kid" %}
+        {% if m.pending %}
+          <form method="post">{% csrf_token %}<input type="hidden" name="op" value="revoke"><input type="hidden" name="invite" value="{{ m.pending.pk }}"><button class="button small" type="submit">Cancel invite</button></form>
+        {% else %}
+          <details class="invite-inline">
+            <summary class="button small">Invite</summary>
+            <form method="post" class="invite-form">{% csrf_token %}
+              <input type="hidden" name="op" value="invite"><input type="hidden" name="member" value="{{ m.pk }}">
+              <label class="field"><span>{{ m.display_name }}'s email (the one they use for Pocket ID)</span>
+                <input type="email" name="email" required autocomplete="off"></label>
+              <button class="button primary" type="submit">Send invite</button>
+            </form>
+          </details>
+        {% endif %}
+      {% endif %}
+    </li>
+    {% endfor %}
+    {% for i in other_invites %}
+    <li class="member">
+      <span class="avatar small">{{ i.display_name|slice:":1"|upper }}</span>
+      <div class="member-text">
+        <span class="member-name">{{ i.display_name }} <span class="role">{{ i.get_role_display }}</span></span>
+        <span class="muted member-status">Invited {{ i.email }}{% if i.emailed_at %}, emailed{% endif %}</span>
+      </div>
+      {% if is_admin %}<form method="post">{% csrf_token %}<input type="hidden" name="op" value="revoke"><input type="hidden" name="invite" value="{{ i.pk }}"><button class="button small" type="submit">Cancel invite</button></form>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+
+  {% if is_admin %}
+  <h2>Invite someone new</h2>
+  <form method="post" class="card invite-form">{% csrf_token %}
+    <input type="hidden" name="op" value="invite">
+    <label class="field"><span>Name</span><input type="text" name="name" maxlength="40" required autocomplete="off"></label>
+    <label class="field"><span>Email (the one they use for Pocket ID)</span><input type="email" name="email" required autocomplete="off"></label>
+    <label class="field"><span>Role</span>
+      <select name="role">{% for value, label in adult_roles %}<option value="{{ value }}"{% if value == "member" %} selected{% endif %}>{{ label }}{% if value == "admin" %} (can invite and manage){% endif %}</option>{% endfor %}</select>
+    </label>
+    <button class="button primary" type="submit">Send invite</button>
+  </form>
+  {% endif %}
+</main>
+<script>
+  document.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+    const input = b.parentElement.querySelector("[data-copy-source]");
+    input.select();
+    try { await navigator.clipboard.writeText(input.value); b.textContent = "Copied"; } catch { document.execCommand("copy"); }
+  }));
+</script>
+{% endblock %}

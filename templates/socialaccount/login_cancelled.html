@@ -1,0 +1,7 @@
+{% extends "accounts/_auth.html" %}
+{% block title %}Sign-in cancelled · vHub{% endblock %}
+{% block card %}
+  <h1>Sign-in cancelled</h1>
+  <p class="muted">You can sign in whenever you're ready.</p>
+  <a class="button primary wide" href="{% url 'login' %}">Sign in</a>
+{% endblock %}
