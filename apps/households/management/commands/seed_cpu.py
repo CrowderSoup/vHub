@@ -3,7 +3,9 @@
     manage.py seed_cpu --admin <username> [--member <username> ...]
 
 Safe to run again: it updates what's there. Users must have signed in once
-(or been made with createsuperuser) before they can be linked.
+(or been made with createsuperuser) before they can be linked. The --admin
+user also gets Django admin access, which is where households are set up
+until vHub web has its own household pages.
 """
 
 from django.contrib.auth import get_user_model
@@ -59,6 +61,9 @@ class Command(BaseCommand):
             if user is not None and member.user_id != user.pk:
                 member.user = user
                 member.save(update_fields=["user"])
+            if user is not None and name == "Aaron" and not (user.is_staff and user.is_superuser):
+                user.is_staff = user.is_superuser = True
+                user.save(update_fields=["is_staff", "is_superuser"])
         for order, (list_id, title) in enumerate(LISTS):
             HouseholdList.objects.update_or_create(
                 household=household,

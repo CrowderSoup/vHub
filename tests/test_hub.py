@@ -121,3 +121,18 @@ def test_subtitle():
     late = Chore(1, "x", None, dt.date(2026, 11, 23), "todo", False, 7)
     assert late.subtitle(today) == "Weekly · since Monday"
     assert Chore(1, "x", None, dt.date(2026, 11, 24), "todo", False, 3).subtitle(today) == "Every 3 days · since yesterday"
+
+
+def test_seed_cpu(db, django_user_model):
+    from django.core.management import call_command
+
+    user = django_user_model.objects.create_user("crowdersoup")
+    call_command("seed_cpu", admin="crowdersoup")
+    call_command("seed_cpu", admin="crowdersoup")  # twice is fine
+    household = Household.objects.get(slug="cpu")
+    assert household.vtodo_workspace_id == 4 and household.vtodo_chore_project_ids == [1]
+    assert [m.display_name for m in household.members.all()] == ["Aaron", "Avery", "Eloise", "Rosa"]
+    assert household.members.get(display_name="Aaron").user == user
+    user.refresh_from_db()
+    assert user.is_staff and user.is_superuser
+    assert household.lists.count() == 2
