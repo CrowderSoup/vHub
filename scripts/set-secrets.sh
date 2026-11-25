@@ -6,7 +6,7 @@
 #
 # Read from the environment (empty ones are skipped, so a re-run can set just one):
 #   KAMAL_REGISTRY_PASSWORD, POCKET_ID_CLIENT_ID, POCKET_ID_CLIENT_SECRET, VTODO_API_TOKEN,
-#   VJOURNAL_API_TOKEN, EMAIL_HOST_PASSWORD (Zoho, for invite emails)
+#   VJOURNAL_API_TOKEN, EMAIL_HOST_PASSWORD (a Resend API key, for invite emails)
 # Filled in for you when unset:
 #   KAMAL_REGISTRY_PASSWORD from FORGEJO_KAMAL_REGISTRY_PASSWORD if that's set: the
 #                          registry is Forgejo's, and plain KAMAL_REGISTRY_PASSWORD
