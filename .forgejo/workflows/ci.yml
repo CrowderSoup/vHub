@@ -24,9 +24,9 @@ jobs:
       - run: uv run pytest -q
 
   deploy:
-    # After a push to main, once the tests pass.
+    # After a push to main (or a manual run on main), once the tests pass.
     needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: docker
     concurrency:
       group: deploy
