@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block body %}
+<main class="page narrow">
+  <h1>No household yet</h1>
+  <p>You're signed in as {{ request.user.get_username }}, but you're not an adult member of a household. Ask whoever set up vHub to add you.</p>
+  <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="button">Sign out</button></form>
+</main>
+{% endblock %}

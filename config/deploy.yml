@@ -1,0 +1,69 @@
+# Kamal deploy config for vHub (hub.crowdersoup.com).
+#
+# The database (vhub, through its PgBouncer pool), the login and the DNS
+# record live in crowder-cloud's Terraform. Deploys run from Forgejo on every
+# push to main, after the tests (.forgejo/workflows/ci.yml).
+service: vhub
+image: crowdersoup/vhub
+
+servers:
+  web:
+    hosts:
+      - 64.23.247.60
+
+proxy:
+  ssl: true
+  host: hub.crowdersoup.com
+  app_port: 8000
+  healthcheck:
+    path: /healthz
+
+builder:
+  arch: amd64
+  remote: ssh://deploy@64.23.247.60
+
+registry:
+  server: git.crowdersoup.com
+  username: crowdersoup
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+ssh:
+  user: deploy
+  keys:
+    - ~/.ssh/crowder-cloud
+
+env:
+  clear:
+    ALLOWED_HOSTS: hub.crowdersoup.com,localhost,127.0.0.1
+    CSRF_TRUSTED_ORIGINS: https://hub.crowdersoup.com
+    REQUIRE_SECRET_KEY: "true"
+    # Through DigitalOcean's PgBouncer pool (crowder-cloud's
+    # docs/database-users.md). Remove it to connect directly.
+    DATABASE_PORT: "25061"
+    POCKET_ID_URL: https://id.crowdersoup.com
+    # Chores from vTodo (VTODO_API_TOKEN below). Lists stay on the fixture
+    # until vJournal has an API vHub can write lists through.
+    HUB_SOURCE: live
+    VTODO_API_URL: https://vtodo.crowdersoup.com
+    # vUpload: internal only, on the droplet's Docker network.
+    VUPLOAD_URL: http://vupload:8080
+    # GlitchTip (errors, traces, logs) and Pyroscope (profiles), see
+    # observability/. Each is off while its secret below is empty. The
+    # release is the deployed commit.
+    SENTRY_ENVIRONMENT: production
+    SENTRY_RELEASE: vhub@<%= `git rev-parse --short=12 HEAD`.strip %>
+    PYROSCOPE_SERVER: https://errors.crowder.cloud/pyroscope
+  secret:
+    - SECRET_KEY
+    - DATABASE_URL
+    - POCKET_ID_CLIENT_ID
+    - POCKET_ID_CLIENT_SECRET
+    # A vTodo API token, ideally an agent's ("vHub"), with access to CPU.
+    - VTODO_API_TOKEN
+    # `kamal app exec --reuse "/vupload apps create vhub --max-file 5MiB --max-owner 1GiB --types image/webp"` in the vUpload repo
+    - VUPLOAD_APP_KEY
+    # GlitchTip DSN for the "vhub" project (errors.crowder.cloud)
+    - SENTRY_DSN
+    # Basic auth for Pyroscope's ingest
+    - PYROSCOPE_PASSWORD

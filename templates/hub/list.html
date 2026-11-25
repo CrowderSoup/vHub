@@ -1,0 +1,9 @@
+{% extends "hub/_hub_base.html" %}
+{% block title %}{{ current.title }} · vHub{% endblock %}
+{% block hub_title %}Lists{% endblock %}
+{% block main %}
+<nav class="tabs" aria-label="Lists">
+  {% for lst in lists %}<a href="{% url 'hub:list' lst.id %}" {% if lst.id == current.id %}aria-current="page"{% endif %}>{{ lst.title }}</a>{% endfor %}
+</nav>
+<div id="list-body">{% include "hub/_list_body.html" %}</div>
+{% endblock %}

@@ -1,0 +1,11 @@
+.git
+.venv
+.env
+.kamal/secrets
+db.sqlite3
+var
+staticfiles
+__pycache__
+.pytest_cache
+.ruff_cache
+tests

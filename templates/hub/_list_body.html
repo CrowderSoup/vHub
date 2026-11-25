@@ -1,0 +1,17 @@
+<section class="list">
+  <form class="add" hx-post="{% url 'hub:add-item' current.id %}" hx-target="#list-body" hx-swap="innerHTML">
+    <input name="text" type="text" maxlength="200" autocomplete="off" placeholder="Add to {{ current.title }}" aria-label="Add to {{ current.title }}" required>
+    <button type="submit">Add</button>
+  </form>
+  {% if error %}<p class="hub-error" role="status">{{ error }}</p>{% endif %}
+  {% if current.checked_items %}
+  <div class="quick" aria-label="Add again">
+    {% for item in current.checked_items %}
+    <button type="button" class="chip" hx-post="{% url 'hub:add-item' current.id %}" hx-vals='{"text": "{{ item.text|escapejs }}"}' hx-target="#list-body">+ {{ item.text }}</button>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <ul class="items">
+    {% for item in current.open_items %}<li>{{ item.text }}</li>{% empty %}<li class="muted">Nothing on {{ current.title }}.</li>{% endfor %}
+  </ul>
+</section>

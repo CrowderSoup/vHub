@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Sign in · vHub{% endblock %}
+{% block body %}
+<main class="page narrow center">
+  <h1>vHub</h1>
+  <p class="muted">The family hub.</p>
+  {% if configured %}
+    <a class="button primary" href="{{ start_url }}">Sign in with Pocket ID</a>
+  {% else %}
+    <p>Sign-in isn't set up here (POCKET_ID_* settings). For local development, use <code>manage.py createsuperuser</code> and <a href="/admin/login/?next=/hub/">the admin sign-in</a>.</p>
+  {% endif %}
+</main>
+{% endblock %}
