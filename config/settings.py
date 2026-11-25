@@ -111,10 +111,11 @@ DATABASES = {
 }
 # DATABASE_PORT moves the connection to another port of the same server: 25061
 # is DigitalOcean's PgBouncer pool (transaction mode), as for vTodo and
-# vJournal. psycopg must not use server-side prepared statements there.
+# vJournal. No prepared statements and no server-side cursors there.
 if env("DATABASE_PORT", default=""):
     DATABASES["default"]["PORT"] = env.int("DATABASE_PORT")
     DATABASES["default"].setdefault("OPTIONS", {})["prepare_threshold"] = None
+    DATABASES["default"]["DISABLE_SERVER_SIDE_CURSORS"] = True
 
 AUTH_USER_MODEL = "users.User"
 AUTHENTICATION_BACKENDS = [
