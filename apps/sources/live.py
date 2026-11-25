@@ -1,4 +1,4 @@
-"""The live source: chores from vTodo's REST API, lists from the fixture.
+"""The live source: chores from vTodo's REST API.
 
 vTodo authenticates with `Authorization: Token <key>` (a Settings → API
 token; ideally an agent's, so the hub's changes show as the hub's) and picks
@@ -13,7 +13,6 @@ import logging
 import requests
 
 from . import Chore, SourceError
-from .fixture import FixtureSource
 
 log = logging.getLogger(__name__)
 
@@ -27,7 +26,6 @@ class LiveSource:
         self.session = requests.Session()
         self.session.headers["Authorization"] = f"Token {token}"
         self.session.headers["Accept"] = "application/json"
-        self._lists = FixtureSource.shared()
         self._done_slug = None
 
     def _call(self, method, path, household, **kwargs):
@@ -92,9 +90,3 @@ class LiveSource:
     def complete_chore(self, household, task_id: int) -> None:
         self._call("PATCH", f"tasks/{task_id}/", household, json={"status": self.done_status(household)})
         log.info("vTodo: task %s done", task_id)
-
-    def lists(self, household, list_ids=None):
-        return self._lists.lists(household, list_ids)
-
-    def add_to_list(self, household, list_id, text):
-        return self._lists.add_to_list(household, list_id, text)

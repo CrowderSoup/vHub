@@ -174,13 +174,15 @@ STORAGES = {
     "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
 }
 
-# Where chores and lists come from (apps/sources). "fixture" reads
+# Where chores and lists come from (apps/sources). Chores: "fixture" reads
 # apps/sources/fixtures/cpu.json and only logs writes; "live" talks to vTodo
-# with VTODO_API_TOKEN. Lists stay on the fixture until vJournal has an API
-# vHub can write through.
+# with VTODO_API_TOKEN. Lists come from vJournal when VJOURNAL_API_TOKEN (a
+# vJournal agent's token) is set, else from the fixture.
 HUB_SOURCE = env("HUB_SOURCE", default="fixture")
 VTODO_API_URL = env("VTODO_API_URL", default="https://vtodo.crowdersoup.com").rstrip("/")
 VTODO_API_TOKEN = env("VTODO_API_TOKEN", default="")
+VJOURNAL_API_URL = env("VJOURNAL_API_URL", default="https://vjournal.crowdersoup.com").rstrip("/")
+VJOURNAL_API_TOKEN = env("VJOURNAL_API_TOKEN", default="")
 # A tap on a chore waits this long for Undo before it reaches vTodo.
 CHORE_UNDO_SECONDS = env.int("CHORE_UNDO_SECONDS", default=10)
 

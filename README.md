@@ -27,8 +27,11 @@ the idle photo slideshow, which stores its photos in vUpload.
   reads vTodo's API (`VTODO_API_TOKEN`, `X-Workspace-Id`). A chore is shown
   when it's in the household's chore projects and open and due today or
   earlier, or was completed today (in the household's time zone).
-- **Lists** always come from the fixture for now: vJournal has no API vHub can
-  write lists through (its list edits go through MCP or a browser session).
+- **Lists** come from vJournal's lists API (its `docs/LISTS-API.md`) as a
+  vJournal agent, with `VJOURNAL_API_TOKEN`; without it, from the fixture.
+  Adding unchecks a matching checked item, or adds; nothing is ever checked
+  off or removed. A write sends the revision it read, and retries once if
+  someone else edited the list in between.
 - **Photos**: an upload (JPEG, PNG, WebP, HEIC) becomes a WebP of at most
   1920 px on its long side, turned upright, with all EXIF dropped; the original
   isn't kept. It's stored in vUpload as owner `household:<id>` and served from
@@ -70,7 +73,8 @@ Before the first deploy:
    `https://hub.crowdersoup.com/accounts/oidc/pocketid/login/callback/`.
 3. vUpload (in the vUpload repo):
    `kamal app exec --reuse "/vupload apps create vhub --max-file 5MiB --max-owner 1GiB --types image/webp"`.
-4. vTodo: an API token for a "vHub" agent that can change CPU's tasks.
+4. vTodo: an API token for a "vHub" agent that can change CPU's tasks, and
+   vJournal: a "vHub" agent (Agents and API) for `VJOURNAL_API_TOKEN`.
 5. GlitchTip: a `vhub` project for `SENTRY_DSN`.
 6. After the first deploy, sign in once, then
    `kamal app exec --reuse "python manage.py seed_cpu --admin <username>"`.

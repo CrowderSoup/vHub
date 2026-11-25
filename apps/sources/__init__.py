@@ -4,9 +4,10 @@
 
 - "fixture": apps/sources/fixtures/cpu.json, with writes kept in memory and
   logged. For development, tests, and until a household is wired up.
-- "live": chores from vTodo's API (VTODO_API_TOKEN). Lists still come from the
-  fixture: vJournal has no API vHub can write lists through yet (its list
-  edits go through MCP or a browser session).
+- "live": chores from vTodo's API (VTODO_API_TOKEN).
+
+Lists come from vJournal's lists API whenever VJOURNAL_API_TOKEN is set (a
+vJournal agent's token), in either mode; without it, from the fixture.
 
 Views only use the dataclasses and the Source methods below.
 """
@@ -78,10 +79,37 @@ def normalize(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
+class _Combined:
+    """Chores from one source, lists from another."""
+
+    def __init__(self, chores, lists):
+        self._chores = chores
+        self._lists = lists
+
+    def done_status(self, household):
+        return self._chores.done_status(household)
+
+    def chores(self, household, today):
+        return self._chores.chores(household, today)
+
+    def complete_chore(self, household, task_id):
+        return self._chores.complete_chore(household, task_id)
+
+    def lists(self, household, list_ids=None):
+        return self._lists.lists(household, list_ids)
+
+    def add_to_list(self, household, list_id, text):
+        return self._lists.add_to_list(household, list_id, text)
+
+
 def get_source():
     from .fixture import FixtureSource
     from .live import LiveSource
+    from .vjournal import VJournalLists
 
-    if settings.HUB_SOURCE == "live":
-        return LiveSource(settings.VTODO_API_URL, settings.VTODO_API_TOKEN)
-    return FixtureSource.shared()
+    fixture = FixtureSource.shared()
+    chores = LiveSource(settings.VTODO_API_URL, settings.VTODO_API_TOKEN) if settings.HUB_SOURCE == "live" else fixture
+    lists = (
+        VJournalLists(settings.VJOURNAL_API_URL, settings.VJOURNAL_API_TOKEN) if settings.VJOURNAL_API_TOKEN else fixture
+    )
+    return _Combined(chores, lists)

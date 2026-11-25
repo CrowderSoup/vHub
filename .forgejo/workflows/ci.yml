@@ -48,6 +48,8 @@ jobs:
       POCKET_ID_CLIENT_SECRET: ${{ secrets.POCKET_ID_CLIENT_SECRET }}
       VTODO_API_TOKEN: ${{ secrets.VTODO_API_TOKEN }}
       VUPLOAD_APP_KEY: ${{ secrets.VUPLOAD_APP_KEY }}
+      # Optional: empty keeps the lists on the fixture.
+      VJOURNAL_API_TOKEN: ${{ secrets.VJOURNAL_API_TOKEN }}
       # Optional: empty sends nothing to GlitchTip or Pyroscope.
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
       PYROSCOPE_PASSWORD: ${{ secrets.PYROSCOPE_PASSWORD }}
@@ -107,6 +109,7 @@ jobs:
           POCKET_ID_CLIENT_SECRET=$POCKET_ID_CLIENT_SECRET
           VTODO_API_TOKEN=$VTODO_API_TOKEN
           VUPLOAD_APP_KEY=$VUPLOAD_APP_KEY
+          VJOURNAL_API_TOKEN=$VJOURNAL_API_TOKEN
           SENTRY_DSN=$SENTRY_DSN
           PYROSCOPE_PASSWORD=$PYROSCOPE_PASSWORD
           SECRETS

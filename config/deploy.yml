@@ -42,10 +42,11 @@ env:
     # docs/database-users.md). Remove it to connect directly.
     DATABASE_PORT: "25061"
     POCKET_ID_URL: https://id.crowdersoup.com
-    # Chores from vTodo (VTODO_API_TOKEN below). Lists stay on the fixture
-    # until vJournal has an API vHub can write lists through.
+    # Chores from vTodo (VTODO_API_TOKEN below), lists from vJournal
+    # (VJOURNAL_API_TOKEN; empty keeps them on the fixture).
     HUB_SOURCE: live
     VTODO_API_URL: https://vtodo.crowdersoup.com
+    VJOURNAL_API_URL: https://vjournal.crowdersoup.com
     # vUpload: internal only, on the droplet's Docker network.
     VUPLOAD_URL: http://vupload:8080
     # GlitchTip (errors, traces, logs) and Pyroscope (profiles), see
@@ -61,6 +62,8 @@ env:
     - POCKET_ID_CLIENT_SECRET
     # A vTodo API token, ideally an agent's ("vHub"), with access to CPU.
     - VTODO_API_TOKEN
+    # The token of a vJournal agent ("vHub", on vJournal's Agents page)
+    - VJOURNAL_API_TOKEN
     # `kamal app exec --reuse "/vupload apps create vhub --max-file 5MiB --max-owner 1GiB --types image/webp"` in the vUpload repo
     - VUPLOAD_APP_KEY
     # GlitchTip DSN for the "vhub" project (errors.crowder.cloud)
