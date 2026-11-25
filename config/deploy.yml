@@ -2,7 +2,7 @@
 #
 # The database (vhub, through its PgBouncer pool), the login and the DNS
 # record live in crowder-cloud's Terraform. Deploys run from Forgejo on every
-# push to main (.forgejo/workflows/deploy.yml).
+# push to main, after the tests (.forgejo/workflows/ci.yml).
 service: vhub
 image: crowdersoup/vhub
 
