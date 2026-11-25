@@ -60,6 +60,8 @@ built on the droplet. Repository secrets: `KAMAL_REGISTRY_PASSWORD`,
 `POCKET_ID_CLIENT_SECRET`, `VTODO_API_TOKEN`, `VUPLOAD_APP_KEY`, and optionally
 `SENTRY_DSN` and `PYROSCOPE_PASSWORD`.
 
+`scripts/set-secrets.sh` sets them from your environment without printing them.
+
 Before the first deploy:
 
 1. crowder-cloud Terraform: the `vhub` database, login and PgBouncer pool, and
