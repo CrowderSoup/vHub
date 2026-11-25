@@ -1,17 +1,36 @@
-name: deploy
+name: ci
 
+# Tests on every pull request and push to main; a push to main then deploys.
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
-concurrency:
-  group: deploy
-  cancel-in-progress: false
-
 jobs:
-  deploy:
+  test:
+    # The runners' default image (Node, which checkout needs); uv brings its
+    # own Python 3.13.
     runs-on: docker
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        run: |
+          curl -LsSf https://astral.sh/uv/0.12.24/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: uv sync --locked
+      - run: uv run python manage.py makemigrations --check --dry-run
+      - run: uv run pytest -q
+
+  deploy:
+    # After a push to main, once the tests pass.
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: docker
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
     timeout-minutes: 30
     env:
       KAMAL_VERSION: 2.12.0

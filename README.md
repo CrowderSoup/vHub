@@ -54,7 +54,7 @@ Tests: `uv run pytest -q`, and `uv run python manage.py makemigrations --check -
 
 ## Deploying
 
-Pushes to `main` deploy with Kamal from Forgejo (`.forgejo/workflows/deploy.yml`),
+Pushes to `main` deploy with Kamal from Forgejo once the tests pass (`.forgejo/workflows/ci.yml`),
 built on the droplet. Repository secrets: `KAMAL_REGISTRY_PASSWORD`,
 `CROWDER_CLOUD_SSH_KEY`, `SECRET_KEY`, `DATABASE_URL`, `POCKET_ID_CLIENT_ID`,
 `POCKET_ID_CLIENT_SECRET`, `VTODO_API_TOKEN`, `VUPLOAD_APP_KEY`, and optionally
