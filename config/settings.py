@@ -199,9 +199,9 @@ FILE_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 2 * 1024 * 1024
 DATA_UPLOAD_MAX_NUMBER_FILES = 40
 
-# Invites go out by email (apps/households/invites.py). Production uses Zoho,
-# as vTodo does; without EMAIL_HOST_PASSWORD nothing is sent and the
-# Household page shows the invite link to copy instead.
+# Invites go out by email (apps/households/invites.py). Production uses
+# Resend's SMTP (config/deploy.yml); without EMAIL_HOST_PASSWORD nothing is
+# sent and the Household page shows the invite link to copy instead.
 EMAIL_BACKEND = env("EMAIL_BACKEND", default="django.core.mail.backends.console.EmailBackend")
 EMAIL_HOST = env("EMAIL_HOST", default="")
 EMAIL_PORT = env.int("EMAIL_PORT", default=465)
