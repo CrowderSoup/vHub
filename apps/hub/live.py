@@ -1,0 +1,92 @@
+"""Live updates: an event stream (SSE) that says when the hub changed.
+
+A household's hub has a fingerprint: today's chores and their states, the
+lists' items, the visible photos and the calendar. It's worked out at most
+every FINGERPRINT_TTL seconds per household (cached, so every open screen
+shares one look at vTodo and vJournal), and each stream sends `changed` when
+it moves. The page then refreshes itself; it never gets the data this way.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import time
+
+from asgiref.sync import sync_to_async
+from django.core.cache import cache
+from django.db import close_old_connections
+from django.http import StreamingHttpResponse
+
+from apps.households.access import hub_access
+from apps.photos.models import SlideshowPhoto
+from apps.sources import SourceError, get_source
+
+from .state import today_for, visible_lists
+
+log = logging.getLogger(__name__)
+
+FINGERPRINT_TTL = 10
+CHECK_SECONDS = 10
+STREAM_SECONDS = 30 * 60  # then the browser reconnects (EventSource does it itself)
+
+
+def compute_fingerprint(household) -> str:
+    from apps.calendars.agenda import agenda_for
+
+    parts = []
+    source = get_source()
+    try:
+        chores = source.chores(household, today_for(household))
+        parts.append(sorted((c.id, c.status, c.done, c.assignee_id) for c in chores))
+    except SourceError:
+        parts.append("chores?")
+    try:
+        parts.append([(lst.id, [(i.id, i.text, i.checked) for i in lst.items]) for lst in visible_lists(household, source)])
+    except SourceError:
+        parts.append("lists?")
+    parts.append(list(SlideshowPhoto.objects.filter(household=household, is_hidden=False).values_list("pk", flat=True)))
+    agenda = agenda_for(household)
+    parts.append([(d.date, [(e.title, e.start, e.end) for e in d.events]) for d in agenda.days])
+    return hashlib.sha256(repr(parts).encode()).hexdigest()
+
+
+def fingerprint(household) -> str:
+    key = f"hub-fp:{household.pk}"
+    value = cache.get(key)
+    if value is None:
+        try:
+            value = compute_fingerprint(household)
+        finally:
+            close_old_connections()
+        cache.set(key, value, FINGERPRINT_TTL)
+    return value
+
+
+@hub_access
+def events(request):
+    household = request.household
+    check = sync_to_async(fingerprint, thread_sensitive=False)
+
+    async def stream():
+        last = await check(household)
+        yield "retry: 5000\n\n"
+        started = time.monotonic()
+        while time.monotonic() - started < STREAM_SECONDS:
+            await asyncio.sleep(CHECK_SECONDS)
+            try:
+                current = await check(household)
+            except Exception:
+                log.exception("hub fingerprint failed")
+                continue
+            if current != last:
+                last = current
+                yield "event: changed\ndata: 1\n\n"
+            else:
+                yield ": still here\n\n"  # keeps proxies from closing a quiet stream
+
+    response = StreamingHttpResponse(stream(), content_type="text/event-stream")
+    response["Cache-Control"] = "no-cache"
+    response["X-Accel-Buffering"] = "no"
+    return response

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import live, views
 
 app_name = "hub"
 urlpatterns = [
@@ -11,4 +11,5 @@ urlpatterns = [
     path("lists/<uuid:list_id>/", views.list_detail, name="list"),
     path("lists/<uuid:list_id>/items", views.add_item, name="add-item"),
     path("idle/", views.idle, name="idle"),
+    path("events", live.events, name="events"),
 ]

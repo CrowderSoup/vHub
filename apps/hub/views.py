@@ -44,10 +44,15 @@ def home(request):
         log.warning("lists unavailable: %s", exc)
         lists = []
     tiles = tiles_for(request.household, chores)
+    from apps.calendars.agenda import agenda_for
+
     return render(
         request,
         "hub/home.html",
-        _hub_context(request, today=today, tiles=tiles, lists=lists, error=error, screen="home"),
+        _hub_context(
+            request, today=today, tiles=tiles, lists=lists, agenda=agenda_for(request.household),
+            error=error, screen="home",
+        ),
     )
 
 

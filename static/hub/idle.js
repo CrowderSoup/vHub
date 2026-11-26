@@ -6,12 +6,14 @@
   addEventListener("pointerdown", home);
   addEventListener("keydown", home);
 
+  // The household's time zone, not the device's: a screen left on UTC still shows local time.
+  const TZ = screen.dataset.tz || undefined;
   const clock = document.querySelector("[data-clock]");
   const date = document.querySelector("[data-date]");
   const tick = () => {
     const now = new Date();
-    clock.textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M$/i, "");
-    date.textContent = now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+    clock.textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: TZ }).replace(/\s?[AP]M$/i, "");
+    date.textContent = now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", timeZone: TZ });
   };
   tick();
   setInterval(tick, 10_000);
