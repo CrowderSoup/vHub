@@ -42,6 +42,30 @@ def household(request):
             else:
                 messages.success(request, f"Invited {invite.display_name}. Send them the link below.")
             return redirect(f"{reverse('household')}?link={invite.pk}")
+        if op == "add_calendar":
+            from django.core.validators import URLValidator
+
+            from apps.calendars.models import CalendarSource
+
+            name = request.POST.get("name", "").strip()[:60]
+            url = request.POST.get("url", "").strip()
+            if url.startswith("webcal://"):
+                url = "https://" + url[len("webcal://"):]
+            try:
+                URLValidator(schemes=["https"])(url)
+            except ValidationError:
+                messages.error(request, "That isn't an https calendar address (ICS).")
+                return redirect("household")
+            member = hh.members.filter(pk=request.POST.get("member") or 0).first()
+            CalendarSource.objects.create(household=hh, name=name or "Calendar", url=url, member=member)
+            messages.success(request, f"Added {name or 'the calendar'}. It shows on the hub within a minute.")
+            return redirect("household")
+        if op == "remove_calendar":
+            from apps.calendars.models import CalendarSource
+
+            CalendarSource.objects.filter(pk=request.POST.get("calendar"), household=hh).delete()
+            messages.success(request, "Calendar removed.")
+            return redirect("household")
         if op == "revoke_device":
             from apps.devices.models import HubDevice
             from apps.devices.pairing import revoke
@@ -75,6 +99,7 @@ def household(request):
             "email_enabled": invites.email_enabled(),
             "adult_roles": [(r.value, r.label) for r in invites.ADULT_ROLES],
             "devices": hh.devices.filter(revoked_at__isnull=True).select_related("approved_by"),
+            "calendars": hh.calendars.select_related("member"),
         },
     )
 

@@ -1,0 +1,25 @@
+{% load tz %}{% timezone household.timezone %}
+{% if not agenda.has_sources %}
+  <h2>Today</h2>
+  <p class="muted">No calendars yet. An admin can add one under ☰ → Household → Calendars.</p>
+{% else %}
+  {% for day in agenda.days %}
+  <div class="agenda-day">
+    <h2>{{ day.label }}</h2>
+    {% if day.events %}
+    <ul class="events">
+      {% for e in day.events %}
+      <li class="event{% if e.is_past %} is-past{% endif %}" style="--who: {{ e.color }}">
+        <span class="event-time">{% if e.all_day %}All day{% else %}{{ e.start|date:"g:i" }}<small>{{ e.start|date:"A"|lower }}</small>{% endif %}</span>
+        <span class="event-title">{{ e.title }}{% if e.who %} <span class="event-who">{{ e.who }}</span>{% endif %}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">{% if forloop.first %}Nothing on the calendar today.{% else %}Nothing yet.{% endif %}</p>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if agenda.errors %}<p class="muted small-note">{{ agenda.errors }} calendar{{ agenda.errors|pluralize }} couldn't be read just now.</p>{% endif %}
+{% endif %}
+{% endtimezone %}

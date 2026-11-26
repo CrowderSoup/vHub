@@ -8,12 +8,14 @@
   const csrf = hub.dataset.csrf;
 
   // Clock
+  // The household's time zone, not the device's: a screen left on UTC still shows local time.
+  const TZ = hub.dataset.tz || undefined;
   const clock = document.querySelector("[data-clock]");
   const date = document.querySelector("[data-date]");
   const tick = () => {
     const now = new Date();
-    if (clock) clock.textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }).replace(/\s?[AP]M$/i, "");
-    if (date) date.textContent = now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" });
+    if (clock) clock.textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: TZ }).replace(/\s?[AP]M$/i, "");
+    if (date) date.textContent = now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", timeZone: TZ });
   };
   tick();
   setInterval(tick, 10_000);
@@ -125,12 +127,26 @@
     pending.clear();
   });
 
-  // The 30-second refresh waits while a tap is pending or someone is typing.
+  // Refreshing #main: when the server says the hub changed (live updates
+  // over SSE), and every 5 minutes as a fallback. Either waits while a tap
+  // is pending or someone is typing, and runs once they're done.
+  let refreshWanted = false;
+  const busy = () => pending.size > 0 || (document.activeElement && document.activeElement.matches("input, textarea"));
+  const refresh = () => {
+    if (busy()) { refreshWanted = true; return; }
+    refreshWanted = false;
+    const main = document.getElementById("main");
+    if (main && window.htmx) htmx.trigger(main, "refresh");
+  };
+  setInterval(() => { if (refreshWanted) refresh(); }, 2000);
   document.body.addEventListener("htmx:beforeRequest", (e) => {
     if (!e.detail.elt.hasAttribute("data-refresh")) return;
-    const typing = document.activeElement && document.activeElement.matches("input, textarea");
-    if (pending.size > 0 || typing) e.preventDefault();
+    if (busy()) { refreshWanted = true; e.preventDefault(); }
   });
+  if (window.EventSource && hub.dataset.events) {
+    const events = new EventSource(hub.dataset.events);
+    events.addEventListener("changed", refresh);
+  }
   document.body.addEventListener("htmx:afterSwap", celebrateIfDone);
 
   resetIdle();

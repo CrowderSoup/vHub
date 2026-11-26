@@ -100,13 +100,28 @@ body.kiosk { overflow: hidden; user-select: none; -webkit-user-select: none; -we
 .progress { display: block; height: 12px; border-radius: 999px; background: var(--line-soft); overflow: hidden; }
 .progress span { display: block; height: 100%; background: var(--who); border-radius: inherit; }
 
-.home-lower { display: grid; grid-template-columns: 1fr 1.4fr; gap: 16px; margin-top: 16px; }
+/* Home fills the screen: tiles on top, then the calendar and lists down to
+   the bottom edge. */
+.hub[data-screen="home"] .hub-main { display: flex; flex-direction: column; }
+.home { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; }
+.home-lower { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1.4fr; gap: 16px; }
+.home-lower > * { min-height: 0; overflow: hidden; }
+.list-cards { grid-auto-rows: 1fr; }
 .agenda, .list-card {
   padding: 18px 20px; border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow-sm);
 }
 .agenda h2, .list-card h2 { margin: 0 0 8px; font-size: 1.2rem; }
+.agenda-day + .agenda-day { margin-top: 18px; }
+.events { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.event { display: flex; align-items: baseline; gap: 14px; padding: 8px 12px 8px 14px; border-radius: 12px; background: var(--paper-2); border-left: 5px solid var(--who); }
+.event.is-past { opacity: 0.55; }
+.event-time { flex: none; min-width: 5.2em; font-weight: 800; font-variant-numeric: tabular-nums; color: var(--ink-soft); }
+.event-time small { font-size: 0.75em; margin-left: 2px; }
+.event-title { font-size: 1.1rem; font-weight: 700; }
+.event-who { font-weight: 600; font-size: 0.85rem; color: var(--ink-soft); margin-left: 6px; }
+.small-note { font-size: 0.85rem; margin: 12px 0 0; }
 .list-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
-.list-card { color: var(--ink); text-decoration: none; min-height: 160px; }
+.list-card { color: var(--ink); text-decoration: none; min-height: 160px; overflow: hidden; }
 .list-card .count {
   display: inline-grid; place-items: center; min-width: 28px; height: 28px; padding: 0 8px;
   border-radius: 999px; background: var(--teal-soft); color: var(--teal-strong); font-size: 0.95rem;
@@ -289,6 +304,10 @@ body.auth {
 .invite-inline summary { list-style: none; }
 .invite-inline summary::-webkit-details-marker { display: none; }
 .invite-form { display: grid; gap: 12px; margin-top: 4px; }
+.add-calendar { margin-top: 12px; }
+.add-calendar summary { list-style: none; }
+.add-calendar summary::-webkit-details-marker { display: none; }
+.add-calendar[open] summary { margin-bottom: 12px; }
 .field { display: grid; gap: 6px; font-size: 0.9rem; font-weight: 600; color: var(--ink-soft); }
 .invite-link p { margin: 0 0 10px; }
 .copy-row { display: flex; gap: 8px; margin-bottom: 10px; }
@@ -316,4 +335,20 @@ body.auth {
   .pair-card { grid-template-columns: 1fr; padding: 28px; gap: 24px; }
   .pair-code { font-size: 2.6rem; }
   .pair-qr svg { width: 240px; height: 240px; }
+}
+
+/* The Skylight: 1920x1080. Everything sized in rem grows by a quarter, and
+   the tiles get taller, so the hub reads from across the kitchen. */
+@media (min-width: 1600px) and (min-height: 1000px) {
+  .kiosk-html { font-size: 20px; }
+  .hub-bar { padding: 20px 40px; }
+  .hub-main { padding: 0 40px 40px; }
+  .tiles { gap: 24px; }
+  .tile { min-height: 210px; padding: 26px; gap: 14px 18px; }
+  .avatar { width: 72px; height: 72px; font-size: 2rem; }
+  .avatar.small { width: 48px; height: 48px; font-size: 1.3rem; }
+  .home, .home-lower, .list-cards { gap: 24px; }
+  .agenda, .list-card { padding: 24px 28px; }
+  .chores { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 24px; }
+  .chore { min-height: 130px; }
 }

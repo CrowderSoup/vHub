@@ -31,7 +31,8 @@ from observability import profiling
 
 # Polled health checks and static files (whitenoise): tracing them would
 # bury the requests that matter.
-_UNTRACED = re.compile(r"^/(healthz|favicon\.ico)$|^/static/")
+# /hub/events is a 30-minute stream: one transaction for all of it says nothing.
+_UNTRACED = re.compile(r"^/(healthz|favicon\.ico|hub/events)$|^/static/")
 
 # Our own services; trace headers are never sent anywhere else (S3, Pocket ID).
 _DEFAULT_TRACE_TARGETS = [

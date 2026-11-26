@@ -17,6 +17,9 @@ proxy:
   app_port: 8000
   healthcheck:
     path: /healthz
+  # /hub/events is an event stream: buffering would hold it back until it ends.
+  buffering:
+    responses: false
 
 builder:
   arch: amd64

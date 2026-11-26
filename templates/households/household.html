@@ -60,6 +60,37 @@
     {% endfor %}
   </ul>
 
+  <h2>Calendars</h2>
+  <ul class="members">
+    {% for c in calendars %}
+    <li class="member" style="--who: {% if c.member %}{{ c.member.color }}{% else %}#6E7A86{% endif %}">
+      <span class="avatar small">{% if c.member %}{{ c.member.initial }}{% else %}★{% endif %}</span>
+      <div class="member-text">
+        <span class="member-name">{{ c.name }}</span>
+        <span class="muted member-status">{% if c.member %}{{ c.member.display_name }}'s{% else %}Everyone's{% endif %} · {{ c.masked_url }}</span>
+      </div>
+      {% if is_admin %}<form method="post" onsubmit="return confirm('Remove {{ c.name|escapejs }} from the hub?')">{% csrf_token %}<input type="hidden" name="op" value="remove_calendar"><input type="hidden" name="calendar" value="{{ c.pk }}"><button class="button small" type="submit">Remove</button></form>{% endif %}
+    </li>
+    {% empty %}
+    <li class="muted empty">No calendars on the hub yet.</li>
+    {% endfor %}
+  </ul>
+  {% if is_admin %}
+  <details class="card add-calendar">
+    <summary class="button">Add a calendar</summary>
+    <form method="post" class="invite-form">{% csrf_token %}
+      <input type="hidden" name="op" value="add_calendar">
+      <label class="field"><span>Name</span><input type="text" name="name" maxlength="60" placeholder="Family" required></label>
+      <label class="field"><span>Calendar address (ICS)</span><input type="url" name="url" required autocomplete="off" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"></label>
+      <p class="muted small-note">Google Calendar: Settings → the calendar → Integrate calendar → <strong>Secret address in iCal format</strong>. Anyone with it can read the calendar, so it's only ever used by vHub.</p>
+      <label class="field"><span>Whose is it</span>
+        <select name="member"><option value="">Everyone</option>{% for m in members %}<option value="{{ m.pk }}">{{ m.display_name }}</option>{% endfor %}</select>
+      </label>
+      <button class="button primary" type="submit">Add calendar</button>
+    </form>
+  </details>
+  {% endif %}
+
   <h2>Screens</h2>
   <ul class="members">
     {% for d in devices %}
