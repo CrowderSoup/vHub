@@ -112,6 +112,28 @@ class LiveSource:
             if a.get("kind", "person") != "agent"
         ]
 
+    def upcoming_chores(self, household, today: dt.date, until: dt.date) -> list[Chore]:
+        """Open chores due after today up to and including `until` (the
+        Week screen). Only each task's next due date: vTodo makes the copy
+        after that when this one is done."""
+        done_slug = self.done_status(household)
+        out = []
+        for project in household.vtodo_chore_project_ids or [None]:
+            params = {"project": project} if project is not None else {}
+            for t in self._results(self._call("GET", "tasks/", household, params=params)):
+                if t.get("is_archived") or t["status"] == done_slug or not t.get("due_date"):
+                    continue
+                due = dt.date.fromisoformat(t["due_date"])
+                if today < due <= until:
+                    out.append(
+                        Chore(
+                            id=t["id"], title=t["title"], assignee_id=t.get("assignee"), due_date=due,
+                            status=t["status"], done=False, recurrence_days=t.get("recurrence_days"),
+                            recurrence_from=t.get("recurrence_from") or "",
+                        )
+                    )
+        return sorted(out, key=lambda c: (c.due_date, c.id))
+
     def complete_chore(self, household, task_id: int) -> None:
         self._call("PATCH", f"tasks/{task_id}/", household, json={"status": self.done_status(household)})
         log.info("vTodo: task %s done", task_id)

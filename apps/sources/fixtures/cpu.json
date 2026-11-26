@@ -25,7 +25,9 @@
     {"id": 9003, "title": "Make your bed", "status": "todo", "project": 1, "assignee": 5, "due_offset": 0, "recurrence_days": 1, "recurrence_from": "due_date"},
     {"id": 9004, "title": "Tidy your room", "status": "todo", "project": 1, "assignee": 5, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "completion"},
     {"id": 9005, "title": "Put laundry away", "status": "done", "project": 1, "assignee": 5, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "completion", "completed_today": true},
-    {"id": 9006, "title": "Plan this week's dinners", "status": "todo", "project": 1, "assignee": 3, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "due_date"}
+    {"id": 9006, "title": "Plan this week's dinners", "status": "todo", "project": 1, "assignee": 3, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "due_date"},
+    {"id": 9007, "title": "Take out recycling", "status": "todo", "project": 1, "assignee": 4, "due_offset": 3, "recurrence_days": 7, "recurrence_from": "due_date"},
+    {"id": 9008, "title": "Vacuum the car", "status": "backlog", "project": 1, "assignee": 1, "due_offset": 5, "recurrence_days": 14, "recurrence_from": "completion"}
   ],
   "lists": [
     {

@@ -77,6 +77,19 @@ def home(request):
 
 
 @hub_access
+def week(request):
+    from .state import week_for
+
+    try:
+        offset = max(0, min(4, int(request.GET.get("w", 0))))
+    except ValueError:
+        offset = 0
+    today = today_for(request.household)
+    w = week_for(request.household, get_source(), today, offset)
+    return render(request, "hub/week.html", _hub_context(request, week=w, today=today, screen="week"))
+
+
+@hub_access
 def day(request, member_id=None):
     today, chores, error = _chores(request)
     tiles = tiles_for(request.household, chores)

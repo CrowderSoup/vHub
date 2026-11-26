@@ -95,6 +95,24 @@ class FixtureSource:
                 )
         return sorted(out, key=lambda c: (c.done, c.due_date or today, c.id))
 
+    def upcoming_chores(self, household, today: dt.date, until: dt.date) -> list[Chore]:
+        projects = set(household.vtodo_chore_project_ids or [])
+        done = self._done_slugs()
+        out = []
+        with self._lock:
+            for t in self._tasks.values():
+                if projects and t["project"] not in projects or t["status"] in done:
+                    continue
+                due = today + dt.timedelta(days=t["due_offset"])
+                if today < due <= until:
+                    out.append(
+                        Chore(
+                            id=t["id"], title=t["title"], assignee_id=t["assignee"], due_date=due, status=t["status"],
+                            done=False, recurrence_days=t.get("recurrence_days"), recurrence_from=t.get("recurrence_from", ""),
+                        )
+                    )
+        return sorted(out, key=lambda c: (c.due_date, c.id))
+
     def complete_chore(self, household, task_id: int) -> None:
         with self._lock:
             task = self._tasks.get(task_id)

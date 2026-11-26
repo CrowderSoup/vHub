@@ -94,3 +94,33 @@ def test_needs_a_workspace():
     src = make_source([])
     with pytest.raises(SourceError, match="no vTodo workspace"):
         src.chores(Household(name="x"), dt.date(2026, 11, 25))
+
+
+def test_upcoming_chores_are_open_and_due_after_today_within_range():
+    src = LiveSource("https://vtodo.example", "tok")
+    tasks = [
+        task(1, due="2026-11-25"),  # today: not upcoming
+        task(2, due="2026-11-27"),
+        task(3, due="2026-11-29", status="done"),
+        task(4, due="2026-11-28", archived=True),
+        task(5, due="2026-12-05"),  # past the range
+        task(6, due=None),
+    ]
+    src.session = FakeSession({("GET", "statuses/"): STATUSES, ("GET", "tasks/"): FakeResponse(200, tasks)})
+    got = src.upcoming_chores(household(), dt.date(2026, 11, 25), dt.date(2026, 11, 29))
+    assert [(c.id, c.due_date) for c in got] == [(2, dt.date(2026, 11, 27))]
+
+
+def test_catalog_uses_the_asked_workspace_and_skips_archived_and_agents():
+    src = LiveSource("https://vtodo.example", "tok")
+    src.session = FakeSession({
+        ("GET", "workspaces/"): FakeResponse(200, [{"id": 4, "name": "CPU", "kind": "shared"}]),
+        ("GET", "projects/"): FakeResponse(200, [{"id": 1, "name": "Chores", "color": "#123456", "is_archived": False},
+                                                 {"id": 2, "name": "Old", "is_archived": True}]),
+        ("GET", "assignees/"): FakeResponse(200, [{"id": 1, "name": "Aaron", "kind": "person"},
+                                                  {"id": 9, "name": "vHub", "kind": "agent"}]),
+    })
+    assert src.workspaces() == [{"id": 4, "name": "CPU"}]
+    assert [p["name"] for p in src.projects(7)] == ["Chores"]
+    assert src.session.calls[-1][2] == {"X-Workspace-Id": "7"}
+    assert src.assignees(7) == [{"id": 1, "name": "Aaron"}]

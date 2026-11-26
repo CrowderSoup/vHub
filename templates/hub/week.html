@@ -1,0 +1,46 @@
+{% extends "hub/_hub_base.html" %}
+{% load tz %}
+{% block title %}Week · vHub{% endblock %}
+{% block hub_title %}
+  {% if week.offset > 0 %}<a class="week-step" href="?w={{ week.offset|add:'-1' }}" aria-label="Earlier week"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></a>{% endif %}
+  <span class="week-name">{% if week.offset == 0 %}This week{% elif week.offset == 1 %}Next week{% else %}Week of {{ week.monday|date:"M j" }}{% endif %}</span>
+  {% if week.offset < 4 %}<a class="week-step" href="?w={{ week.offset|add:'1' }}" aria-label="Later week"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg></a>{% endif %}
+{% endblock %}
+{% block main %}
+{% timezone household.timezone %}
+<section class="week" aria-label="The week">
+  {% for day in week.days %}
+  <div class="week-day{% if day.is_today %} is-today{% endif %}{% if day.is_past %} is-past{% endif %}">
+    <h2><span class="wd">{{ day.date|date:"D" }}</span> <span class="dn">{{ day.date|date:"j" }}</span>{% if day.is_today %} <span class="today-badge">Today</span>{% endif %}</h2>
+    <ul class="week-items">
+      {% for e in day.shown_events %}
+      <li class="week-event" style="--who: {{ e.color }}">
+        {% if not e.all_day %}<span class="we-time">{{ e.start|date:"g:i" }}<small>{{ e.start|date:"A"|lower }}</small></span>{% endif %}
+        <span class="we-title">{{ e.title }}</span>
+      </li>
+      {% endfor %}
+      {% for wc in day.shown_chores %}
+      <li class="week-chore" style="--who: {{ wc.color }}">
+        <span class="wc-dot" aria-hidden="true">{{ wc.initial }}</span><span class="we-title">{{ wc.chore.title }}</span><span class="visually-hidden"> ({{ wc.name }})</span>
+      </li>
+      {% endfor %}
+      {% if day.more %}<li class="week-more">+{{ day.more }} more</li>{% endif %}
+      {% if not day.events and not day.chores and not day.is_past %}<li class="week-free">Nothing planned</li>{% endif %}
+    </ul>
+  </div>
+  {% endfor %}
+  <div class="week-day week-peek">
+    <h2>{% if week.offset == 0 %}Next week{% else %}The week after{% endif %}</h2>
+    <ul class="week-items">
+      {% for date, e in week.peek|slice:":7" %}
+      <li class="week-event" style="--who: {{ e.color }}"><span class="we-time">{{ date|date:"D" }}</span><span class="we-title">{{ e.title }}</span></li>
+      {% empty %}<li class="week-free">Nothing yet</li>{% endfor %}
+      {% if week.peek|length > 7 %}<li class="week-more">+{{ week.peek|length|add:"-7" }} more</li>{% endif %}
+    </ul>
+  </div>
+</section>
+{% if not week.has_calendars %}<p class="muted small-note">No calendars yet. An admin can add one under ☰ → Household → Calendars.</p>{% endif %}
+{% if week.calendar_errors %}<p class="muted small-note">{{ week.calendar_errors }} calendar{{ week.calendar_errors|pluralize }} couldn't be read just now.</p>{% endif %}
+{% if week.chores_error %}<p class="muted small-note">{{ week.chores_error }}</p>{% endif %}
+{% endtimezone %}
+{% endblock %}
