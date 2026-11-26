@@ -116,6 +116,32 @@ class WeekDay:
 
 
 @dataclass
+class PeekRow:
+    days: str  # "Mon", "Mon, Wed" or "Mon–Fri"
+    event: object
+
+
+def _days_label(dates: list[dt.date]) -> str:
+    """Weekday names; three or more days in a row become a range."""
+    dates = sorted(set(dates))
+    if len(dates) >= 3 and (dates[-1] - dates[0]).days == len(dates) - 1:
+        return f"{dates[0]:%a}–{dates[-1]:%a}"
+    return ", ".join(f"{d:%a}" for d in dates)
+
+
+def peek_rows(peek) -> list[PeekRow]:
+    """The week after's events with repeats (same title) folded into one row."""
+    order, dates, first = [], {}, {}
+    for date, e in peek:
+        key = (e.title, e.all_day, None if e.all_day else e.start.time())
+        if key not in dates:
+            order.append(key)
+            dates[key], first[key] = [], e
+        dates[key].append(date)
+    return [PeekRow(_days_label(dates[k]), first[k]) for k in order]
+
+
+@dataclass
 class Week:
     monday: dt.date
     offset: int
@@ -124,6 +150,16 @@ class Week:
     has_calendars: bool
     calendar_errors: int
     chores_error: str = ""
+
+    PEEK_ROWS = 5
+
+    @property
+    def peek_shown(self):
+        return peek_rows(self.peek)[: self.PEEK_ROWS]
+
+    @property
+    def peek_more(self):
+        return max(0, len(peek_rows(self.peek)) - self.PEEK_ROWS)
 
 
 def week_for(household: Household, source, today: dt.date, offset: int = 0, now=None) -> Week:
