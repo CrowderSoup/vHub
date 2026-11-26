@@ -32,10 +32,10 @@
   <div class="week-day week-peek">
     <h2>{% if week.offset == 0 %}Next week{% else %}The week after{% endif %}</h2>
     <ul class="week-items">
-      {% for date, e in week.peek|slice:":7" %}
-      <li class="week-event" style="--who: {{ e.color }}"><span class="we-time">{{ date|date:"D" }}</span><span class="we-title">{{ e.title }}</span></li>
+      {% for row in week.peek_shown %}
+      <li class="week-event" style="--who: {{ row.event.color }}"><span class="we-time">{{ row.days }}</span><span class="we-title">{{ row.event.title }}</span></li>
       {% empty %}<li class="week-free">Nothing yet</li>{% endfor %}
-      {% if week.peek|length > 7 %}<li class="week-more">+{{ week.peek|length|add:"-7" }} more</li>{% endif %}
+      {% if week.peek_more %}<li class="week-more">+{{ week.peek_more }} more</li>{% endif %}
     </ul>
   </div>
 </section>

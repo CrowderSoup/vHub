@@ -82,3 +82,20 @@ def test_week_page_and_home_link(signed_in):
     assert "Next week" in signed_in.get(reverse("hub:week") + "?w=1").content.decode()
     assert signed_in.get(reverse("hub:week") + "?w=junk").status_code == 200
     assert reverse("hub:week") in signed_in.get(reverse("hub:home")).content.decode()
+
+
+def test_peek_folds_repeats_into_day_ranges():
+    from apps.calendars.agenda import Event
+    from apps.hub.state import peek_rows
+
+    tz = dt.timezone.utc
+    mon = dt.date(2026, 11, 30)
+
+    def ev(title, day, all_day=True):
+        start = dt.datetime.combine(mon + dt.timedelta(days=day), dt.time(9), tz)
+        return (start.date(), Event(title, start, start, all_day, "#000", ""))
+
+    peek = [ev("Kids", d) for d in range(5)] + [ev("Piano", 0, False), ev("Piano", 2, False), ev("Dentist", 3, False)]
+    assert [(r.days, r.event.title) for r in peek_rows(peek)] == [
+        ("Mon–Fri", "Kids"), ("Mon, Wed", "Piano"), ("Thu", "Dentist"),
+    ]
