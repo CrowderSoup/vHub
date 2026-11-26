@@ -1,0 +1,5 @@
+{# The weather in the hub bar; refreshes itself (apps/hub/weather.py caches 15 min). #}
+<div class="hub-weather" hx-get="{% url 'hub:weather' %}" hx-trigger="every 900s" hx-swap="outerHTML">
+  {% if weather %}<span class="wx-icon" aria-hidden="true">{{ weather.icon }}</span>
+  <span class="wx-now"><span class="wx-temp">{{ weather.temp }}°</span><small>{{ weather.words }}{% if weather.words %} · {% endif %}H {{ weather.high }}° L {{ weather.low }}°</small></span>{% endif %}
+</div>

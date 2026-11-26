@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% block title %}Hub settings · {{ household.name }} · vHub{% endblock %}
+{% block body %}
+<main class="page settings">
+  {% include "_account_nav.html" %}
+  <header class="page-head"><h1>Hub settings</h1></header>
+  {% for message in messages %}<p class="notice {{ message.tags }}" role="status">{{ message }}</p>{% endfor %}
+  <nav class="jump" aria-label="Sections"><a href="#chores">Chores</a><a href="#people">People</a><a href="#lists">Lists</a><a href="#weather">Weather</a></nav>
+
+  <h2 id="chores">Chores</h2>
+  <p class="muted">The hub shows tasks from these vTodo projects that are due today or overdue, plus the ones finished today.</p>
+  {% if vtodo_error %}<p class="notice error">{{ vtodo_error }}</p>{% endif %}
+  <form method="get" class="card stack" id="workspace-form">
+    <label class="field"><span>vTodo workspace</span>
+      <select name="workspace" data-autosubmit>
+        {% if not workspace_id %}<option value="">Choose…</option>{% endif %}
+        {% for w in workspaces %}<option value="{{ w.id }}"{% if w.id == workspace_id %} selected{% endif %}>{{ w.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <noscript><button class="button small" type="submit">Show its projects</button></noscript>
+  </form>
+  {% if workspace_id %}
+  <form method="post" class="card stack">{% csrf_token %}
+    <input type="hidden" name="op" value="save_chores"><input type="hidden" name="workspace" value="{{ workspace_id }}">
+    <fieldset class="checks"><legend>Projects with chores</legend>
+      {% for p in projects %}
+      <label class="check"><input type="checkbox" name="projects" value="{{ p.id }}"{% if p.checked %} checked{% endif %}>
+        {% if p.color %}<span class="swatch" style="background: {{ p.color }}"></span>{% endif %}{{ p.name }}</label>
+      {% empty %}<p class="muted">{% if vtodo_error %}Not available right now.{% else %}This workspace has no projects.{% endif %}</p>{% endfor %}
+    </fieldset>
+    {% if workspace_changed %}<p class="muted small-note">Not saved yet: the hub still uses the workspace it had.</p>{% endif %}
+    <button class="button primary" type="submit">Save chores</button>
+  </form>
+  {% endif %}
+
+  <h2 id="people">People</h2>
+  <p class="muted">Each person's tile shows the chores assigned to their vTodo person. Chores assigned to nobody here go on Everyone.</p>
+  <form method="post" class="stack">{% csrf_token %}
+    <input type="hidden" name="op" value="save_people">
+    <ul class="members" data-sortable>
+      {% for m in members %}
+      <li class="member person-edit" style="--who: {{ m.color }}">
+        <input type="hidden" name="member" value="{{ m.pk }}">
+        <span class="avatar small">{{ m.initial }}</span>
+        <label class="field grow"><span>Name on the hub</span><input type="text" name="m{{ m.pk }}-name" value="{{ m.display_name }}" maxlength="40" required></label>
+        <label class="field"><span>vTodo person</span>
+          <select name="m{{ m.pk }}-assignee">
+            <option value="">Nobody</option>
+            {% for a in people %}<option value="{{ a.id }}"{% if a.id == m.vtodo_assignee_id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}
+            {% if m.vtodo_assignee_id and not people %}<option value="{{ m.vtodo_assignee_id }}" selected>vTodo person #{{ m.vtodo_assignee_id }}</option>{% endif %}
+          </select>
+        </label>
+        <fieldset class="colors"><legend>Colour</legend>
+          {% for c in palette %}<label class="color" style="--c: {{ c }}"><input type="radio" name="m{{ m.pk }}-color" value="{{ c }}"{% if c == m.color|upper %} checked{% endif %}><span class="visually-hidden">{{ c }}</span></label>{% endfor %}
+          {% if m.color|upper not in palette %}<label class="color" style="--c: {{ m.color }}"><input type="radio" name="m{{ m.pk }}-color" value="{{ m.color }}" checked><span class="visually-hidden">{{ m.color }}</span></label>{% endif %}
+        </fieldset>
+        <span class="row-tools">
+          <span class="role">{{ m.get_role_display }}</span>
+          <button type="button" class="button small" data-move="-1" aria-label="Move {{ m.display_name }} up">↑</button>
+          <button type="button" class="button small" data-move="1" aria-label="Move {{ m.display_name }} down">↓</button>
+          {% if m.user_id != request.user.pk %}<button class="button small" type="submit" form="remove-{{ m.pk }}">Remove</button>{% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    <button class="button primary" type="submit">Save people</button>
+  </form>
+  {% for m in members %}{% if m.user_id != request.user.pk %}
+  <form method="post" id="remove-{{ m.pk }}" onsubmit="return confirm('Remove {{ m.display_name|escapejs }} from {{ household.name|escapejs }}?')">{% csrf_token %}<input type="hidden" name="op" value="remove_member"><input type="hidden" name="member" value="{{ m.pk }}"></form>
+  {% endif %}{% endfor %}
+  <details class="card add-calendar">
+    <summary class="button">Add someone</summary>
+    <form method="post" class="invite-form">{% csrf_token %}
+      <input type="hidden" name="op" value="add_member">
+      <label class="field"><span>Name</span><input type="text" name="name" maxlength="40" required autocomplete="off"></label>
+      <label class="field"><span>Role</span>
+        <select name="role">{% for value, label in roles %}<option value="{{ value }}"{% if value == "kid" %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      </label>
+      <label class="field"><span>vTodo person</span>
+        <select name="assignee"><option value="">Nobody</option>{% for a in people %}<option value="{{ a.id }}">{{ a.name }}</option>{% endfor %}</select>
+      </label>
+      <p class="muted small-note">Kids use the kitchen screen and don't sign in. Adults get an invite from the Household page.</p>
+      <button class="button primary" type="submit">Add</button>
+    </form>
+  </details>
+
+  <h2 id="lists">Lists</h2>
+  <p class="muted">vJournal lists the hub can see. Tick the ones to show on the kitchen screen; the order here is the order there.</p>
+  {% if lists_error %}<p class="notice error">{{ lists_error }}</p>{% endif %}
+  <form method="post" class="stack">{% csrf_token %}
+    <input type="hidden" name="op" value="save_lists">
+    <ul class="members" data-sortable>
+      {% for l in lists %}
+      <li class="member list-edit">
+        <input type="hidden" name="list" value="{{ l.id }}">
+        <label class="check"><input type="checkbox" name="shown" value="{{ l.id }}"{% if l.shown %} checked{% endif %}><span class="visually-hidden">Show {{ l.title }}</span></label>
+        <div class="member-text">
+          <span class="member-name">{{ l.title }}</span>
+          <span class="muted member-status">{% if l.missing %}vHub can't open this list any more{% elif l.owner %}{{ l.owner }}'s list{% endif %}</span>
+        </div>
+        <label class="field"><span>Name on the hub</span><input type="text" name="l{{ l.id }}-name" value="{{ l.name }}" maxlength="80" placeholder="{{ l.title }}"></label>
+        <span class="row-tools">
+          <button type="button" class="button small" data-move="-1" aria-label="Move {{ l.title }} up">↑</button>
+          <button type="button" class="button small" data-move="1" aria-label="Move {{ l.title }} down">↓</button>
+        </span>
+      </li>
+      {% empty %}<li class="muted empty">No lists. Share a vJournal list with the vHub agent to see it here.</li>{% endfor %}
+    </ul>
+    {% if lists %}<button class="button primary" type="submit">Save lists</button>{% endif %}
+  </form>
+
+  <h2 id="weather">Weather</h2>
+  <div class="card stack">
+    <p>{% if household.place_name %}Showing the weather for <strong>{{ household.place_name }}</strong>.{% elif household.latitude is not None %}Showing the weather for the saved spot.{% else %}No weather on the hub yet. Find your town to add it.{% endif %}</p>
+    {% if places %}
+    <p class="field"><span>Which one?</span></p>
+    {% for p in places %}
+    <form method="post">{% csrf_token %}
+      <input type="hidden" name="op" value="set_place"><input type="hidden" name="latitude" value="{{ p.latitude }}">
+      <input type="hidden" name="longitude" value="{{ p.longitude }}"><input type="hidden" name="label" value="{{ p.label }}">
+      <button class="button place" type="submit">{{ p.label }}</button>
+    </form>
+    {% endfor %}
+    {% endif %}
+    <form method="post" class="copy-row">{% csrf_token %}
+      <input type="hidden" name="op" value="find_place">
+      <input type="text" name="place" required placeholder="Town, e.g. Denver" aria-label="Town" autocomplete="off">
+      <button class="button" type="submit">Find</button>
+    </form>
+    <form method="post" class="copy-row">{% csrf_token %}
+      <input type="hidden" name="op" value="save_weather">
+      <select name="unit" aria-label="Temperature unit"><option value="F"{% if household.fahrenheit %} selected{% endif %}>°F</option><option value="C"{% if not household.fahrenheit %} selected{% endif %}>°C</option></select>
+      <button class="button" type="submit">Save unit</button>
+      {% if household.latitude is not None %}<button class="button" type="submit" name="clear" value="1">Turn weather off</button>{% endif %}
+    </form>
+  </div>
+</main>
+<script>
+  document.querySelectorAll("[data-autosubmit]").forEach((s) => s.addEventListener("change", () => s.form.submit()));
+  document.querySelectorAll("[data-move]").forEach((b) => b.addEventListener("click", () => {
+    const li = b.closest("li");
+    const step = Number(b.dataset.move);
+    const other = step < 0 ? li.previousElementSibling : li.nextElementSibling;
+    if (!other) return;
+    other.insertAdjacentElement(step < 0 ? "beforebegin" : "afterend", li);
+    b.focus();
+  }));
+  document.querySelectorAll(".color input").forEach((r) => r.addEventListener("change", () => {
+    r.closest("li").style.setProperty("--who", r.value);
+  }));
+</script>
+{% endblock %}

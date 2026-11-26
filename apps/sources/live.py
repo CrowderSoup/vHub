@@ -31,7 +31,10 @@ class LiveSource:
     def _call(self, method, path, household, **kwargs):
         if not household.vtodo_workspace_id:
             raise SourceError(f"{household} has no vTodo workspace")
-        headers = {"X-Workspace-Id": str(household.vtodo_workspace_id)}
+        return self._request(method, path, household.vtodo_workspace_id, **kwargs)
+
+    def _request(self, method, path, workspace_id=None, **kwargs):
+        headers = {"X-Workspace-Id": str(workspace_id)} if workspace_id else {}
         try:
             resp = self.session.request(
                 method, f"{self.base_url}/api/v1/{path}", headers=headers, timeout=self.timeout, **kwargs
@@ -86,6 +89,28 @@ class LiveSource:
                     )
                 )
         return sorted(out, key=lambda c: (c.done, c.due_date or today, c.id))
+
+    # What the Hub settings page offers to choose from.
+
+    def workspaces(self) -> list[dict]:
+        """The workspaces vHub's vTodo token can see: [{id, name}]."""
+        return [{"id": w["id"], "name": w["name"]} for w in self._results(self._request("GET", "workspaces/"))]
+
+    def projects(self, workspace_id: int) -> list[dict]:
+        """A workspace's projects that aren't archived: [{id, name, color}]."""
+        return [
+            {"id": p["id"], "name": p["name"], "color": p.get("color") or ""}
+            for p in self._results(self._request("GET", "projects/", workspace_id))
+            if not p.get("is_archived")
+        ]
+
+    def assignees(self, workspace_id: int) -> list[dict]:
+        """People in a workspace a task can be assigned to: [{id, name}]."""
+        return [
+            {"id": a["id"], "name": a["name"]}
+            for a in self._results(self._request("GET", "assignees/", workspace_id))
+            if a.get("kind", "person") != "agent"
+        ]
 
     def complete_chore(self, household, task_id: int) -> None:
         self._call("PATCH", f"tasks/{task_id}/", household, json={"status": self.done_status(household)})

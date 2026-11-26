@@ -70,6 +70,11 @@ body.kiosk { overflow: hidden; user-select: none; -webkit-user-select: none; -we
 .hub-clock { display: flex; flex-direction: column; line-height: 1.05; }
 .hub-clock span { font-size: 2.6rem; font-weight: 800; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .hub-clock small { font-size: 1rem; color: var(--ink-soft); font-weight: 600; }
+.hub-weather { display: flex; align-items: center; gap: 10px; margin-left: 28px; line-height: 1.05; }
+.wx-icon { font-size: 2.2rem; line-height: 1; }
+.wx-now { display: flex; flex-direction: column; }
+.wx-temp { font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.hub-weather small { font-size: 0.95rem; color: var(--ink-soft); font-weight: 600; }
 .hub-title { margin-left: auto; font-size: 1.4rem; font-weight: 800; display: flex; align-items: center; gap: 10px; }
 .hub-main { flex: 1; min-height: 0; overflow-y: auto; padding: 0 28px 28px; }
 .hub-error { background: var(--danger-soft); color: var(--danger); padding: 12px 18px; border-radius: 14px; font-weight: 600; }
@@ -241,6 +246,8 @@ body.idle.is-night .idle-clock, body.idle.is-night .idle-date { color: #5d6670; 
   .hub-bar { padding: 10px 16px; min-height: 72px; }
   .hub-main { padding: 0 16px 16px; }
   .hub-clock span { font-size: 2rem; }
+  .hub-weather { margin-left: 16px; }
+  .hub-weather small { display: none; }
   .home-lower { grid-template-columns: 1fr; }
   .items { columns: 1; }
   .chores { grid-template-columns: 1fr; }
@@ -313,6 +320,33 @@ body.auth {
 .copy-row { display: flex; gap: 8px; margin-bottom: 10px; }
 .copy-row input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper-2); color: var(--ink); font: inherit; font-size: 0.85rem; }
 
+/* Hub settings */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.jump { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; }
+.jump a { padding: 6px 12px; border-radius: 999px; background: var(--card); box-shadow: var(--shadow-sm); color: var(--ink); text-decoration: none; font-weight: 600; font-size: 0.9rem; }
+.settings h2 { scroll-margin-top: 16px; }
+.settings h2 + .muted { margin-top: -4px; }
+.stack { display: grid; gap: 12px; }
+.stack + .stack, .card + .card { margin-top: 12px; }
+.settings select, .settings input[type="text"] { min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper-2); color: var(--ink); font: inherit; font-size: 0.95rem; font-weight: 500; }
+.checks, .colors { border: 0; margin: 0; padding: 0; }
+.checks legend, .colors legend { font-size: 0.9rem; font-weight: 600; color: var(--ink-soft); padding: 0; margin-bottom: 6px; }
+.check { display: flex; align-items: center; gap: 10px; min-height: 40px; font-weight: 600; }
+.check input { width: 22px; height: 22px; accent-color: var(--teal); }
+.swatch { width: 12px; height: 12px; border-radius: 4px; }
+.person-edit, .list-edit { align-items: end; }
+.person-edit .avatar { align-self: center; }
+.field.grow { flex: 1; min-width: 10rem; }
+.colors { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.colors legend { flex-basis: 100%; }
+.color { position: relative; width: 30px; height: 30px; border-radius: 50%; background: var(--c); cursor: pointer; }
+.color input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.color:has(input:checked) { box-shadow: 0 0 0 3px var(--card), 0 0 0 5px var(--c); }
+.color:focus-within { outline: 2px solid var(--ink); outline-offset: 4px; }
+.row-tools { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.list-edit .check { align-self: center; }
+.button.place { width: 100%; justify-content: flex-start; margin-bottom: 6px; }
+
 /* Pairing: the screen's code and QR, and the phone's approve page */
 .pair-wrap { min-height: 100vh; display: grid; place-items: center; padding: 32px; }
 .pair-card {
@@ -352,3 +386,11 @@ body.auth {
   .chores { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 24px; }
   .chore { min-height: 130px; }
 }
+
+/* A paired screen (the Skylight's WebView is 1280x720 CSS px at 1.5x):
+   text up an eighth so it reads from across the kitchen. */
+.kiosk-html.on-screen { font-size: 18px; }
+.on-screen .hub-bar { padding: 14px 28px; }
+.on-screen .hub-main { padding: 0 28px 24px; }
+.on-screen .tile { padding: 20px; }
+.on-screen .avatar { width: 60px; height: 60px; font-size: 1.7rem; }
