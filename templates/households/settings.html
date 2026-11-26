@@ -10,28 +10,30 @@
   <h2 id="chores">Chores</h2>
   <p class="muted">The hub shows tasks from these vTodo projects that are due today or overdue, plus the ones finished today.</p>
   {% if vtodo_error %}<p class="notice error">{{ vtodo_error }}</p>{% endif %}
-  <form method="get" class="card stack" id="workspace-form">
+  {# The workspace select previews another workspace's projects (GET) before saving. #}
+  <form method="get" id="workspace-form"></form>
+  <form method="post" class="card stack">{% csrf_token %}
+    <input type="hidden" name="op" value="save_chores"><input type="hidden" name="workspace" value="{{ workspace_id|default:'' }}">
     <label class="field"><span>vTodo workspace</span>
-      <select name="workspace" data-autosubmit>
+      <select name="workspace" form="workspace-form" data-autosubmit>
         {% if not workspace_id %}<option value="">Choose…</option>{% endif %}
         {% for w in workspaces %}<option value="{{ w.id }}"{% if w.id == workspace_id %} selected{% endif %}>{{ w.name }}</option>{% endfor %}
       </select>
     </label>
-    <noscript><button class="button small" type="submit">Show its projects</button></noscript>
-  </form>
-  {% if workspace_id %}
-  <form method="post" class="card stack">{% csrf_token %}
-    <input type="hidden" name="op" value="save_chores"><input type="hidden" name="workspace" value="{{ workspace_id }}">
+    <noscript><button class="button small" type="submit" form="workspace-form">Show its projects</button></noscript>
+    {% if workspace_id %}
     <fieldset class="checks"><legend>Projects with chores</legend>
+      <div class="opts">
       {% for p in projects %}
-      <label class="check"><input type="checkbox" name="projects" value="{{ p.id }}"{% if p.checked %} checked{% endif %}>
-        {% if p.color %}<span class="swatch" style="background: {{ p.color }}"></span>{% endif %}{{ p.name }}</label>
+      <label class="opt"><input class="tick" type="checkbox" name="projects" value="{{ p.id }}"{% if p.checked %} checked{% endif %}>
+        {% if p.color %}<span class="swatch" style="background: {{ p.color }}"></span>{% endif %}<span>{{ p.name }}</span></label>
       {% empty %}<p class="muted">{% if vtodo_error %}Not available right now.{% else %}This workspace has no projects.{% endif %}</p>{% endfor %}
+      </div>
     </fieldset>
     {% if workspace_changed %}<p class="muted small-note">Not saved yet: the hub still uses the workspace it had.</p>{% endif %}
     <button class="button primary" type="submit">Save chores</button>
+    {% endif %}
   </form>
-  {% endif %}
 
   <h2 id="people">People</h2>
   <p class="muted">Each person's tile shows the chores assigned to their vTodo person. Chores assigned to nobody here go on Everyone.</p>
@@ -43,7 +45,7 @@
         <input type="hidden" name="member" value="{{ m.pk }}">
         <span class="avatar small">{{ m.initial }}</span>
         <label class="field grow"><span>Name on the hub</span><input type="text" name="m{{ m.pk }}-name" value="{{ m.display_name }}" maxlength="40" required></label>
-        <label class="field"><span>vTodo person</span>
+        <label class="field who"><span>vTodo person</span>
           <select name="m{{ m.pk }}-assignee">
             <option value="">Nobody</option>
             {% for a in people %}<option value="{{ a.id }}"{% if a.id == m.vtodo_assignee_id %} selected{% endif %}>{{ a.name }}</option>{% endfor %}
@@ -93,7 +95,7 @@
       {% for l in lists %}
       <li class="member list-edit">
         <input type="hidden" name="list" value="{{ l.id }}">
-        <label class="check"><input type="checkbox" name="shown" value="{{ l.id }}"{% if l.shown %} checked{% endif %}><span class="visually-hidden">Show {{ l.title }}</span></label>
+        <input class="tick" type="checkbox" name="shown" value="{{ l.id }}"{% if l.shown %} checked{% endif %} aria-label="Show {{ l.title }} on the hub">
         <div class="member-text">
           <span class="member-name">{{ l.title }}</span>
           <span class="muted member-status">{% if l.missing %}vHub can't open this list any more{% elif l.owner %}{{ l.owner }}'s list{% endif %}</span>
@@ -127,7 +129,7 @@
       <input type="text" name="place" required placeholder="Town, e.g. Denver" aria-label="Town" autocomplete="off">
       <button class="button" type="submit">Find</button>
     </form>
-    <form method="post" class="copy-row">{% csrf_token %}
+    <form method="post" class="copy-row wrap">{% csrf_token %}
       <input type="hidden" name="op" value="save_weather">
       <select name="unit" aria-label="Temperature unit"><option value="F"{% if household.fahrenheit %} selected{% endif %}>°F</option><option value="C"{% if not household.fahrenheit %} selected{% endif %}>°C</option></select>
       <button class="button" type="submit">Save unit</button>

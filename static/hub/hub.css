@@ -327,15 +327,42 @@ body.auth {
 .settings h2 { scroll-margin-top: 16px; }
 .settings h2 + .muted { margin-top: -4px; }
 .stack { display: grid; gap: 12px; }
+.stack > p, .stack .copy-row { margin: 0; }
 .stack + .stack, .card + .card { margin-top: 12px; }
 .settings select, .settings input[type="text"] { min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper-2); color: var(--ink); font: inherit; font-size: 0.95rem; font-weight: 500; }
 .checks, .colors { border: 0; margin: 0; padding: 0; }
 .checks legend, .colors legend { font-size: 0.9rem; font-weight: 600; color: var(--ink-soft); padding: 0; margin-bottom: 6px; }
-.check { display: flex; align-items: center; gap: 10px; min-height: 40px; font-weight: 600; }
-.check input { width: 22px; height: 22px; accent-color: var(--teal); }
+/* Settings checkboxes (.check is the My Day chore tick, so not that). */
+.tick {
+  appearance: none; -webkit-appearance: none; flex: none; display: grid; place-content: center;
+  width: 26px; height: 26px; margin: 0; border-radius: 8px; border: 2px solid var(--ink-soft);
+  background: transparent; cursor: pointer; transition: background 120ms ease, border-color 120ms ease;
+}
+.tick::before { content: ""; width: 12px; height: 7px; border: solid var(--on-teal); border-width: 0 0 3px 3px; transform: translateY(-2px) rotate(-45deg); opacity: 0; }
+.tick:checked { background: var(--teal); border-color: var(--teal); }
+.tick:checked::before { opacity: 1; }
+.tick:focus-visible { outline: 2px solid var(--teal); outline-offset: 3px; }
+.opts { display: grid; border-top: 1px solid var(--line); }
+.opt { display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 0 4px; border-bottom: 1px solid var(--line); font-weight: 600; color: var(--ink); cursor: pointer; }
+.opt .swatch { width: 14px; height: 14px; border-radius: 4px; flex: none; }
+.opt-note { margin-left: auto; font-size: 0.85rem; font-weight: 500; color: var(--ink-soft); }
 .swatch { width: 12px; height: 12px; border-radius: 4px; }
-.person-edit, .list-edit { align-items: end; }
-.person-edit .avatar { align-self: center; }
+.person-edit {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); gap: 12px 16px; align-items: end;
+  grid-template-areas: "avatar name who" ". colors tools";
+}
+.person-edit .avatar { grid-area: avatar; align-self: center; }
+.person-edit .field.grow { grid-area: name; min-width: 0; }
+.person-edit .field.who { grid-area: who; }
+.person-edit .colors { grid-area: colors; }
+.person-edit .row-tools { grid-area: tools; justify-self: end; align-self: center; }
+.person-edit select, .person-edit input[type="text"] { width: 100%; }
+.copy-row.wrap { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  .list-edit .field { flex-basis: 100%; }
+  .list-edit .member-text { min-width: 0; }
+  .person-edit { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "avatar name" "who who" "colors colors" "tools tools"; }
+}
 .field.grow { flex: 1; min-width: 10rem; }
 .colors { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .colors legend { flex-basis: 100%; }
@@ -344,7 +371,8 @@ body.auth {
 .color:has(input:checked) { box-shadow: 0 0 0 3px var(--card), 0 0 0 5px var(--c); }
 .color:focus-within { outline: 2px solid var(--ink); outline-offset: 4px; }
 .row-tools { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.list-edit .check { align-self: center; }
+.list-edit { align-items: center; }
+.list-edit .field { min-width: 12rem; }
 .button.place { width: 100%; justify-content: flex-start; margin-bottom: 6px; }
 
 /* Pairing: the screen's code and QR, and the phone's approve page */
