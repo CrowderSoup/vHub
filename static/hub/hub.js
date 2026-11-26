@@ -7,6 +7,9 @@
   const idleAfter = Number(hub.dataset.idleAfter) || 300;
   const csrf = hub.dataset.csrf;
 
+  // Back to normal brightness (the idle screen dims it at night).
+  if (window.vHubShell && window.vHubShell.setBrightness) window.vHubShell.setBrightness(-1);
+
   // Clock
   // The household's time zone, not the device's: a screen left on UTC still shows local time.
   const TZ = hub.dataset.tz || undefined;

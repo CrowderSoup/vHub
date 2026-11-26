@@ -3,6 +3,11 @@
   const screen = document.querySelector(".idle-screen");
   if (!screen) return;
   const home = () => (location.href = screen.dataset.home);
+
+  // Night: the shell (vHub's Android app) turns the backlight right down;
+  // a touch goes home, where hub.js turns it back up. Day: the system level.
+  const shell = window.vHubShell;
+  if (shell && shell.setBrightness) shell.setBrightness(screen.dataset.night === "1" ? 0.01 : -1);
   addEventListener("pointerdown", home);
   addEventListener("keydown", home);
 
