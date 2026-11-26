@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -22,6 +23,9 @@ import android.webkit.WebViewClient;
  * Everything on screen is served by vHub, so this stays small. Cookies
  * persist (the hub's sign-in, later the paired device's token). If the hub
  * can't be reached, it shows a short notice and tries again every 15 s.
+ *
+ * Pages on the hub can set the backlight through window.vHubShell (the idle
+ * screen dims it at night; any other hub page puts it back).
  */
 public class HubActivity extends Activity {
     private static final long RETRY_MS = 15_000;
@@ -51,6 +55,7 @@ public class HubActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUserAgentString(settings.getUserAgentString() + " vHubShell/" + BuildConfig.VERSION_NAME);
+        web.addJavascriptInterface(new Shell(), "vHubShell");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
 
@@ -99,6 +104,33 @@ public class HubActivity extends Activity {
             if (host.equals(uri.getHost())) return uri.toString();
         }
         return null;
+    }
+
+    /** What hub pages can ask of the shell. Calls come in on a binder thread. */
+    private class Shell {
+        /**
+         * The backlight for this window: 0..1, or below 0 for the system
+         * setting. Only for pages on the hub itself.
+         */
+        @JavascriptInterface
+        public void setBrightness(float level) {
+            handler.post(() -> {
+                Uri page = Uri.parse(String.valueOf(web.getUrl()));
+                if (!"https".equals(page.getScheme()) || !Uri.parse(BuildConfig.HUB_URL).getHost().equals(page.getHost())) {
+                    return;
+                }
+                WindowManager.LayoutParams attrs = getWindow().getAttributes();
+                attrs.screenBrightness = level < 0
+                    ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    : Math.max(0.01f, Math.min(1f, level));
+                getWindow().setAttributes(attrs);
+            });
+        }
+
+        @JavascriptInterface
+        public String version() {
+            return BuildConfig.VERSION_NAME;
+        }
     }
 
     private void showOffline() {
