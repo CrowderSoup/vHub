@@ -49,3 +49,15 @@ def make_image(fmt="JPEG", size=(4000, 3000), exif=None):
     buf.seek(0)
     buf.name = f"photo.{fmt.lower()}"
     return buf
+
+
+@pytest.fixture
+def daytime():
+    """The idle screen goes black at night (SlideshowConfig night hours);
+    tests about the slideshow shouldn't depend on when they run."""
+    from unittest import mock
+
+    from apps.photos.models import SlideshowConfig
+
+    with mock.patch.object(SlideshowConfig, "is_night", return_value=False):
+        yield
