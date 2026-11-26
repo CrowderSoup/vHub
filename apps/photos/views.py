@@ -7,7 +7,7 @@ from django.http import Http404, HttpResponse, HttpResponseNotModified
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from apps.households.access import household_required
+from apps.households.access import household_required, hub_access
 from apps.households.models import HouseholdMember
 
 from .models import SlideshowPhoto
@@ -92,7 +92,7 @@ def _upload(request):
     return redirect("photos:manage")
 
 
-@household_required
+@hub_access
 def image(request, photo_id):
     photo = get_object_or_404(SlideshowPhoto, pk=photo_id, household=request.household)
     etag = f'"{photo.file_id}"'

@@ -5,7 +5,7 @@ from django.http import Http404, HttpResponse
 from django.shortcuts import render
 from django.views.decorators.http import require_POST
 
-from apps.households.access import household_required
+from apps.households.access import hub_access
 from apps.photos.models import SlideshowConfig, SlideshowPhoto
 from apps.sources import SourceError, get_source
 
@@ -34,7 +34,7 @@ def _chores(request):
         return today, [], "Couldn't reach vTodo. Chores will be back shortly."
 
 
-@household_required
+@hub_access
 def home(request):
     source = get_source()
     today, chores, error = _chores(request)
@@ -51,7 +51,7 @@ def home(request):
     )
 
 
-@household_required
+@hub_access
 def day(request, member_id=None):
     today, chores, error = _chores(request)
     tiles = tiles_for(request.household, chores)
@@ -77,7 +77,7 @@ def day(request, member_id=None):
 
 
 @require_POST
-@household_required
+@hub_access
 def complete_chore(request, task_id):
     """Called when a tap's Undo window has run out, so it's final: the
     hub never reopens a chore (a recurring one has spawned its next copy)."""
@@ -102,7 +102,7 @@ def _find_list(request, list_id):
     return source, lists, current
 
 
-@household_required
+@hub_access
 def list_detail(request, list_id):
     try:
         _, lists, current = _find_list(request, list_id)
@@ -117,7 +117,7 @@ def list_detail(request, list_id):
 
 
 @require_POST
-@household_required
+@hub_access
 def add_item(request, list_id):
     source, lists, current = _find_list(request, list_id)
     text = (request.POST.get("text") or "").strip()[:200]
@@ -132,7 +132,7 @@ def add_item(request, list_id):
     return render(request, "hub/_list_body.html", {"current": current, "error": error})
 
 
-@household_required
+@hub_access
 def idle(request):
     config = SlideshowConfig.for_household(request.household)
     photos = list(

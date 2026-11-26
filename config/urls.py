@@ -19,6 +19,7 @@ urlpatterns = [
     path("hub/", include("apps.hub.urls")),
     path("photos/", include("apps.photos.urls")),
     path("household/", household_views.household, name="household"),
+    path("", include("apps.devices.urls")),
     path("invite/<str:token>/", household_views.invite, name="invite"),
     path("admin/", admin.site.urls),
 ]

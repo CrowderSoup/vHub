@@ -42,6 +42,14 @@ def household(request):
             else:
                 messages.success(request, f"Invited {invite.display_name}. Send them the link below.")
             return redirect(f"{reverse('household')}?link={invite.pk}")
+        if op == "revoke_device":
+            from apps.devices.models import HubDevice
+            from apps.devices.pairing import revoke
+
+            device = get_object_or_404(HubDevice, pk=request.POST.get("device"), household=hh)
+            revoke(device)
+            messages.success(request, f"{device.name} is unpaired. It'll show a new pairing code.")
+            return redirect("household")
         if op == "revoke":
             HouseholdInvite.objects.filter(pk=request.POST.get("invite"), household=hh, accepted_at__isnull=True).delete()
             messages.success(request, "Invite cancelled.")
@@ -66,6 +74,7 @@ def household(request):
             "new_link_invite": new_link,
             "email_enabled": invites.email_enabled(),
             "adult_roles": [(r.value, r.label) for r in invites.ADULT_ROLES],
+            "devices": hh.devices.filter(revoked_at__isnull=True).select_related("approved_by"),
         },
     )
 

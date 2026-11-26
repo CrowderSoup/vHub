@@ -293,3 +293,27 @@ body.auth {
 .invite-link p { margin: 0 0 10px; }
 .copy-row { display: flex; gap: 8px; margin-bottom: 10px; }
 .copy-row input { flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper-2); color: var(--ink); font: inherit; font-size: 0.85rem; }
+
+/* Pairing: the screen's code and QR, and the phone's approve page */
+.pair-wrap { min-height: 100vh; display: grid; place-items: center; padding: 32px; }
+.pair-card {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 56px;
+  max-width: 1100px; padding: 48px 56px; border-radius: 28px;
+  background: var(--card); box-shadow: var(--shadow-md); border: 1px solid var(--line-soft);
+}
+.pair-text h1 { font-size: 2.4rem; margin: 0 0 12px; }
+.pair-text p { font-size: 1.3rem; margin: 0 0 18px; }
+.pair-code {
+  font: 800 4.5rem/1 var(--font-mono); letter-spacing: 0.08em; color: var(--ink);
+  padding: 18px 28px; border-radius: 18px; background: var(--paper-2); display: inline-block;
+}
+.pair-text .small { font-size: 1.05rem; }
+.pair-qr { background: #fff; padding: 16px; border-radius: 20px; line-height: 0; }
+.pair-qr svg { width: 340px; height: 340px; stroke-width: 1; stroke-linecap: butt; stroke-linejoin: miter; fill: none; } /* undo the icon defaults: the QR is drawn in 1-unit strokes */
+.code-input { font: 700 1.6rem var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.invite-form .button { margin-top: 4px; }
+@media (max-width: 800px) {
+  .pair-card { grid-template-columns: 1fr; padding: 28px; gap: 24px; }
+  .pair-code { font-size: 2.6rem; }
+  .pair-qr svg { width: 240px; height: 240px; }
+}
