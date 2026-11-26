@@ -40,6 +40,20 @@ the idle photo slideshow, which stores its photos in vUpload.
   downloads each photo once rather than on every loop (vUpload's own links last
   5 minutes). Without `VUPLOAD_URL`/`VUPLOAD_APP_KEY` photos go to `var/photos`.
 
+## The kitchen screen (android/)
+
+The Skylight runs `android/`, the vHub shell: a full-screen WebView on
+`/hub/`, set as the home screen, screen kept on. Everything on it is served
+by vHub, so it changes by deploying vHub, not by reinstalling the app. Build
+it on an x86_64 machine with Docker (the NUC): `cd android && ./build-apk.sh`,
+then `adb install -r dist/vhub-shell.apk`. The Skylight's WebView is Chrome
+95, so keep the CSS working there (e.g. a `100vh` line before each `100dvh`).
+
+`adb shell am start -n com.crowdersoup.vhub/.HubActivity -d <url>` opens an
+https URL on hub.crowdersoup.com or id.crowdersoup.com in it, e.g. a Pocket ID
+one-time sign-in link. How the Skylight was opened up (backup, debug boot,
+restore) is in the vJournal note "vHub Design".
+
 ## Local development
 
 ```sh

@@ -31,7 +31,10 @@ class FixtureSource:
         self._tasks = {}
         for raw in data["tasks"]:
             task = dict(raw)
-            task["due_date"] = self._today + dt.timedelta(days=task.pop("due_offset", 0))
+            # Due dates are relative to the day asked about (chores(today)), not
+            # to the server's date: under TIME_ZONE=UTC the process date runs
+            # ahead of the household's in the evening.
+            task["due_offset"] = task.get("due_offset", 0)
             self._tasks[task["id"]] = task
         self._lists = {
             raw["id"]: HubList(raw["id"], raw["title"], [ListItem(**item) for item in raw["items"]])
@@ -68,6 +71,7 @@ class FixtureSource:
         out = []
         with self._lock:
             for t in self._tasks.values():
+                t["due_date"] = today + dt.timedelta(days=t["due_offset"])
                 if projects and t["project"] not in projects:
                     continue
                 is_done = t["status"] in done
