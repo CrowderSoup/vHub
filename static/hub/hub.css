@@ -179,7 +179,7 @@ body.kiosk { overflow: hidden; user-select: none; -webkit-user-select: none; -we
 .hub[data-screen="week"] .hub-main { display: flex; flex-direction: column; }
 .week { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .week-day { min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow-sm); }
-.week-day.is-today { box-shadow: 0 0 0 3px var(--teal), var(--shadow-sm); }
+.week-day.is-today { box-shadow: inset 0 0 0 3px var(--teal), var(--shadow-sm); }  /* inset: .hub-main clips anything outside the top row */
 .week-day.is-past { opacity: 0.55; }
 .week-day h2 { margin: 0; font-size: 1.1rem; display: flex; align-items: baseline; gap: 6px; }
 .week-day h2 .dn { color: var(--ink-soft); font-weight: 700; }
