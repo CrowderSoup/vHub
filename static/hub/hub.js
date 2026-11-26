@@ -20,6 +20,19 @@
   tick();
   setInterval(tick, 10_000);
 
+  // Light by day, dark from the end of dusk to dawn (apps/hub/daylight.py
+  // sends today's and tomorrow's daylight as [start, end] in ms).
+  let lightSpans = [];
+  try { lightSpans = JSON.parse(hub.dataset.light || "[]"); } catch (e) { lightSpans = []; }
+  const applyTheme = () => {
+    if (!lightSpans.length) return;
+    const now = Date.now();
+    const light = lightSpans.some(([a, b]) => a <= now && now < b);
+    document.documentElement.dataset.theme = light ? "light" : "dark";
+  };
+  applyTheme();
+  setInterval(applyTheme, 60_000);
+
   // Idle: no touch for idleAfter seconds goes to the slideshow.
   let idleTimer;
   const resetIdle = () => {
