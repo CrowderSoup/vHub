@@ -1,9 +1,9 @@
 {% extends "base.html" %}{% load static tz %}
-{% block html_attrs %} class="kiosk-html{% if request.device %} on-screen{% endif %}"{% endblock %}
+{% block html_attrs %} class="kiosk-html{% if request.device %} on-screen{% endif %}" data-theme="{{ theme|default:'light' }}"{% endblock %}
 {% block body_class %}kiosk{% endblock %}
 {% block head %}<script src="{% static 'hub/hub.js' %}" defer></script>{% endblock %}
 {% block body %}
-<div class="hub" data-screen="{{ screen }}" data-idle-after="{{ idle_after }}" data-idle-url="{% url 'hub:idle' %}" data-undo-seconds="{{ undo_seconds }}" data-csrf="{{ csrf_token }}" data-tz="{{ household.timezone }}" data-events="{% url 'hub:events' %}">
+<div class="hub" data-screen="{{ screen }}" data-idle-after="{{ idle_after }}" data-idle-url="{% url 'hub:idle' %}" data-undo-seconds="{{ undo_seconds }}" data-csrf="{{ csrf_token }}" data-tz="{{ household.timezone }}" data-events="{% url 'hub:events' %}" data-light="{{ light_spans }}">
   <header class="hub-bar">
     {% if screen != "home" %}<a class="hub-back" href="{% url 'hub:home' %}" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></a>{% endif %}
     {% timezone household.timezone %}<div class="hub-clock"><span data-clock>{% now "g:i" %}</span><small data-date>{% now "l, F j" %}</small></div>{% endtimezone %}

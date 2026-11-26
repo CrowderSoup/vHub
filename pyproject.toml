@@ -17,6 +17,7 @@ dependencies = [
     "segno>=1.6.6",
     "icalendar>=7.3.2",
     "recurring-ical-events>=3.8.2",
+    "astral>=3.2",
 ]
 
 [dependency-groups]

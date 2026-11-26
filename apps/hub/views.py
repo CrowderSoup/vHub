@@ -14,12 +14,29 @@ from .state import EVERYONE, tiles_for, today_for, visible_lists
 log = logging.getLogger(__name__)
 
 
+def _theme(household, config):
+    """("light" or "dark", the light spans as JSON for hub.js)."""
+    import json
+
+    from django.utils import timezone
+
+    from .daylight import is_dark, light_spans
+
+    now = timezone.now()
+    spans = light_spans(household, now, config.night_start, config.night_end)
+    as_ms = [[int(a.timestamp() * 1000), int(b.timestamp() * 1000)] for a, b in spans]
+    return ("dark" if is_dark(spans, now) else "light"), json.dumps(as_ms)
+
+
 def _hub_context(request, **extra):
     from .weather import weather_for
 
     config = SlideshowConfig.for_household(request.household)
+    theme, light = _theme(request.household, config)
     return {
         "household": request.household,
+        "theme": theme,
+        "light_spans": light,
         "weather": weather_for(request.household),
         "idle_after": int(request.GET.get("idle", 0)) or config.idle_after_seconds,
         "undo_seconds": settings.CHORE_UNDO_SECONDS,
