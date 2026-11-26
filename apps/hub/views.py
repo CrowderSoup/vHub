@@ -15,9 +15,12 @@ log = logging.getLogger(__name__)
 
 
 def _hub_context(request, **extra):
+    from .weather import weather_for
+
     config = SlideshowConfig.for_household(request.household)
     return {
         "household": request.household,
+        "weather": weather_for(request.household),
         "idle_after": int(request.GET.get("idle", 0)) or config.idle_after_seconds,
         "undo_seconds": settings.CHORE_UNDO_SECONDS,
         **extra,
@@ -158,3 +161,10 @@ def idle(request):
             screen="idle",
         ),
     )
+
+
+@hub_access
+def weather(request):
+    from .weather import weather_for
+
+    return render(request, "hub/_weather.html", {"weather": weather_for(request.household)})

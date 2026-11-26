@@ -24,6 +24,11 @@ class Household(models.Model):
     # Only these projects' tasks are chores, so trip and school projects
     # stay off the hub.
     vtodo_chore_project_ids = models.JSONField(default=list, blank=True)
+    # Where the weather on the hub is for (Open-Meteo, apps/hub/weather.py).
+    place_name = models.CharField(max_length=120, blank=True)
+    latitude = models.FloatField(null=True, blank=True)
+    longitude = models.FloatField(null=True, blank=True)
+    fahrenheit = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):

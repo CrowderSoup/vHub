@@ -98,6 +98,19 @@ class _Combined:
     def lists(self, household, list_ids=None):
         return self._lists.lists(household, list_ids)
 
+    def list_index(self, household):
+        return self._lists.list_index(household)
+
+    # vTodo's catalog, for the Hub settings page.
+    def workspaces(self):
+        return self._chores.workspaces()
+
+    def projects(self, workspace_id):
+        return self._chores.projects(workspace_id)
+
+    def assignees(self, workspace_id):
+        return self._chores.assignees(workspace_id)
+
     def add_to_list(self, household, list_id, text):
         return self._lists.add_to_list(household, list_id, text)
 

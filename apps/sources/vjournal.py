@@ -47,6 +47,14 @@ class VJournalLists:
         data = self._call("GET", f"lists/{list_id}")
         return self._hub_list(data), data["revision"]
 
+    def list_index(self, household) -> list[dict]:
+        """Every list the agent can open, without items: [{id, title, owner}]."""
+        out = []
+        for e in self._call("GET", "lists")["lists"]:
+            name = e["path"].rsplit("/", 1)[-1]
+            out.append({"id": e["id"], "title": name.removesuffix(".list"), "owner": e.get("owner", "")})
+        return out
+
     def lists(self, household, list_ids=None) -> list[HubList]:
         if list_ids is None:
             list_ids = [e["id"] for e in self._call("GET", "lists")["lists"]]

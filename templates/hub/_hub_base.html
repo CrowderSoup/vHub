@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% load static tz %}
-{% block html_attrs %} class="kiosk-html"{% endblock %}
+{% block html_attrs %} class="kiosk-html{% if request.device %} on-screen{% endif %}"{% endblock %}
 {% block body_class %}kiosk{% endblock %}
 {% block head %}<script src="{% static 'hub/hub.js' %}" defer></script>{% endblock %}
 {% block body %}
@@ -7,6 +7,7 @@
   <header class="hub-bar">
     {% if screen != "home" %}<a class="hub-back" href="{% url 'hub:home' %}" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg></a>{% endif %}
     {% timezone household.timezone %}<div class="hub-clock"><span data-clock>{% now "g:i" %}</span><small data-date>{% now "l, F j" %}</small></div>{% endtimezone %}
+    {% if weather %}{% include "hub/_weather.html" %}{% endif %}
     <div class="hub-title">{% block hub_title %}{{ household.name }}{% endblock %}</div>
     {# The way to the phone pages (Household: invites, devices, sign out; Photos). Not on a paired screen. #}
     {% if not request.device %}<a class="hub-menu" href="{% url 'household' %}" aria-label="Household, photos and settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg></a>{% endif %}

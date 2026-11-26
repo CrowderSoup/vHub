@@ -28,6 +28,8 @@ class FixtureSource:
         self._lock = threading.Lock()
         self._today = today or dt.date.today()
         self._statuses = data["statuses"]
+        self._workspace_id = data.get("workspace_id", 4)
+        self._assignees = data.get("assignees", [])
         self._tasks = {}
         for raw in data["tasks"]:
             task = dict(raw)
@@ -101,6 +103,26 @@ class FixtureSource:
             log.info("fixture: vTodo PATCH task %s status=%s", task_id, self.done_status(household))
             task["status"] = self.done_status(household)
             task["completed_today"] = True
+
+    # What the Hub settings page offers (vTodo's workspaces, projects,
+    # people; vJournal's lists).
+
+    def workspaces(self) -> list[dict]:
+        return [{"id": self._workspace_id, "name": "CPU"}]
+
+    def projects(self, workspace_id: int) -> list[dict]:
+        if workspace_id != self._workspace_id:
+            return []
+        ids = sorted({t["project"] for t in self._tasks.values() if t.get("project")})
+        names = {1: "Chores"}
+        return [{"id": i, "name": names.get(i, f"Project {i}"), "color": ""} for i in ids]
+
+    def assignees(self, workspace_id: int) -> list[dict]:
+        return [dict(a) for a in self._assignees] if workspace_id == self._workspace_id else []
+
+    def list_index(self, household) -> list[dict]:
+        with self._lock:
+            return [{"id": lst.id, "title": lst.title, "owner": ""} for lst in self._lists.values()]
 
     # Lists
 

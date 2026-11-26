@@ -12,4 +12,5 @@ urlpatterns = [
     path("lists/<uuid:list_id>/items", views.add_item, name="add-item"),
     path("idle/", views.idle, name="idle"),
     path("events", live.events, name="events"),
+    path("weather", views.weather, name="weather"),
 ]

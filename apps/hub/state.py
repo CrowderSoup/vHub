@@ -67,10 +67,12 @@ def tiles_for(household: Household, chores: list[Chore]) -> list[Tile]:
 
 
 def visible_lists(household: Household, source) -> list[HubList]:
-    rows = list(household.lists.filter(is_hidden=False))
-    if not rows:
+    if not household.lists.exists():
         # Nothing configured yet: show whatever the source has.
         return source.lists(household)
+    rows = list(household.lists.filter(is_hidden=False))
+    if not rows:
+        return []
     lists = {lst.id: lst for lst in source.lists(household, [str(r.vjournal_list_id) for r in rows])}
     out = []
     for row in rows:
