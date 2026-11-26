@@ -87,9 +87,9 @@ body.kiosk { overflow: hidden; user-select: none; -webkit-user-select: none; -we
 .avatar.small { width: 40px; height: 40px; font-size: 1.15rem; }
 
 /* Home: a tile per person */
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: 16px; }
 .tile {
-  display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: "avatar name count" "bar bar bar" "next next next";
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "avatar name count" "bar bar bar" "next next next";
   align-items: center; gap: 10px 14px; padding: 18px;
   min-height: 150px; border-radius: var(--radius);
   background: var(--card); color: var(--ink); text-decoration: none;
@@ -97,10 +97,10 @@ body.kiosk { overflow: hidden; user-select: none; -webkit-user-select: none; -we
 }
 .tile:active { transform: scale(0.98); }
 .tile .avatar { grid-area: avatar; }
-.tile-name { grid-area: name; font-size: 1.35rem; font-weight: 800; }
+.tile-name { grid-area: name; min-width: 0; font-size: 1.35rem; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile-count { grid-area: count; font-weight: 700; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 .tile .progress { grid-area: bar; }
-.tile-next { grid-area: next; font-size: 1.05rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-next { grid-area: next; min-width: 0; font-size: 1.05rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile.is-complete .tile-next { color: var(--success); font-weight: 800; }
 .progress { display: block; height: 12px; border-radius: 999px; background: var(--line-soft); overflow: hidden; }
 .progress span { display: block; height: 100%; background: var(--who); border-radius: inherit; }
