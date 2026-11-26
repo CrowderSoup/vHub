@@ -2,7 +2,7 @@
 {% block title %}{{ household.name }} · vHub{% endblock %}
 {% block main %}
 <div class="home">
-<section class="tiles" aria-label="Today's chores">
+<section class="tiles{% if tiles|length > 5 %} is-crowded{% endif %}" aria-label="Today's chores">
   {% for tile in tiles %}
   <a class="tile{% if tile.all_done %} is-complete{% endif %}" style="--who: {{ tile.color }}"
      href="{% if tile.member %}{% url 'hub:day' tile.member.pk %}{% else %}{% url 'hub:day-everyone' %}{% endif %}">
@@ -11,7 +11,7 @@
     {% if tile.total %}
       <span class="progress" role="img" aria-label="{{ tile.done_count }} of {{ tile.total }} done"><span style="width: {{ tile.percent }}%"></span></span>
       <span class="tile-next">{% if tile.all_done %}All done!{% else %}{{ tile.next_chore.title }}{% endif %}</span>
-      <span class="tile-count">{{ tile.done_count }}/{{ tile.total }}</span>
+      <span class="tile-count">{{ tile.done_count }} of {{ tile.total }} done</span>
     {% else %}
       <span class="tile-next muted">Nothing today</span>
     {% endif %}

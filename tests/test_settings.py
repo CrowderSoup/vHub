@@ -172,3 +172,15 @@ def test_root_sends_people_to_photos_and_screens_to_the_hub(client, signed_in):
 def test_pages_link_the_web_manifest(signed_in):
     page = signed_in.get(reverse("photos:manage")).content.decode()
     assert "manifest.webmanifest" in page and "apple-touch-icon" in page
+
+
+def test_weather_shows_on_the_idle_screen_apart_from_the_date(signed_in, household):
+    # Its own element: idle.js rewrites the date line every 10 s, which used to wipe it.
+    household.latitude, household.longitude = 39.74, -104.99
+    household.save()
+    with mock.patch.object(weather_mod.requests, "get", return_value=_response(FORECAST)):
+        page = signed_in.get(reverse("hub:idle")).content.decode()
+    weather = page.split('class="idle-weather"', 1)[1]
+    assert "41°" in weather and "H 49° L 22°" in weather
+    date_line = page.split("data-date>", 1)[1].split("</div>", 1)[0]
+    assert "°" not in date_line

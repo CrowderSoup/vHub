@@ -86,21 +86,30 @@ body.kiosk { overflow: hidden; user-select: none; -webkit-user-select: none; -we
 }
 .avatar.small { width: 40px; height: 40px; font-size: 1.15rem; }
 
-/* Home: a tile per person */
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: 16px; }
+/* Home: a tile per person. On the hub (1200px and up) they share one row,
+   however many people; the name sits over its count, so even "Everyone"
+   fits a fifth of the Skylight. Narrower screens wrap them. */
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13rem, 100%), 1fr)); gap: 16px; }
+@media (min-width: 1200px) {
+  .tiles { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+}
 .tile {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "avatar name count" "bar bar bar" "next next next";
-  align-items: center; gap: 10px 14px; padding: 18px;
+  display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "avatar name" "avatar count" "bar bar" "next next";
+  align-items: center; gap: 2px 14px; padding: 18px;
   min-height: 150px; border-radius: var(--radius);
   background: var(--card); color: var(--ink); text-decoration: none;
   box-shadow: var(--shadow-sm); border-top: 6px solid var(--who);
 }
 .tile:active { transform: scale(0.98); }
 .tile .avatar { grid-area: avatar; }
-.tile-name { grid-area: name; min-width: 0; font-size: 1.35rem; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tile-count { grid-area: count; font-weight: 700; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
-.tile .progress { grid-area: bar; }
-.tile-next { grid-area: next; min-width: 0; font-size: 1.05rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-name { grid-area: name; align-self: end; min-width: 0; font-size: 1.35rem; font-weight: 800; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-count { grid-area: count; align-self: start; font-weight: 700; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.tile .progress { grid-area: bar; margin-top: 10px; }
+.tile-next { grid-area: next; margin-top: 8px; min-width: 0; font-size: 1.05rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Six or more people: a smaller avatar and name, so the names still fit. */
+.tiles.is-crowded .tile { padding: 16px 14px; column-gap: 10px; }
+.tiles.is-crowded .avatar { width: 44px; height: 44px; font-size: 1.2rem; }
+.tiles.is-crowded .tile-name { font-size: 1.1rem; }
 .tile.is-complete .tile-next { color: var(--success); font-weight: 800; }
 .progress { display: block; height: 12px; border-radius: 999px; background: var(--line-soft); overflow: hidden; }
 .progress span { display: block; height: 100%; background: var(--who); border-radius: inherit; }
@@ -259,16 +268,25 @@ body.idle { overflow: hidden; background: #000; color: #fff; cursor: none; }
 .slides img.portrait { object-fit: contain; }
 .idle-info {
   position: absolute; left: 0; right: 0; bottom: 0; padding: 80px 40px 32px;
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 32px;
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.6));
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
 }
+.idle-main { min-width: 0; }
+/* The weather, bottom right, as big as the date line beside the clock. */
+.idle-weather { display: flex; align-items: center; gap: 16px; flex: none; text-align: right; }
+.idle-weather .wx-icon { font-size: 4.5rem; text-shadow: none; }
+.idle-weather .wx-temp { display: block; font-size: 4rem; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.idle-weather small { display: block; margin-top: 4px; font-size: 1.3rem; font-weight: 600; opacity: 0.9; }
 .idle-clock { font-size: 6rem; font-weight: 800; line-height: 1; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
 .idle-date { font-size: 1.6rem; font-weight: 600; opacity: 0.9; }
 .idle-next { margin-top: 10px; font-size: 1.3rem; font-weight: 700; }
 .idle-next span { opacity: 0.75; font-weight: 600; }
 .idle-hint { margin-top: 10px; opacity: 0.75; }
-body.idle.is-night .idle-info { background: none; top: 0; display: grid; place-content: center; text-align: center; padding: 0; }
-body.idle.is-night .idle-clock, body.idle.is-night .idle-date { color: #5d6670; }
+body.idle.is-night .idle-info { background: none; top: 0; display: grid; place-content: center; justify-items: center; text-align: center; padding: 0; gap: 24px; }
+body.idle.is-night .idle-clock, body.idle.is-night .idle-date, body.idle.is-night .idle-weather { color: #5d6670; }
+body.idle.is-night .idle-weather { text-align: left; }
+body.idle.is-night .idle-weather .wx-icon { opacity: 0.45; }
 
 @media (max-width: 700px) {
   .hub-bar { padding: 10px 16px; min-height: 72px; }
@@ -281,6 +299,9 @@ body.idle.is-night .idle-clock, body.idle.is-night .idle-date { color: #5d6670; 
   .items { columns: 1; }
   .chores { grid-template-columns: 1fr; }
   .idle-clock { font-size: 4rem; }
+  .idle-weather .wx-icon { font-size: 3rem; }
+  .idle-weather .wx-temp { font-size: 2.6rem; }
+  .idle-weather small { display: none; }
 }
 
 /* Signing in, invites, and allauth's pages */
@@ -435,7 +456,7 @@ body.auth {
   .hub-bar { padding: 20px 40px; }
   .hub-main { padding: 0 40px 40px; }
   .tiles { gap: 24px; }
-  .tile { min-height: 210px; padding: 26px; gap: 14px 18px; }
+  .tile { min-height: 210px; padding: 26px; gap: 2px 18px; }
   .avatar { width: 72px; height: 72px; font-size: 2rem; }
   .avatar.small { width: 48px; height: 48px; font-size: 1.3rem; }
   .home, .home-lower, .list-cards { gap: 24px; }
