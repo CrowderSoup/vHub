@@ -60,6 +60,23 @@
     {% endfor %}
   </ul>
 
+  <h2>Screens</h2>
+  <ul class="members">
+    {% for d in devices %}
+    <li class="member">
+      <span class="avatar small" style="--who: var(--ink-soft)"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M8 21h8M12 17v4" /></svg></span>
+      <div class="member-text">
+        <span class="member-name">{{ d.name }}</span>
+        <span class="muted member-status">{% if d.last_seen_at %}Last seen {{ d.last_seen_at|timesince }} ago{% else %}Not seen yet{% endif %}{% if d.approved_by %} · paired by {{ d.approved_by.first_name|default:d.approved_by.get_username }}{% endif %}</span>
+      </div>
+      {% if is_admin %}<form method="post" onsubmit="return confirm('Unpair {{ d.name|escapejs }}? It will need pairing again.')">{% csrf_token %}<input type="hidden" name="op" value="revoke_device"><input type="hidden" name="device" value="{{ d.pk }}"><button class="button small" type="submit">Unpair</button></form>{% endif %}
+    </li>
+    {% empty %}
+    <li class="muted empty">No screens paired yet. A screen running vHub shows a code to pair it.</li>
+    {% endfor %}
+  </ul>
+  {% if is_admin %}<p><a class="button" href="{% url 'activate' %}">Pair a screen</a></p>{% endif %}
+
   {% if is_admin %}
   <h2>Invite someone new</h2>
   <form method="post" class="card invite-form">{% csrf_token %}

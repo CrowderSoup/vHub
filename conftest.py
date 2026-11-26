@@ -9,7 +9,10 @@ from apps.sources.fixture import FixtureSource
 
 @pytest.fixture(autouse=True)
 def fresh_fixture():
+    from django.core.cache import cache
+
     FixtureSource.reset()
+    cache.clear()  # e.g. the wrong-pairing-code counter, keyed by user id
     yield
     FixtureSource.reset()
 

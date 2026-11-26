@@ -48,6 +48,7 @@ INSTALLED_APPS = [
     "apps.households.apps.HouseholdsConfig",
     "apps.hub.apps.HubConfig",
     "apps.photos.apps.PhotosConfig",
+    "apps.devices.apps.DevicesConfig",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",

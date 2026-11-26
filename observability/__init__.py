@@ -115,6 +115,12 @@ def set_user(user: Any) -> None:
         sentry_sdk.set_user(info)
 
 
+def set_user_info(info: dict[str, str]) -> None:
+    """Name who's behind this request when it isn't a Django user (a paired screen)."""
+    if sentry_sdk.is_initialized():
+        sentry_sdk.set_user(info)
+
+
 class UserMiddleware:
     """Tags this request's events with the signed-in (session) user.
 

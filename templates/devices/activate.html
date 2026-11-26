@@ -1,0 +1,20 @@
+{% extends "accounts/_auth.html" %}
+{% block title %}Pair a screen · vHub{% endblock %}
+{% block card %}
+  <h1>Pair a screen</h1>
+  {% if not is_admin %}
+    <p class="muted">Only an admin of {{ household.name }} can pair a screen.</p>
+    <a class="button wide" href="{% url 'household' %}">Back</a>
+  {% else %}
+    <p class="muted">Check that the code matches the one on the screen. Once approved, it shows {{ household.name }}'s hub: chores, lists and photos, with no access to settings.</p>
+    {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" class="invite-form">{% csrf_token %}
+      <label class="field"><span>Code on the screen</span>
+        <input type="text" name="code" value="{{ code }}" required autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX" class="code-input"></label>
+      <label class="field"><span>Name this screen</span>
+        <input type="text" name="name" value="{{ name }}" maxlength="60" required></label>
+      <button class="button primary wide" type="submit" name="op" value="approve">Approve</button>
+      <button class="button wide" type="submit" name="op" value="deny">That's not my screen</button>
+    </form>
+  {% endif %}
+{% endblock %}

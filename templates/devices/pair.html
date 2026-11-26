@@ -1,0 +1,33 @@
+{% extends "base.html" %}{% load static %}
+{% block title %}Pair this screen · vHub{% endblock %}
+{% block body_class %}auth pair{% endblock %}
+{% block body %}
+<main class="pair-wrap" data-poll="{% url 'pair-poll' %}" data-hub="{% url 'hub:home' %}" data-interval="{{ interval }}" data-csrf="{{ csrf_token }}">
+  <div class="pair-card">
+    <div class="pair-text">
+      <div class="auth-mark"><img src="{% static 'hub/favicon.svg' %}" alt="" width="56" height="56"><span>vHub</span></div>
+      <h1>Pair this screen</h1>
+      <p class="muted">Scan the code with your phone, or go to <strong>{{ activate_short }}</strong> and enter:</p>
+      <p class="pair-code" aria-label="Pairing code">{{ code }}</p>
+      <p class="muted small" data-status>Waiting for someone to approve it…</p>
+    </div>
+    <div class="pair-qr">{{ qr|safe }}</div>
+  </div>
+</main>
+<script>
+  (function () {
+    var root = document.querySelector(".pair-wrap");
+    var status = document.querySelector("[data-status]");
+    function poll() {
+      fetch(root.dataset.poll, { method: "POST", credentials: "same-origin", headers: { "X-CSRFToken": root.dataset.csrf } })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d.status === "approved") { status.textContent = "Paired! Opening the hub…"; location.href = root.dataset.hub; }
+          else if (d.status === "expired" || d.status === "denied") { location.reload(); }
+        })
+        .catch(function () { /* offline for a moment: try again next time */ });
+    }
+    setInterval(poll, (Number(root.dataset.interval) || 5) * 1000);
+  })();
+</script>
+{% endblock %}
