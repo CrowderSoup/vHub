@@ -82,3 +82,86 @@ def visible_lists(household: Household, source) -> list[HubList]:
                 lst.title = row.title_override
             out.append(lst)
     return out
+
+
+@dataclass
+class WeekChore:
+    chore: Chore
+    name: str
+    initial: str
+    color: str
+
+
+@dataclass
+class WeekDay:
+    date: dt.date
+    events: list
+    chores: list[WeekChore]
+    is_today: bool
+    is_past: bool
+
+    MAX_ROWS = 6  # what fits in a cell on the kitchen screen
+
+    @property
+    def shown_events(self):
+        return self.events[: self.MAX_ROWS]
+
+    @property
+    def shown_chores(self):
+        return self.chores[: max(0, self.MAX_ROWS - len(self.shown_events))]
+
+    @property
+    def more(self):
+        return len(self.events) + len(self.chores) - len(self.shown_events) - len(self.shown_chores)
+
+
+@dataclass
+class Week:
+    monday: dt.date
+    offset: int
+    days: list[WeekDay]
+    peek: list  # (date, Event) for the week after, all-day first
+    has_calendars: bool
+    calendar_errors: int
+    chores_error: str = ""
+
+
+def week_for(household: Household, source, today: dt.date, offset: int = 0, now=None) -> Week:
+    """Mon-Sun of this week (offset 0) or a later one, each day's events and
+    the chores due that day (overdue ones on today), plus the week after's
+    events for the peek cell."""
+    from apps.calendars.agenda import agenda_for
+    from apps.sources import SourceError
+
+    monday = today - dt.timedelta(days=today.weekday()) + dt.timedelta(weeks=offset)
+    sunday = monday + dt.timedelta(days=6)
+    agenda = agenda_for(household, now=now, days=14, start_date=monday)
+
+    members = {m.vtodo_assignee_id: m for m in household.members.all() if m.vtodo_assignee_id}
+
+    def tag(chore):
+        m = members.get(chore.assignee_id)
+        if m is None:
+            return WeekChore(chore, "Everyone", "★", "#6E7A86")
+        return WeekChore(chore, m.display_name, m.initial, m.color)
+
+    by_date: dict[dt.date, list[WeekChore]] = {}
+    chores_error = ""
+    if sunday >= today:
+        try:
+            if monday <= today:
+                for c in source.chores(household, today):
+                    if not c.done:
+                        by_date.setdefault(today, []).append(tag(c))
+            for c in source.upcoming_chores(household, today, sunday):
+                if c.due_date >= monday:
+                    by_date.setdefault(c.due_date, []).append(tag(c))
+        except SourceError:
+            chores_error = "Couldn't reach vTodo, so chores aren't shown."
+
+    days = [
+        WeekDay(d.date, d.events, by_date.get(d.date, []), d.is_today, d.is_past)
+        for d in agenda.days[:7]
+    ]
+    peek = [(d.date, e) for d in agenda.days[7:] for e in d.events]
+    return Week(monday, offset, days, peek, agenda.has_sources, agenda.errors, chores_error)

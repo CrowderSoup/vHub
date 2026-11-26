@@ -20,9 +20,10 @@
 </section>
 
 <div class="home-lower">
-  <section class="agenda" aria-label="Calendar">
+  <a class="agenda agenda-link" href="{% url 'hub:week' %}" aria-label="Calendar: open the week">
+    <span class="agenda-week" aria-hidden="true">Week <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></svg></span>
     {% include "hub/_agenda.html" %}
-  </section>
+  </a>
   <section class="list-cards" aria-label="Lists">
     {% for lst in lists %}
     <a class="list-card" href="{% url 'hub:list' lst.id %}">

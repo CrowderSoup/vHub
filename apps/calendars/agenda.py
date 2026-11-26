@@ -45,6 +45,8 @@ class Day:
     label: str
     date: dt.date
     events: list[Event]
+    is_today: bool = False
+    is_past: bool = False
 
 
 @dataclass
@@ -100,14 +102,17 @@ def events_between(data: bytes, start: dt.datetime, end: dt.datetime, tz) -> lis
     return out
 
 
-def agenda_for(household, now=None, days=2) -> Agenda:
+def agenda_for(household, now=None, days=2, start_date: dt.date | None = None) -> Agenda:
+    """`days` days of events from start_date (default today), each day's
+    sorted all-day first, then by start."""
     sources = list(CalendarSource.objects.filter(household=household).select_related("member"))
     tz = household.tz
     now = (now or timezone.now()).astimezone(tz)
     today = now.date()
-    start = dt.datetime.combine(today, dt.time.min, tzinfo=tz)
+    first = start_date or today
+    start = dt.datetime.combine(first, dt.time.min, tzinfo=tz)
     end = start + dt.timedelta(days=days)
-    by_day: dict[dt.date, list[Event]] = {today + dt.timedelta(days=i): [] for i in range(days)}
+    by_day: dict[dt.date, list[Event]] = {first + dt.timedelta(days=i): [] for i in range(days)}
     errors = 0
     for source in sources:
         try:
@@ -123,10 +128,17 @@ def agenda_for(household, now=None, days=2) -> Agenda:
                 day_start = dt.datetime.combine(date, dt.time.min, tzinfo=tz)
                 if s < day_start + dt.timedelta(days=1) and e > day_start or (s == e and s.date() == date):
                     by_day[date].append(Event(title, s, e, all_day, color, who, is_past=(not all_day and e <= now)))
-    labels = ["Today", "Tomorrow"]
     out = []
-    for i, (date, events) in enumerate(by_day.items()):
+    for date, events in by_day.items():
         events.sort(key=lambda ev: (not ev.all_day, ev.start, ev.title))
-        label = labels[i] if i < len(labels) else f"{date:%A}"
-        out.append(Day(label, date, events))
+        if date == today:
+            label = "Today"
+        elif date == today + dt.timedelta(days=1):
+            label = "Tomorrow"
+        else:
+            label = f"{date:%A}"
+        if date < today:
+            for ev in events:
+                ev.is_past = True
+        out.append(Day(label, date, events, is_today=date == today, is_past=date < today))
     return Agenda(bool(sources), out, errors)

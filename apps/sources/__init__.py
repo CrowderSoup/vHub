@@ -95,6 +95,9 @@ class _Combined:
     def complete_chore(self, household, task_id):
         return self._chores.complete_chore(household, task_id)
 
+    def upcoming_chores(self, household, today, until):
+        return self._chores.upcoming_chores(household, today, until)
+
     def lists(self, household, list_ids=None):
         return self._lists.lists(household, list_ids)
 

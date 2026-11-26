@@ -5,6 +5,7 @@ from . import live, views
 app_name = "hub"
 urlpatterns = [
     path("", views.home, name="home"),
+    path("week/", views.week, name="week"),
     path("day/everyone/", views.day, name="day-everyone"),
     path("day/<int:member_id>/", views.day, name="day"),
     path("chores/<int:task_id>/done", views.complete_chore, name="complete-chore"),
