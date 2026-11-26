@@ -109,7 +109,7 @@ def test_list_hidden_lists_are_404(signed_in, household):
     assert "Grocery List" not in resp.content.decode()
 
 
-def test_idle_screen_without_photos(signed_in):
+def test_idle_screen_without_photos(signed_in, daytime):
     resp = signed_in.get(reverse("hub:idle"))
     assert resp.status_code == 200
     assert b"Add photos for the slideshow" in resp.content

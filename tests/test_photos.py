@@ -43,7 +43,7 @@ def test_display_copy_refuses_non_photos():
         display_copy(gif)
 
 
-def test_upload_and_serve(signed_in, household):
+def test_upload_and_serve(signed_in, household, daytime):
     resp = signed_in.post(reverse("photos:manage"), {"photos": [make_image(), make_image("PNG", (300, 200))]})
     assert resp.status_code == 302
     photos = list(SlideshowPhoto.objects.order_by("pk"))
