@@ -28,7 +28,7 @@ def test_home_shows_people_everyone_and_lists(signed_in):
     for name in ("Aaron", "Eloise", "Rosa", "Everyone", "Grocery List", "Costco"):
         assert name in html
     # Rosa has 3 chores today, one already done.
-    assert "1/3" in html
+    assert "1 of 3 done" in html
 
 
 def test_everyone_tile_collects_chores_nobody_here_has(signed_in, household):
