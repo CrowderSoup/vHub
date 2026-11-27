@@ -7,6 +7,7 @@ Open-Meteo doesn't hold up every screen.
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 from dataclasses import dataclass
 
@@ -19,10 +20,12 @@ FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 TIMEOUT = 4
 
-# WMO weather codes → (day icon, night icon, words).
+# WMO weather codes → (day icon, night icon, words). MOON is swapped for
+# tonight's phase.
+MOON = "moon"
 _CODES = [
-    ((0,), "☀️", "🌙", "Clear"),
-    ((1, 2), "🌤️", "🌙", "Partly cloudy"),
+    ((0,), "☀️", MOON, "Clear"),
+    ((1, 2), "🌤️", MOON, "Partly cloudy"),
     ((3,), "☁️", "☁️", "Cloudy"),
     ((45, 48), "🌫️", "🌫️", "Fog"),
     ((51, 53, 55, 56, 57), "🌦️", "🌧️", "Drizzle"),
@@ -34,10 +37,31 @@ _CODES = [
 ]
 
 
-def describe(code: int, is_day: bool = True) -> tuple[str, str]:
+# A new moon (2000-01-06 18:14 UTC) and the mean synodic month: good to
+# within about a day, plenty for eight pictures.
+_NEW_MOON = dt.datetime(2000, 1, 6, 18, 14, tzinfo=dt.UTC)
+_SYNODIC_DAYS = 29.530588853
+# New, waxing crescent, first quarter, waxing gibbous, full, waning gibbous,
+# last quarter, waning crescent, as seen from the northern hemisphere.
+_PHASES = ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"]
+
+
+def moon_phase(when: dt.datetime | None = None, latitude: float | None = None) -> str:
+    """The moon's phase as an emoji. South of the equator the lit side is
+    on the left, so the waxing and waning pictures swap."""
+    when = when or dt.datetime.now(dt.UTC)
+    age = ((when - _NEW_MOON).total_seconds() / 86400) % _SYNODIC_DAYS
+    phase = _PHASES[round(age / _SYNODIC_DAYS * 8) % 8]
+    if latitude is not None and latitude < 0:
+        phase = _PHASES[-_PHASES.index(phase)]
+    return phase
+
+
+def describe(code: int, is_day: bool = True, latitude: float | None = None) -> tuple[str, str]:
     for codes, day, night, words in _CODES:
         if code in codes:
-            return (day if is_day else night), words
+            icon = day if is_day else night
+            return (moon_phase(latitude=latitude) if icon == MOON else icon), words
     return "🌡️", ""
 
 
@@ -65,7 +89,7 @@ def _fetch(lat: float, lon: float, timezone: str, fahrenheit: bool) -> Weather:
     resp.raise_for_status()
     data = resp.json()
     current, daily = data["current"], data["daily"]
-    icon, words = describe(int(current["weather_code"]), bool(current.get("is_day", 1)))
+    icon, words = describe(int(current["weather_code"]), bool(current.get("is_day", 1)), lat)
     return Weather(
         temp=round(current["temperature_2m"]),
         high=round(daily["temperature_2m_max"][0]),

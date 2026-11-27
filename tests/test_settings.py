@@ -184,3 +184,23 @@ def test_weather_shows_on_the_idle_screen_apart_from_the_date(signed_in, househo
     assert "41°" in weather and "H 49° L 22°" in weather
     date_line = page.split("data-date>", 1)[1].split("</div>", 1)[0]
     assert "°" not in date_line
+
+
+def test_clear_nights_show_the_moon_at_its_phase():
+    import datetime as dt
+
+    def at(day):
+        return dt.datetime.fromisoformat(f"{day}T12:00+00:00")
+
+    # Full 2026-11-24, last quarter 12-01, new 12-09, first quarter 12-17.
+    assert weather_mod.moon_phase(at("2026-11-24")) == "🌕"
+    assert weather_mod.moon_phase(at("2026-12-01")) == "🌗"
+    assert weather_mod.moon_phase(at("2026-12-09")) == "🌑"
+    assert weather_mod.moon_phase(at("2026-12-17")) == "🌓"
+    # South of the equator the lit side is on the other side.
+    assert weather_mod.moon_phase(at("2026-12-01"), latitude=-33.9) == "🌓"
+    with mock.patch.object(weather_mod, "moon_phase", return_value="🌒"):
+        assert weather_mod.describe(0, is_day=False) == ("🌒", "Clear")
+        assert weather_mod.describe(2, is_day=False) == ("🌒", "Partly cloudy")
+        assert weather_mod.describe(0, is_day=True) == ("☀️", "Clear")
+        assert weather_mod.describe(3, is_day=False) == ("☁️", "Cloudy")
