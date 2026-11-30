@@ -9,7 +9,7 @@ from apps.households.access import hub_access
 from apps.photos.models import SlideshowConfig, SlideshowPhoto
 from apps.sources import SourceError, get_source
 
-from .state import EVERYONE, tiles_for, today_for, visible_lists
+from .state import EVERYONE, chores_for, forget_reads, tiles_for, today_for, visible_lists
 
 log = logging.getLogger(__name__)
 
@@ -44,11 +44,11 @@ def _hub_context(request, **extra):
     }
 
 
-def _chores(request):
+def _chores(request, fresh=False):
     """Today's chores, or [] and an error message if vTodo didn't answer."""
     today = today_for(request.household)
     try:
-        return today, get_source().chores(request.household, today), ""
+        return today, chores_for(request.household, get_source(), today, fresh), ""
     except SourceError as exc:
         log.warning("chores unavailable: %s", exc)
         return today, [], "Couldn't reach vTodo. Chores will be back shortly."
@@ -121,6 +121,9 @@ def complete_chore(request, task_id):
     hub never reopens a chore (a recurring one has spawned its next copy)."""
     today, chores, _ = _chores(request)
     if not any(c.id == task_id for c in chores):
+        # Maybe new since the hub last looked.
+        today, chores, _ = _chores(request, fresh=True)
+    if not any(c.id == task_id for c in chores):
         # Not one of this household's chores for today (or already gone).
         raise Http404()
     try:
@@ -128,12 +131,14 @@ def complete_chore(request, task_id):
     except SourceError as exc:
         log.error("couldn't complete chore %s: %s", task_id, exc)
         return HttpResponse("vTodo didn't take it. Try again.", status=502)
+    finally:
+        forget_reads(request.household)
     return HttpResponse(status=204)
 
 
-def _find_list(request, list_id):
+def _find_list(request, list_id, fresh=False):
     source = get_source()
-    lists = visible_lists(request.household, source)
+    lists = visible_lists(request.household, source, fresh)
     current = next((lst for lst in lists if lst.id == str(list_id)), None)
     if current is None:
         raise Http404()
@@ -166,7 +171,8 @@ def add_item(request, list_id):
         except SourceError as exc:
             log.error("couldn't add to list %s: %s", list_id, exc)
             error = "That didn't save. Try again."
-        _, lists, current = _find_list(request, list_id)
+        forget_reads(request.household)
+        _, lists, current = _find_list(request, list_id, fresh=True)
     return render(request, "hub/_list_body.html", {"current": current, "error": error})
 
 

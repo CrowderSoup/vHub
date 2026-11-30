@@ -75,6 +75,18 @@ class SourceError(Exception):
     """vTodo or vJournal couldn't be read or written."""
 
 
+def fetch_all(fn, items) -> list:
+    """fn(item) for each item, at the same time: each is a round trip to
+    another server, so three lists take as long as the slowest, not the sum."""
+    items = list(items)
+    if len(items) <= 1:
+        return [fn(i) for i in items]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+        return list(pool.map(fn, items))
+
+
 def normalize(text: str) -> str:
     return " ".join(text.casefold().split())
 
@@ -118,14 +130,33 @@ class _Combined:
         return self._lists.add_to_list(household, list_id, text)
 
 
+# One client per upstream for the life of the process, so its requests.Session
+# keeps connections (and TLS) open between page loads instead of opening new
+# ones every time. Keyed by the settings, so a test's override gets its own.
+_clients: dict[tuple, object] = {}
+
+
+def _client(kind, url, token):
+    key = (kind, url, token)
+    client = _clients.get(key)
+    if client is None:
+        from .live import LiveSource
+        from .vjournal import VJournalLists
+
+        client = _clients[key] = (LiveSource if kind == "vtodo" else VJournalLists)(url, token)
+    return client
+
+
 def get_source():
     from .fixture import FixtureSource
-    from .live import LiveSource
-    from .vjournal import VJournalLists
 
     fixture = FixtureSource.shared()
-    chores = LiveSource(settings.VTODO_API_URL, settings.VTODO_API_TOKEN) if settings.HUB_SOURCE == "live" else fixture
+    chores = (
+        _client("vtodo", settings.VTODO_API_URL, settings.VTODO_API_TOKEN) if settings.HUB_SOURCE == "live" else fixture
+    )
     lists = (
-        VJournalLists(settings.VJOURNAL_API_URL, settings.VJOURNAL_API_TOKEN) if settings.VJOURNAL_API_TOKEN else fixture
+        _client("vjournal", settings.VJOURNAL_API_URL, settings.VJOURNAL_API_TOKEN)
+        if settings.VJOURNAL_API_TOKEN
+        else fixture
     )
     return _Combined(chores, lists)

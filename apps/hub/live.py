@@ -23,7 +23,7 @@ from apps.households.access import hub_access
 from apps.photos.models import SlideshowPhoto
 from apps.sources import SourceError, get_source
 
-from .state import today_for, visible_lists
+from .state import chores_for, today_for, visible_lists
 
 log = logging.getLogger(__name__)
 
@@ -38,12 +38,13 @@ def compute_fingerprint(household) -> str:
     parts = []
     source = get_source()
     try:
-        chores = source.chores(household, today_for(household))
+        # Fresh, and left in the read cache for the pages (apps/hub/state.py).
+        chores = chores_for(household, source, today_for(household), fresh=True)
         parts.append(sorted((c.id, c.status, c.done, c.assignee_id) for c in chores))
     except SourceError:
         parts.append("chores?")
     try:
-        parts.append([(lst.id, [(i.id, i.text, i.checked) for i in lst.items]) for lst in visible_lists(household, source)])
+        parts.append([(lst.id, [(i.id, i.text, i.checked) for i in lst.items]) for lst in visible_lists(household, source, fresh=True)])
     except SourceError:
         parts.append("lists?")
     parts.append(list(SlideshowPhoto.objects.filter(household=household, is_hidden=False).values_list("pk", flat=True)))

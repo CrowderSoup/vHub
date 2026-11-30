@@ -11,7 +11,7 @@ import logging
 
 import requests
 
-from . import HubList, ListItem, SourceError, normalize
+from . import HubList, ListItem, SourceError, fetch_all, normalize
 
 log = logging.getLogger(__name__)
 
@@ -58,14 +58,16 @@ class VJournalLists:
     def lists(self, household, list_ids=None) -> list[HubList]:
         if list_ids is None:
             list_ids = [e["id"] for e in self._call("GET", "lists")["lists"]]
-        out = []
-        for list_id in list_ids:
+
+        def one(list_id):
             try:
-                out.append(self.get(str(list_id))[0])
+                return self.get(str(list_id))[0]
             except SourceError as exc:
                 # One list gone or unshared shouldn't blank the others.
                 log.warning("list %s unavailable: %s", list_id, exc)
-        return out
+                return None
+
+        return [lst for lst in fetch_all(one, list_ids) if lst is not None]
 
     def add_to_list(self, household, list_id: str, text: str) -> ListItem:
         """Unchecks a checked item with the same text, leaves an open one be,

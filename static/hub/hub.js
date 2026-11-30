@@ -1,21 +1,29 @@
 // The kitchen screen: clock, idle timer, chore taps with Undo, and keeping
-// the 30-second refresh from undoing what's on screen.
+// the refresh from undoing what's on screen.
+//
+// Runs once per full page load. Moving between the hub's screens is boosted
+// (hx-boost in _hub_base.html): htmx swaps the body and this keeps running,
+// so it looks the page's elements up each time rather than holding on to them.
 (() => {
-  const hub = document.querySelector(".hub");
-  if (!hub) return;
-  const undoSeconds = Number(hub.dataset.undoSeconds) || 10;
-  const idleAfter = Number(hub.dataset.idleAfter) || 300;
-  const csrf = hub.dataset.csrf;
+  const hubEl = () => document.querySelector(".hub");
+  const first = hubEl();
+  if (!first) return;
+  const undoSeconds = Number(first.dataset.undoSeconds) || 10;
+  const csrf = first.dataset.csrf;
+  const data = (name, fallback) => {
+    const hub = hubEl();
+    return (hub && hub.dataset[name]) || fallback;
+  };
 
   // Back to normal brightness (the idle screen dims it at night).
   if (window.vHubShell && window.vHubShell.setBrightness) window.vHubShell.setBrightness(-1);
 
   // Clock
   // The household's time zone, not the device's: a screen left on UTC still shows local time.
-  const TZ = hub.dataset.tz || undefined;
-  const clock = document.querySelector("[data-clock]");
-  const date = document.querySelector("[data-date]");
   const tick = () => {
+    const TZ = data("tz", undefined);
+    const clock = document.querySelector("[data-clock]");
+    const date = document.querySelector("[data-date]");
     const now = new Date();
     if (clock) clock.textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: TZ }).replace(/\s?[AP]M$/i, "");
     if (date) date.textContent = now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", timeZone: TZ });
@@ -25,9 +33,9 @@
 
   // Light by day, dark from the end of dusk to dawn (apps/hub/daylight.py
   // sends today's and tomorrow's daylight as [start, end] in ms).
-  let lightSpans = [];
-  try { lightSpans = JSON.parse(hub.dataset.light || "[]"); } catch (e) { lightSpans = []; }
   const applyTheme = () => {
+    let lightSpans = [];
+    try { lightSpans = JSON.parse(data("light", "[]")); } catch (e) { lightSpans = []; }
     if (!lightSpans.length) return;
     const now = Date.now();
     const light = lightSpans.some(([a, b]) => a <= now && now < b);
@@ -40,8 +48,9 @@
   let idleTimer;
   const resetIdle = () => {
     clearTimeout(idleTimer);
+    const idleAfter = Number(data("idleAfter", 0)) || 300;
     idleTimer = setTimeout(() => {
-      if (pending.size === 0) location.href = hub.dataset.idleUrl;
+      if (pending.size === 0) location.href = data("idleUrl", "/hub/idle/");
       else resetIdle();
     }, idleAfter * 1000);
   };
@@ -49,10 +58,10 @@
 
   // Chores: a tap shows the chore done straight away, with Undo. Only when
   // Undo has run out does it reach vTodo, because completing a recurring
-  // chore makes next week's copy and can't be cleanly taken back.
+  // chore makes next week's copy and can't be cleanly taken back. A tap
+  // stays pending across moving to another screen and back.
   const pending = new Map(); // chore id -> { url, timer }
-  const toast = document.querySelector("[data-toast]");
-  const toastText = toast.querySelector("[data-toast-text]");
+  const toast = () => document.querySelector("[data-toast]");
   let toastTimer;
 
   const send = (url) => {
@@ -80,22 +89,26 @@
   };
 
   const updateToast = () => {
+    const t = toast();
+    if (!t) return;
     clearTimeout(toastTimer);
     if (pending.size === 0) {
-      toast.hidden = true;
+      t.hidden = true;
       return;
     }
-    toastText.textContent = pending.size === 1 ? "Done!" : `${pending.size} done!`;
-    toast.querySelector("[data-toast-undo]").hidden = false;
-    toast.hidden = false;
+    t.querySelector("[data-toast-text]").textContent = pending.size === 1 ? "Done!" : `${pending.size} done!`;
+    t.querySelector("[data-toast-undo]").hidden = false;
+    t.hidden = false;
   };
 
   const showMessage = (text) => {
-    toastText.textContent = text;
-    toast.querySelector("[data-toast-undo]").hidden = true;
-    toast.hidden = false;
+    const t = toast();
+    if (!t) return;
+    t.querySelector("[data-toast-text]").textContent = text;
+    t.querySelector("[data-toast-undo]").hidden = true;
+    t.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => (toast.hidden = true), 4000);
+    toastTimer = setTimeout(() => (t.hidden = true), 4000);
   };
 
   const celebrateIfDone = () => {
@@ -105,6 +118,19 @@
     const done = day.querySelectorAll(".chore.is-done");
     const party = day.querySelector("[data-celebrate]");
     if (party) party.hidden = !(cards.length && cards.length === done.length);
+  };
+
+  // New content on screen (another screen, or a refresh): taps still waiting
+  // out their Undo show as done, and the clock and theme catch up at once.
+  const afterSwap = () => {
+    for (const id of pending.keys()) {
+      const c = document.querySelector(`[data-chore="${id}"]`);
+      if (c) c.classList.add("is-done");
+    }
+    tick();
+    applyTheme();
+    updateToast();
+    celebrateIfDone();
   };
 
   document.addEventListener("click", (e) => {
@@ -155,15 +181,18 @@
     if (main && window.htmx) htmx.trigger(main, "refresh");
   };
   setInterval(() => { if (refreshWanted) refresh(); }, 2000);
-  document.body.addEventListener("htmx:beforeRequest", (e) => {
+  document.addEventListener("htmx:beforeRequest", (e) => {
     if (!e.detail.elt.hasAttribute("data-refresh")) return;
     if (busy()) { refreshWanted = true; e.preventDefault(); }
   });
-  if (window.EventSource && hub.dataset.events) {
-    const events = new EventSource(hub.dataset.events);
+  if (window.EventSource && first.dataset.events) {
+    const events = new EventSource(first.dataset.events);
     events.addEventListener("changed", refresh);
   }
-  document.body.addEventListener("htmx:afterSwap", celebrateIfDone);
+  document.addEventListener("htmx:afterSettle", afterSwap);
+  // Back/forward: htmx puts the page back (historyCacheSize is 0, so it
+  // fetches it again) without a swap event of its own.
+  document.addEventListener("htmx:historyRestore", afterSwap);
 
   resetIdle();
 })();
