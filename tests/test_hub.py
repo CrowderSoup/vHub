@@ -151,4 +151,41 @@ def test_login_posts_straight_to_pocket_id(client, db, settings):
 
 def test_hub_links_to_the_household_page(signed_in):
     html = signed_in.get("/hub/").content.decode()
-    assert 'class="hub-menu" href="/household/"' in html
+    assert 'class="hub-menu" hx-boost="false" href="/household/"' in html
+
+
+def test_screens_share_a_short_read_cache(signed_in, household):
+    """Home -> a person -> Home asks vTodo and vJournal once, not every tap."""
+    from unittest import mock
+
+    with mock.patch.object(FixtureSource, "chores", autospec=True, side_effect=FixtureSource.chores) as chores, \
+            mock.patch.object(FixtureSource, "lists", autospec=True, side_effect=FixtureSource.lists) as lists:
+        signed_in.get("/hub/")
+        signed_in.get(reverse("hub:day-everyone"))
+        signed_in.get("/hub/")
+    assert chores.call_count == 1
+    assert lists.call_count == 1
+
+
+def test_a_chore_done_reads_fresh_after(signed_in, household):
+    signed_in.get("/hub/")
+    assert signed_in.post(reverse("hub:complete-chore", args=[9004])).status_code == 204
+    html = signed_in.get("/hub/").content.decode()
+    # Rosa's chore 9004 is done now: the page didn't come from the cache.
+    assert "2 of 3 done" in html
+
+
+def test_an_added_item_shows_straight_away(signed_in, household):
+    list_id = "aaaaaaaa-0000-4000-8000-000000000001"
+    signed_in.get("/hub/")
+    resp = signed_in.post(reverse("hub:add-item", args=[list_id]), {"text": "Pickles"})
+    assert "Pickles" in resp.content.decode()
+    assert "Pickles" in signed_in.get("/hub/").content.decode()
+
+
+def test_hub_screens_are_boosted_but_not_the_phone_pages(signed_in):
+    html = signed_in.get("/hub/").content.decode()
+    assert '<div class="hub" hx-boost="true"' in html
+    assert 'class="hub-menu" hx-boost="false"' in html
+    # The 5-minute refresh's attributes stay on #main; hx-boost still reaches the tiles.
+    assert 'hx-disinherit="hx-get hx-trigger hx-select hx-target hx-swap"' in html

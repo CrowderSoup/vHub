@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass, field
 
+from django.core.cache import cache
 from django.utils import timezone
 
 from apps.households.models import Household, HouseholdMember
@@ -46,6 +47,55 @@ class Tile:
 EVERYONE = "everyone"
 
 
+# Reads from vTodo and vJournal are kept for a few seconds per household, so
+# going Home -> Rosa -> Home doesn't wait on both servers every tap. The live
+# updates (apps/hub/live.py) read them fresh every few seconds while a screen
+# is open and put what they got here, so a page normally finds them waiting.
+# A write from the hub (a chore done, an item added) starts over.
+READ_TTL = 30
+
+
+def _generation(household) -> int:
+    return cache.get(f"hub-gen:{household.pk}", 0)
+
+
+def forget_reads(household) -> None:
+    """After the hub changes something upstream: read it fresh next time."""
+    key = f"hub-gen:{household.pk}"
+    try:
+        cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, None)
+
+
+def _cached(household, name, fetch, fresh=False):
+    key = f"hub-read:{household.pk}:{_generation(household)}:{name}"
+    if not fresh:
+        value = cache.get(key)
+        if value is not None:
+            return value
+    value = fetch()  # a SourceError isn't kept: the next page tries again
+    cache.set(key, value, READ_TTL)
+    return value
+
+
+def chores_for(household, source, today: dt.date, fresh=False) -> list[Chore]:
+    """Today's chores (source.chores), from the short read cache."""
+    projects = ",".join(map(str, household.vtodo_chore_project_ids or []))
+    return _cached(
+        household, f"chores:{household.vtodo_workspace_id}:{projects}:{today}",
+        lambda: source.chores(household, today), fresh,
+    )
+
+
+def upcoming_for(household, source, today: dt.date, until: dt.date) -> list[Chore]:
+    projects = ",".join(map(str, household.vtodo_chore_project_ids or []))
+    return _cached(
+        household, f"upcoming:{household.vtodo_workspace_id}:{projects}:{today}:{until}",
+        lambda: source.upcoming_chores(household, today, until),
+    )
+
+
 def today_for(household: Household) -> dt.date:
     return timezone.now().astimezone(household.tz).date()
 
@@ -66,14 +116,16 @@ def tiles_for(household: Household, chores: list[Chore]) -> list[Tile]:
     return tiles
 
 
-def visible_lists(household: Household, source) -> list[HubList]:
+def visible_lists(household: Household, source, fresh=False) -> list[HubList]:
     if not household.lists.exists():
         # Nothing configured yet: show whatever the source has.
-        return source.lists(household)
+        return _cached(household, "lists:*", lambda: source.lists(household), fresh)
     rows = list(household.lists.filter(is_hidden=False))
     if not rows:
         return []
-    lists = {lst.id: lst for lst in source.lists(household, [str(r.vjournal_list_id) for r in rows])}
+    ids = [str(r.vjournal_list_id) for r in rows]
+    fetched = _cached(household, "lists:" + ",".join(ids), lambda: source.lists(household, ids), fresh)
+    lists = {lst.id: lst for lst in fetched}
     out = []
     for row in rows:
         lst = lists.get(str(row.vjournal_list_id))
@@ -186,10 +238,10 @@ def week_for(household: Household, source, today: dt.date, offset: int = 0, now=
     if sunday >= today:
         try:
             if monday <= today:
-                for c in source.chores(household, today):
+                for c in chores_for(household, source, today):
                     if not c.done:
                         by_date.setdefault(today, []).append(tag(c))
-            for c in source.upcoming_chores(household, today, sunday):
+            for c in upcoming_for(household, source, today, sunday):
                 if c.due_date >= monday:
                     by_date.setdefault(c.due_date, []).append(tag(c))
         except SourceError:

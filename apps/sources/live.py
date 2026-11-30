@@ -11,8 +11,9 @@ import datetime as dt
 import logging
 
 import requests
+from django.core.cache import cache
 
-from . import Chore, SourceError
+from . import Chore, SourceError, fetch_all
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +27,6 @@ class LiveSource:
         self.session = requests.Session()
         self.session.headers["Authorization"] = f"Token {token}"
         self.session.headers["Accept"] = "application/json"
-        self._done_slug = None
 
     def _call(self, method, path, household, **kwargs):
         if not household.vtodo_workspace_id:
@@ -50,44 +50,55 @@ class LiveSource:
         return data["results"] if isinstance(data, dict) and "results" in data else data
 
     def done_status(self, household) -> str:
-        if self._done_slug is None:
+        # Statuses hardly ever change; looking them up costs a round trip per page.
+        key = f"vtodo-done:{household.vtodo_workspace_id}"
+        slug = cache.get(key)
+        if slug is None:
             statuses = self._results(self._call("GET", "statuses/", household))
-            self._done_slug = next((s["slug"] for s in statuses if s["is_done"]), "done")
-        return self._done_slug
+            slug = next((s["slug"] for s in statuses if s["is_done"]), "done")
+            cache.set(key, slug, 60 * 60)
+        return slug
+
+    def _tasks(self, household) -> list[dict]:
+        """Every task in the chore projects (all of them, or the workspace's
+        tasks if none are picked), the projects fetched at the same time."""
+
+        def project_tasks(project):
+            params = {"project": project} if project is not None else {}
+            return self._results(self._call("GET", "tasks/", household, params=params))
+
+        return [t for batch in fetch_all(project_tasks, household.vtodo_chore_project_ids or [None]) for t in batch]
 
     def chores(self, household, today: dt.date) -> list[Chore]:
         done_slug = self.done_status(household)
         tz = household.tz
-        projects = household.vtodo_chore_project_ids or [None]
         out = []
-        for project in projects:
-            params = {"project": project} if project is not None else {}
-            for t in self._results(self._call("GET", "tasks/", household, params=params)):
-                if t.get("is_archived"):
+        for t in self._tasks(household):
+            if t.get("is_archived"):
+                continue
+            due = dt.date.fromisoformat(t["due_date"]) if t.get("due_date") else None
+            is_done = t["status"] == done_slug
+            if is_done:
+                completed = t.get("completed_at")
+                if not completed:
                     continue
-                due = dt.date.fromisoformat(t["due_date"]) if t.get("due_date") else None
-                is_done = t["status"] == done_slug
-                if is_done:
-                    completed = t.get("completed_at")
-                    if not completed:
-                        continue
-                    completed_at = dt.datetime.fromisoformat(completed.replace("Z", "+00:00"))
-                    if completed_at.astimezone(tz).date() != today:
-                        continue
-                elif due is None or due > today:
+                completed_at = dt.datetime.fromisoformat(completed.replace("Z", "+00:00"))
+                if completed_at.astimezone(tz).date() != today:
                     continue
-                out.append(
-                    Chore(
-                        id=t["id"],
-                        title=t["title"],
-                        assignee_id=t.get("assignee"),
-                        due_date=due,
-                        status=t["status"],
-                        done=is_done,
-                        recurrence_days=t.get("recurrence_days"),
-                        recurrence_from=t.get("recurrence_from") or "",
-                    )
+            elif due is None or due > today:
+                continue
+            out.append(
+                Chore(
+                    id=t["id"],
+                    title=t["title"],
+                    assignee_id=t.get("assignee"),
+                    due_date=due,
+                    status=t["status"],
+                    done=is_done,
+                    recurrence_days=t.get("recurrence_days"),
+                    recurrence_from=t.get("recurrence_from") or "",
                 )
+            )
         return sorted(out, key=lambda c: (c.done, c.due_date or today, c.id))
 
     # What the Hub settings page offers to choose from.
@@ -118,20 +129,18 @@ class LiveSource:
         after that when this one is done."""
         done_slug = self.done_status(household)
         out = []
-        for project in household.vtodo_chore_project_ids or [None]:
-            params = {"project": project} if project is not None else {}
-            for t in self._results(self._call("GET", "tasks/", household, params=params)):
-                if t.get("is_archived") or t["status"] == done_slug or not t.get("due_date"):
-                    continue
-                due = dt.date.fromisoformat(t["due_date"])
-                if today < due <= until:
-                    out.append(
-                        Chore(
-                            id=t["id"], title=t["title"], assignee_id=t.get("assignee"), due_date=due,
-                            status=t["status"], done=False, recurrence_days=t.get("recurrence_days"),
-                            recurrence_from=t.get("recurrence_from") or "",
-                        )
+        for t in self._tasks(household):
+            if t.get("is_archived") or t["status"] == done_slug or not t.get("due_date"):
+                continue
+            due = dt.date.fromisoformat(t["due_date"])
+            if today < due <= until:
+                out.append(
+                    Chore(
+                        id=t["id"], title=t["title"], assignee_id=t.get("assignee"), due_date=due,
+                        status=t["status"], done=False, recurrence_days=t.get("recurrence_days"),
+                        recurrence_from=t.get("recurrence_from") or "",
                     )
+                )
         return sorted(out, key=lambda c: (c.due_date, c.id))
 
     def complete_chore(self, household, task_id: int) -> None:
