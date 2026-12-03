@@ -1,4 +1,4 @@
-{% extends "base.html" %}{% load static tz %}
+{% extends "base.html" %}{% load static tz boards %}
 {% block title %}vHub{% endblock %}
 {% block body_class %}idle{% if night %} is-night{% endif %}{% endblock %}
 {% block head %}<script src="{% static 'hub/idle.js' %}" defer></script>{% endblock %}
@@ -6,7 +6,9 @@
 <div class="idle-screen" data-home="{% url 'hub:home' %}" data-interval="{{ config.photo_interval_seconds }}" data-night="{{ night|yesno:'1,0' }}" data-tz="{{ household.timezone }}">
   {% if not night %}
   <div class="slides" data-slides>
-    {% for photo in photos %}<img data-src="{% url 'photos:image' photo.pk %}" alt="" decoding="async" class="{% if photo.height > photo.width %}portrait{% endif %}{% if forloop.first %} is-on{% endif %}"{% if forloop.first %} src="{% url 'photos:image' photo.pk %}"{% endif %}>{% endfor %}
+    {# Drawn on in the last day: a note for the family, so it comes first. #}
+    {% if board_strokes %}<div class="board-slide is-on"><div class="board-slide-card">{% board_svg board_strokes 0 "The board" %}</div></div>{% endif %}
+    {% for photo in photos %}<img data-src="{% url 'photos:image' photo.pk %}" alt="" decoding="async" class="{% if photo.height > photo.width %}portrait{% endif %}{% if forloop.first and not board_strokes %} is-on{% endif %}"{% if forloop.first %} src="{% url 'photos:image' photo.pk %}"{% endif %}>{% endfor %}
   </div>
   {% endif %}
   <div class="idle-info">
@@ -14,7 +16,7 @@
       {% timezone household.timezone %}<div class="idle-clock" data-clock>{% now "g:i" %}</div>
       <div class="idle-date" data-date>{% now "l, F j" %}</div>{% endtimezone %}
       {% if next_up and not night %}<div class="idle-next">Next up: {{ next_up.title }}{% if open_count > 1 %} <span>+{{ open_count|add:"-1" }} more</span>{% endif %}</div>{% endif %}
-      {% if not photos and not night %}<div class="idle-hint">Add photos for the slideshow from vHub on your phone.</div>{% endif %}
+      {% if not photos and not board_strokes and not night %}<div class="idle-hint">Add photos for the slideshow from vHub on your phone.</div>{% endif %}
     </div>
     {# Its own element: idle.js rewrites the date line every 10 s. The page reloads every 10 min, which refreshes this. #}
     {% if weather %}<div class="idle-weather" data-weather>

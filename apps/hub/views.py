@@ -64,14 +64,16 @@ def home(request):
         log.warning("lists unavailable: %s", exc)
         lists = []
     tiles = tiles_for(request.household, chores)
+    from apps.boards.models import Board
     from apps.calendars.agenda import agenda_for
 
+    board = Board.for_household(request.household)
     return render(
         request,
         "hub/home.html",
         _hub_context(
             request, today=today, tiles=tiles, lists=lists, agenda=agenda_for(request.household),
-            error=error, screen="home",
+            board=board, board_strokes=list(board.visible_strokes()), error=error, screen="home",
         ),
     )
 
@@ -176,6 +178,21 @@ def add_item(request, list_id):
     return render(request, "hub/_list_body.html", {"current": current, "error": error})
 
 
+def _fresh_board(household):
+    """The board's strokes, for a slide on the idle screen, if someone drew
+    on it in the last day (a note left for the family); otherwise []."""
+    import datetime as dt
+
+    from django.utils import timezone
+
+    from apps.boards.models import Board
+
+    board = Board.objects.filter(household=household).first()
+    if board is None or board.updated_at < timezone.now() - dt.timedelta(days=1):
+        return []
+    return list(board.visible_strokes())
+
+
 @hub_access
 def idle(request):
     config = SlideshowConfig.for_household(request.household)
@@ -194,6 +211,7 @@ def idle(request):
             night=config.is_night(request.household),
             next_up=next_up,
             open_count=sum(1 for c in chores if not c.done),
+            board_strokes=_fresh_board(request.household),
             screen="idle",
         ),
     )

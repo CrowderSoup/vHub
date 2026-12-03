@@ -1,4 +1,4 @@
-{% extends "hub/_hub_base.html" %}
+{% extends "hub/_hub_base.html" %}{% load boards %}
 {% block title %}{{ household.name }} · vHub{% endblock %}
 {% block main %}
 <div class="home">
@@ -34,6 +34,12 @@
       </ul>
     </a>
     {% endfor %}
+    <a class="list-card board-card" href="{% url 'hub:board' %}" aria-label="{{ board.title }}: open it to draw">
+      <h2>{{ board.title }}</h2>
+      <div class="board-thumb{% if not board_strokes %} is-empty{% endif %}">
+        {% if board_strokes %}{% board_svg board_strokes 10 board.title %}{% else %}<span class="muted">Tap to draw</span>{% endif %}
+      </div>
+    </a>
   </section>
 </div>
 </div>

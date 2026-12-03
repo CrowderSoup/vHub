@@ -1,7 +1,8 @@
 {% extends "base.html" %}{% load static tz %}
 {% block html_attrs %} class="kiosk-html{% if request.device %} on-screen{% endif %}" data-theme="{{ theme|default:'light' }}"{% endblock %}
 {% block body_class %}kiosk{% endblock %}
-{% block head %}<script src="{% static 'hub/hub.js' %}" defer></script>{% endblock %}
+{% comment %}board.js too on every hub screen: a boosted move to the Board swaps only the body, so a script in its own page's head would never run.{% endcomment %}
+{% block head %}<script src="{% static 'hub/hub.js' %}" defer></script><script src="{% static 'hub/board.js' %}" defer></script>{% endblock %}
 {% block body %}
 {% comment %}hx-boost: moving between the hub's screens swaps the page in place rather
 than loading a new one; hub.js keeps running across it.{% endcomment %}
