@@ -26,12 +26,13 @@
   // Reload now and then for new photos, the night switch and Next up.
   setTimeout(() => location.reload(), 10 * 60 * 1000);
 
-  const slides = [...document.querySelectorAll("[data-slides] img")];
+  // Photos, and the board (a div) when it was drawn on lately.
+  const slides = [...document.querySelectorAll("[data-slides] > *")];
   if (slides.length < 2) return;
   const interval = (Number(screen.dataset.interval) || 15) * 1000;
   let current = 0;
   const load = (img) => {
-    if (!img.getAttribute("src")) img.src = img.dataset.src;
+    if (img.dataset.src && !img.getAttribute("src")) img.src = img.dataset.src;
   };
   load(slides[1]);
   setInterval(() => {

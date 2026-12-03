@@ -12,6 +12,7 @@ the idle photo slideshow, which stores its photos in vUpload.
 | Home | `/hub/` | Clock, a tile per person (plus **Everyone** for chores nobody here has), list cards |
 | My Day | `/hub/day/<member>/`, `/hub/day/everyone/` | Big chore cards. A tap shows done with a 10 s Undo; only then does it reach vTodo |
 | List | `/hub/lists/<vjournal list id>/` | Open items, an Add box, and quick-add chips from checked items (re-adding unchecks) |
+| Board | `/hub/board/` | A whiteboard everyone shares: draw with a finger (6 colours, pen, marker, eraser, undo). Clear waits out a 10 s Undo, and "Bring back the last board" undoes it later. Shown on Home as a card, and first in the slideshow for a day after it's drawn on |
 | Idle | `/hub/idle/` | Photos, clock, Next up. Shown after `idle_after_seconds` without a touch; a dim clock at night |
 | Photos | `/photos/` | Adults add, hide and delete slideshow photos from a phone |
 | Household | `/household/` | Who's in it; admins invite adults by email (they join when they sign in with Pocket ID) |
@@ -33,6 +34,12 @@ the idle photo slideshow, which stores its photos in vUpload.
   Adding unchecks a matching checked item, or adds; nothing is ever checked
   off or removed. A write sends the revision it read, and retries once if
   someone else edited the list in between.
+- **Board** (`apps/boards`): strokes are kept as vectors in vHub's own database, in a
+  1600×1000 space with colours as vSuite token names, so they're sharp at any size and
+  redraw in the dark theme. `static/hub/board.js` draws on a canvas, sends each stroke
+  from an outbox that retries, and asks every 2 s what changed since the revision it
+  last saw. The hub's refresh leaves the Board screen alone. Erased and cleared
+  strokes can be brought back for 7 days, then they're purged.
 - **Photos**: an upload (JPEG, PNG, WebP, HEIC) becomes a WebP of at most
   1920 px on its long side, turned upright, with all EXIF dropped; the original
   isn't kept. It's stored in vUpload as owner `household:<id>` and served from

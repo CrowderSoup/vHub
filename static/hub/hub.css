@@ -243,6 +243,59 @@ body.kiosk { overflow: hidden; user-select: none; -webkit-user-select: none; -we
 }
 .items li.muted { background: none; box-shadow: none; }
 
+/* Board: a whiteboard for everyone (static/hub/board.js). Tools in a rail
+   of 64px buttons, two across; the paper is the biggest 16:10 that fits.
+   Stroke colours are vSuite tokens by name, so the dark theme redraws them. */
+.bc-ink { color: var(--ink); }
+.bc-teal { color: var(--teal); }
+.bc-success { color: var(--success); }
+.bc-marigold { color: var(--marigold); }
+.bc-copper { color: var(--copper); }
+.bc-danger { color: var(--danger); }
+.board-svg { display: block; width: 100%; height: 100%; }
+.board-svg path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+.board-svg .bw-pen { stroke-width: 6; }
+.board-svg .bw-marker { stroke-width: 18; }
+.hub[data-screen="board"] .hub-main { display: flex; flex-direction: column; overflow: hidden; }
+.board { flex: 1; min-height: 0; display: flex; gap: 20px; }
+.board-tools { flex: none; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; }
+.board-colors, .board-modes, .board-actions { display: grid; grid-template-columns: repeat(2, 64px); gap: 10px; }
+.board-swatch, .board-tool {
+  display: grid; place-items: center; width: 64px; height: 64px; padding: 0; border: 0; cursor: pointer;
+  background: var(--card); box-shadow: var(--shadow-sm);
+}
+.board-swatch { border-radius: 50%; }
+.board-swatch span { width: 38px; height: 38px; border-radius: 50%; background: currentColor; }
+.board-swatch[aria-checked="true"] { box-shadow: 0 0 0 4px var(--paper), 0 0 0 7px var(--ink); }
+.board[data-mode="eraser"] .board-swatch[aria-checked="true"] { box-shadow: var(--shadow-sm); }
+.board-tool { border-radius: 18px; color: var(--ink); }
+.board-tool svg { width: 30px; height: 30px; }
+.board-tool[aria-checked="true"] { background: var(--teal); color: var(--on-teal); }
+.board-tool:disabled { opacity: 0.35; cursor: default; }
+.board-swatch:active, .board-tool:not(:disabled):active { transform: scale(0.94); }
+.board-stage { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; }
+.board-paper {
+  position: relative; overflow: hidden; width: 100%; height: 100%;
+  border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow-sm);
+}
+.board-paper canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.board[data-mode="eraser"] .board-paper canvas { cursor: cell; }
+.board-empty {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px;
+  pointer-events: none; color: var(--ink-subtle); font-size: 2rem; font-weight: 800;
+}
+.board-empty[hidden], .board-empty .chip[hidden] { display: none; }
+.board-empty .chip { pointer-events: auto; }
+/* On Home: a list card with a small picture of the board. */
+.board-card { display: flex; flex-direction: column; }
+.board-thumb { flex: none; width: 100%; padding-top: 62.5%; position: relative; border-radius: 12px; background: var(--paper-2); overflow: hidden; } /* 16:10 */
+.board-thumb > * { position: absolute; inset: 0; }
+.board-thumb.is-empty > span { display: grid; place-items: center; }
+.board-thumb .board-svg .bw-pen { stroke-width: 12; }
+.board-thumb .board-svg .bw-marker { stroke-width: 24; }
+.board-thumb.is-empty { font-size: 1.05rem; font-weight: 600; }
+.list-card.board-card.is-busy::after { top: 16px; right: 16px; }
+
 /* Undo toast */
 .toast {
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
@@ -264,6 +317,14 @@ body.idle { overflow: hidden; background: #000; color: #fff; cursor: none; }
   opacity: 0; transition: opacity 1.2s ease;
 }
 .slides img.is-on { opacity: 1; }
+/* The board, when someone drew on it in the last day: first in the loop. */
+.board-slide {
+  position: absolute; inset: 0; display: grid; padding: 36px 40px 170px;
+  background: var(--paper); color: var(--ink); opacity: 0; transition: opacity 1.2s ease;
+}
+.board-slide.is-on { opacity: 1; }
+.board-slide-card { min-height: 0; border-radius: 24px; background: var(--card); box-shadow: var(--shadow-md); padding: 12px; }
+.board-slide .bw-pen { stroke-width: 7; }
 /* A portrait photo on the landscape screen is shown whole, not cropped to a strip. */
 .slides img.portrait { object-fit: contain; }
 .idle-info {
@@ -298,6 +359,15 @@ body.idle.is-night .idle-weather .wx-icon { opacity: 0.45; }
   .week { grid-template-columns: 1fr; grid-template-rows: none; }
   .items { columns: 1; }
   .chores { grid-template-columns: 1fr; }
+  .board { flex-direction: column; gap: 12px; }
+  .board-stage { place-items: end center; } /* the paper sits just above its tools */
+  .board-tools { order: 2; flex-direction: row; flex-wrap: wrap; justify-content: center; gap: 8px 14px; overflow: visible; }
+  .board-colors, .board-modes, .board-actions { display: flex; gap: 8px; }
+  .board-swatch, .board-tool { width: 48px; height: 48px; }
+  .board-swatch span { width: 28px; height: 28px; }
+  .board-tool { border-radius: 14px; }
+  .board-tool svg { width: 24px; height: 24px; }
+  .board-empty { font-size: 1.4rem; }
   .idle-clock { font-size: 4rem; }
   .idle-weather .wx-icon { font-size: 3rem; }
   .idle-weather .wx-temp { font-size: 2.6rem; }

@@ -1,0 +1,37 @@
+{% extends "hub/_hub_base.html" %}
+{% block title %}{{ board.title }} · vHub{% endblock %}
+{% block hub_title %}{{ board.title }}{% endblock %}
+{% block main %}
+{% comment %}static/hub/board.js draws on this and keeps it in step with other
+screens; the hub's refresh of #main leaves this screen alone.{% endcomment %}
+<div class="board" data-board
+     data-url-add="{% url 'hub:board-add' %}" data-url-delete="{% url 'hub:board-delete' %}"
+     data-url-restore="{% url 'hub:board-restore' %}" data-url-clear="{% url 'hub:board-clear' %}"
+     data-url-restore-cleared="{% url 'hub:board-restore-cleared' %}" data-url-changes="{% url 'hub:board-changes' %}">
+  <div class="board-tools" role="toolbar" aria-label="Drawing tools">
+    <div class="board-colors" role="radiogroup" aria-label="Colour">
+      {% for c, name in colors %}<button type="button" class="board-swatch bc-{{ c }}" role="radio" data-color="{{ c }}" aria-label="{{ name }}"{% if forloop.first %} aria-checked="true"{% else %} aria-checked="false"{% endif %}><span></span></button>{% endfor %}
+    </div>
+    <div class="board-modes" role="radiogroup" aria-label="Tool">
+      <button type="button" class="board-tool" role="radio" data-tool="pen" aria-checked="true" aria-label="Pen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-4L16 5l3 3L8 19z" /><path d="M14 7l3 3" /></svg></button>
+      <button type="button" class="board-tool" role="radio" data-tool="marker" aria-checked="false" aria-label="Marker"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19c4-1 6-5 9-8s5-4 5-6" stroke-width="5" /></svg></button>
+      <button type="button" class="board-tool" role="radio" data-tool="eraser" aria-checked="false" aria-label="Eraser"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 20h11" /><path d="M4.5 15.5l9-9a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L10 20H8.5z" /><path d="M9 11l5 5" /></svg></button>
+    </div>
+    <div class="board-actions">
+      <button type="button" class="board-tool" data-undo aria-label="Undo" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5" /><path d="M4 9h11a5 5 0 0 1 0 10h-3" /></svg></button>
+      <button type="button" class="board-tool" data-clear aria-label="Clear the board"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16" /><path d="M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13" /><path d="M9 7V4h6v3" /></svg></button>
+    </div>
+  </div>
+  <div class="board-stage" data-stage>
+    <div class="board-paper" data-paper>
+      <canvas data-layer="ink"></canvas>
+      <canvas data-layer="live"></canvas>
+      <div class="board-empty" data-empty hidden>
+        <span>Draw here</span>
+        <button type="button" class="chip" data-restore-cleared hidden>Bring back the last board</button>
+      </div>
+    </div>
+  </div>
+</div>
+{{ board_data|json_script:"board-data" }}
+{% endblock %}

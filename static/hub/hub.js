@@ -60,7 +60,9 @@
   // Undo has run out does it reach vTodo, because completing a recurring
   // chore makes next week's copy and can't be cleanly taken back. A tap
   // stays pending across moving to another screen and back.
-  const pending = new Map(); // chore id -> { url, timer }
+  // The Board's Clear (static/hub/board.js) waits out the same Undo, through
+  // window.vHub.later: its entries have a label and their own undo.
+  const pending = new Map(); // chore id (or a later() key) -> { url, timer, label?, undo? }
   const toast = () => document.querySelector("[data-toast]");
   let toastTimer;
 
@@ -70,15 +72,23 @@
     return fetch(url, { method: "POST", body, credentials: "same-origin", headers: { "X-CSRFToken": csrf } });
   };
 
+  // A later() entry's url can be a function, worked out when it's sent.
+  const urlOf = (entry) => (typeof entry.url === "function" ? entry.url() : entry.url);
+
   const commit = async (id) => {
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
     updateToast();
     try {
-      const resp = await send(entry.url);
+      const resp = await send(urlOf(entry));
       if (!resp.ok) throw new Error(resp.status);
     } catch (err) {
+      if (entry.undo) {
+        entry.undo();
+        showMessage("That didn't save. Try again.");
+        return;
+      }
       const card = document.querySelector(`[data-chore="${id}"]`);
       if (card) {
         card.classList.remove("is-done");
@@ -96,7 +106,11 @@
       t.hidden = true;
       return;
     }
-    t.querySelector("[data-toast-text]").textContent = pending.size === 1 ? "Done!" : `${pending.size} done!`;
+    const entries = [...pending.values()];
+    const chores = entries.filter((e) => !e.label).length;
+    const parts = entries.filter((e) => e.label).map((e) => e.label);
+    if (chores) parts.unshift(chores === 1 ? "Done!" : `${chores} done!`);
+    t.querySelector("[data-toast-text]").textContent = parts.join(" · ");
     t.querySelector("[data-toast-undo]").hidden = false;
     t.hidden = false;
   };
@@ -148,6 +162,7 @@
       // Undo takes back every tap still waiting.
       for (const [id, entry] of pending) {
         clearTimeout(entry.timer);
+        if (entry.undo) { entry.undo(); continue; }
         const c = document.querySelector(`[data-chore="${id}"]`);
         if (c) c.classList.remove("is-done");
       }
@@ -157,6 +172,29 @@
     }
   });
 
+  // For board.js: something done now on screen, sent once its Undo has run
+  // out (to `url`, a POST), or taken back with the toast's Undo.
+  window.vHub = {
+    csrf,
+    message: (text) => showMessage(text),
+    later(key, url, label, undo) {
+      const old = pending.get(key);
+      if (old) clearTimeout(old.timer);
+      const timer = setTimeout(() => commit(key), undoSeconds * 1000);
+      pending.set(key, { url, timer, label, undo });
+      updateToast();
+    },
+    // Takes one back, as its Undo would.
+    cancel(key) {
+      const entry = pending.get(key);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      pending.delete(key);
+      if (entry.undo) entry.undo();
+      updateToast();
+    },
+  };
+
   // Leaving the page (or the WebView reloading) sends what's waiting now
   // rather than losing it.
   addEventListener("pagehide", () => {
@@ -164,7 +202,7 @@
       clearTimeout(entry.timer);
       const body = new FormData();
       body.append("csrfmiddlewaretoken", csrf);
-      navigator.sendBeacon(entry.url, body);
+      navigator.sendBeacon(urlOf(entry), body);
     }
     pending.clear();
   });
@@ -173,7 +211,10 @@
   // over SSE), and every 5 minutes as a fallback. Either waits while a tap
   // is pending or someone is typing, and runs once they're done.
   let refreshWanted = false;
-  const busy = () => pending.size > 0 || (document.activeElement && document.activeElement.matches("input, textarea"));
+  // The Board keeps itself up to date (board.js); a refresh would wipe it.
+  const busy = () =>
+    pending.size > 0 || data("screen", "") === "board" ||
+    (document.activeElement && document.activeElement.matches("input, textarea"));
   const refresh = () => {
     if (busy()) { refreshWanted = true; return; }
     refreshWanted = false;
