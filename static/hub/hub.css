@@ -266,7 +266,8 @@ body.kiosk { overflow: hidden; user-select: none; -webkit-user-select: none; -we
 }
 .board-swatch { border-radius: 50%; }
 .board-swatch span { width: 38px; height: 38px; border-radius: 50%; background: currentColor; }
-.board-swatch[aria-checked="true"] { box-shadow: 0 0 0 4px var(--paper), 0 0 0 7px var(--ink); }
+/* The ring is drawn inside the button: the rail scrolls, so it clips anything outside. */
+.board-swatch[aria-checked="true"] { box-shadow: inset 0 0 0 4px var(--ink), var(--shadow-sm); }
 .board[data-mode="eraser"] .board-swatch[aria-checked="true"] { box-shadow: var(--shadow-sm); }
 .board-tool { border-radius: 18px; color: var(--ink); }
 .board-tool svg { width: 30px; height: 30px; }
