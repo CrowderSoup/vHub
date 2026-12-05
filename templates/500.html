@@ -1,0 +1,34 @@
+<!doctype html>
+{% comment %}
+Django's server error page. It renders without a request context, so it uses
+no template context, static files or database, just inline styles.
+
+The kitchen screen's shell only retries by itself when the hub can't be
+reached at all; an HTTP error page just stays up. So this page reloads itself:
+once whatever broke (e.g. the database out of connections) is fixed, the
+screen comes back without anyone touching it. Dark like the shell's own
+"Can't reach vHub" notice, so it's readable on the WebView's dark background.
+{% endcomment %}
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="refresh" content="30">
+  <title>vHub: something went wrong</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #11161D; color: #93A0AE; }
+    body {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      text-align: center; padding: 24px; box-sizing: border-box;
+      font: 600 28px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    small { display: block; margin-top: 12px; font-size: 20px; font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div>
+    vHub hit a problem.
+    <small>Trying again in a moment…</small>
+  </div>
+</body>
+</html>
