@@ -108,16 +108,24 @@ def _fetch(lat: float, lon: float, timezone: str, fahrenheit: bool) -> Weather:
 
 def _load(key: str, lat: float, lon: float, tz: str, fahrenheit: bool) -> Weather | None:
     """Ask Open-Meteo now and cache the answer. A failure keeps the last
-    forecast, if there is one, for FAIL_TTL more."""
+    forecast until its original KEEP_TTL runs out (with FAIL_TTL backoff before
+    trying again), else caches None."""
+    now = time.time()
     try:
         found = _fetch(lat, lon, tz, fahrenheit)
     except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:
         log.warning("weather unavailable: %s", exc)
         old = cache.get(key)
-        found = old["value"] if old else None
-        cache.set(key, {"value": found, "fresh_until": time.time() + FAIL_TTL}, KEEP_TTL)
-        return found
-    cache.set(key, {"value": found, "fresh_until": time.time() + FRESH_TTL}, KEEP_TTL)
+        keep_until = old.get("keep_until", 0) if old is not None else 0
+        if old is not None and old["value"] is not None and now < keep_until:
+            entry = {"value": old["value"], "fresh_until": now + FAIL_TTL, "keep_until": keep_until}
+            ttl = max(1, int(keep_until - now))
+        else:
+            entry = {"value": None, "fresh_until": now + FAIL_TTL, "keep_until": 0}
+            ttl = FAIL_TTL
+        cache.set(key, entry, ttl)
+        return entry["value"]
+    cache.set(key, {"value": found, "fresh_until": now + FRESH_TTL, "keep_until": now + KEEP_TTL}, KEEP_TTL)
     return found
 
 
@@ -132,10 +140,13 @@ def weather_for(household) -> Weather | None:
         return None
     key = cache_key(household)
     args = (key, household.latitude, household.longitude, household.timezone, household.fahrenheit)
+    now = time.time()
     entry = cache.get(key)
+    if entry is not None and entry["value"] is not None and now >= entry.get("keep_until", float("inf")):
+        entry = None
     if entry is None:
-        return _load(*args)
-    if time.time() >= entry["fresh_until"]:
+        return background.run_once(key, _load, *args)
+    if now >= entry["fresh_until"]:
         background.refresh(key, _load, *args)
     return entry["value"]
 

@@ -1,9 +1,15 @@
 """Outside data is cached parsed and refreshed behind the screens."""
 
+import asyncio
+import datetime as dt
+import logging
+import threading
+import time
 from unittest import mock
 
 import pytest
 from django.core.cache import cache
+from django.http import StreamingHttpResponse
 from django.test import RequestFactory
 from django.urls import reverse
 
@@ -11,8 +17,9 @@ from apps.calendars import agenda as agenda_mod
 from apps.calendars.models import CalendarSource
 from apps.hub import background, live
 from apps.hub import weather as weather_mod
+from apps.photos import views as photo_views
 from apps.photos.models import SlideshowConfig
-from apps.photos.store import VUploadStore
+from apps.photos.store import Download, VUploadStore
 from observability import profiling
 from tests.test_calendar_live import ICS, NOW
 from tests.test_settings import FORECAST, _response
@@ -191,6 +198,16 @@ def test_vupload_open_streams():
     upstream.close.assert_called_once()
 
 
+def _collect_stream(resp) -> bytes:
+    async def read_all():
+        return b"".join([chunk async for chunk in resp.streaming_content])
+
+    try:
+        return asyncio.run(read_all())
+    finally:
+        resp.close()
+
+
 def test_photos_are_streamed_with_a_length(signed_in, household, daytime):
     from apps.photos.models import SlideshowPhoto
     from conftest import make_image
@@ -199,5 +216,280 @@ def test_photos_are_streamed_with_a_length(signed_in, household, daytime):
     photo = SlideshowPhoto.objects.get()
     resp = signed_in.get(reverse("photos:image", args=[photo.pk]))
     assert resp.streaming
-    body = b"".join(resp)  # an async iterator: the test client collects it
+    body = _collect_stream(resp)
     assert int(resp["Content-Length"]) == len(body) == photo.size
+
+
+def test_stale_calendar_expires_after_keep_ttl(household, source, feed, background_jobs, monkeypatch):
+    clock = [1_000_000.0]
+    monkeypatch.setattr(agenda_mod.time, "time", lambda: clock[0])
+    agenda_mod.agenda_for(household, now=NOW)
+    key = agenda_mod._key(URL, household.tz)
+    keep_until = cache.get(key)["keep_until"]
+
+    # Failed refresh past FEED_TTL keeps old events without extending keep_until.
+    feed["fail"] = True
+    clock[0] += agenda_mod.FEED_TTL + 1
+    agenda_mod.agenda_for(household, now=NOW)
+    background_jobs.run()
+    assert cache.get(key)["keep_until"] == keep_until
+    assert "Dentist" in _titles(agenda_mod.agenda_for(household, now=NOW))
+
+    # Past KEEP_TTL from the last success: stale events are dropped.
+    clock[0] = keep_until + 1
+    agenda = agenda_mod.agenda_for(household, now=NOW)
+    assert agenda.errors == 1 and _titles(agenda) == []
+
+
+def test_stale_weather_expires_after_keep_ttl(household, background_jobs, monkeypatch):
+    _place(household)
+    clock = [1_000_000.0]
+    monkeypatch.setattr(weather_mod.time, "time", lambda: clock[0])
+    with mock.patch.object(weather_mod.requests, "get", return_value=_response(FORECAST)) as get:
+        assert weather_mod.weather_for(household).temp == 41
+        key = weather_mod.cache_key(household)
+        keep_until = cache.get(key)["keep_until"]
+
+        get.side_effect = weather_mod.requests.ConnectionError("down")
+        clock[0] += weather_mod.FRESH_TTL + 1
+        weather_mod.weather_for(household)
+        background_jobs.run()
+        assert cache.get(key)["keep_until"] == keep_until
+        assert weather_mod.weather_for(household).temp == 41
+
+        # Past KEEP_TTL from the last success: stale forecast is no longer served.
+        clock[0] = keep_until + 1
+        assert weather_mod.weather_for(household) is None
+
+
+def test_out_of_window_failure_raises_unavailable_with_backoff(household, source, feed, background_jobs):
+    agenda_mod.agenda_for(household, now=NOW)
+    assert feed["fetches"] == 1
+
+    feed["fail"] = True
+    far_future = NOW + dt.timedelta(weeks=20)
+    assert agenda_mod.agenda_for(household, now=far_future).errors == 1
+    assert feed["fetches"] == 2
+    # Backoff: a repeat request during FAIL_TTL doesn't hammer the feed again.
+    assert agenda_mod.agenda_for(household, now=far_future).errors == 1
+    assert feed["fetches"] == 2
+    # The original cached window still serves its last good events.
+    assert "Dentist" in _titles(agenda_mod.agenda_for(household, now=NOW))
+
+
+def test_cached_only_refreshes_stale_and_out_of_window_entries(household, source, feed, background_jobs):
+    agenda_mod.agenda_for(household, now=NOW)
+    # Stale entry inside window triggers a background refresh.
+    _make_stale(household)
+    agenda_mod.agenda_for(household, now=NOW, cached_only=True)
+    assert len(background_jobs) == 1
+    background_jobs.run()
+
+    # Out-of-window entry also triggers a background refresh (rather than stalling).
+    far_future = NOW + dt.timedelta(weeks=20)
+    agenda = agenda_mod.agenda_for(household, now=far_future, cached_only=True)
+    assert agenda.errors == 0 and len(background_jobs) == 1
+    background_jobs.run()
+    assert feed["fetches"] == 3
+
+    # When that refresh fails, failed_until backoff stops cached_only from re-queuing.
+    feed["fail"] = True
+    even_further = NOW + dt.timedelta(weeks=40)
+    agenda_mod.agenda_for(household, now=even_further, cached_only=True)
+    assert len(background_jobs) == 1
+    background_jobs.run()
+    agenda_mod.agenda_for(household, now=even_further, cached_only=True)
+    assert not background_jobs
+
+
+def test_cached_failure_does_not_spam_warnings(household, source, feed, background_jobs, caplog):
+    feed["fail"] = True
+    with caplog.at_level(logging.WARNING, logger="apps.calendars.agenda"):
+        assert agenda_mod.agenda_for(household, now=NOW).errors == 1
+        assert agenda_mod.agenda_for(household, now=NOW).errors == 1
+        assert agenda_mod.agenda_for(household, now=NOW, cached_only=True).errors == 1
+    assert len(caplog.records) == 1
+
+
+def test_events_between_caps_rrule_expansion(household, source, feed, background_jobs, monkeypatch):
+    monkeypatch.setattr(agenda_mod, "MAX_EVENTS", 20)
+    bomb = b"""BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:bomb
+DTSTART:20261125T000000Z
+DTEND:20261125T000100Z
+RRULE:FREQ=MINUTELY
+SUMMARY:Spam
+END:VEVENT
+END:VCALENDAR
+"""
+    feed["body"] = bomb
+    assert agenda_mod.agenda_for(household, now=NOW).errors == 1
+
+
+def test_foreground_joins_inflight_background_refresh(monkeypatch):
+    monkeypatch.setattr(background, "_inflight", {})
+    started = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def slow_load():
+        nonlocal calls
+        calls += 1
+        started.set()
+        release.wait(timeout=5)
+        return "fresh"
+
+    # Run the background job on a real thread, then join it from the foreground.
+    t = None
+
+    def run_in_thread(job):
+        nonlocal t
+        t = threading.Thread(target=job)
+        t.start()
+
+    monkeypatch.setattr(background, "submit", run_in_thread)
+    assert background.refresh("k", slow_load)
+    assert started.wait(timeout=5)
+
+    result = []
+    fg = threading.Thread(target=lambda: result.append(background.run_once("k", slow_load)))
+    fg.start()
+    time.sleep(0.05)
+    assert calls == 1  # foreground waited instead of starting a second load
+    release.set()
+    fg.join(timeout=5)
+    t.join(timeout=5)
+    assert result == ["fresh"] and calls == 1
+
+
+def test_foreground_claims_queued_background_refresh(background_jobs):
+    calls = []
+    assert background.refresh("k", lambda: calls.append("bg") or "bg")
+    assert len(background_jobs) == 1
+    assert background.run_once("k", lambda: calls.append("fg") or "fg") == "fg"
+    # Running the queued job afterwards is a no-op.
+    background_jobs.run()
+    assert calls == ["fg"]
+
+
+def test_background_refresh_handles_pool_shutdown(household, monkeypatch):
+    _place(household)
+    monkeypatch.setattr(background, "_inflight", {})
+    with mock.patch.object(background, "submit", side_effect=RuntimeError("cannot schedule new futures after shutdown")):
+        assert background.refresh("k", lambda: None) is False
+        assert "k" not in background._inflight
+
+        # A stale weather read keeps serving its cached value during shutdown.
+        key = weather_mod.cache_key(household)
+        with mock.patch.object(weather_mod.requests, "get", return_value=_response(FORECAST)):
+            assert weather_mod.weather_for(household).temp == 41
+            cache.set(key, {**cache.get(key), "fresh_until": 0})
+            assert weather_mod.weather_for(household).temp == 41
+
+
+def test_background_job_closes_old_connections(monkeypatch):
+    monkeypatch.setattr(background, "_inflight", {})
+    done = threading.Event()
+    threads = []
+
+    def run_in_thread(job):
+        t = threading.Thread(target=job)
+        threads.append(t)
+        t.start()
+
+    monkeypatch.setattr(background, "submit", run_in_thread)
+    with mock.patch.object(background, "close_old_connections") as close_db:
+        assert background.refresh("k", done.set)
+        assert done.wait(timeout=5)
+        threads[0].join(timeout=5)
+    close_db.assert_called_once()
+
+
+def test_fingerprint_serializes_concurrent_checks_per_household(household, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def slow_fp(hh):
+        nonlocal calls
+        calls += 1
+        started.set()
+        release.wait(timeout=5)
+        return "fp-1"
+
+    monkeypatch.setattr(live, "compute_fingerprint", slow_fp)
+    monkeypatch.setattr(live, "close_old_connections", lambda: None)
+    results = []
+    t1 = threading.Thread(target=lambda: results.append(live.fingerprint(household)))
+    t2 = threading.Thread(target=lambda: results.append(live.fingerprint(household)))
+    t1.start()
+    assert started.wait(timeout=5)
+    t2.start()
+    time.sleep(0.05)
+    assert calls == 1  # second thread waits on the household lock
+    release.set()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert calls == 1 and results == ["fp-1", "fp-1"]
+
+
+def test_vupload_open_drops_content_length_when_encoded():
+    store = VUploadStore("http://vupload:8080", "key")
+    store._call = mock.Mock(return_value={"url": "https://spaces/get"})
+    upstream = mock.Mock(status_code=200, headers={"Content-Length": "6", "Content-Encoding": "gzip"})
+    upstream.iter_content.return_value = iter([b"uncompressed-bytes"])
+    store.bare = mock.Mock()
+    store.bare.get.return_value = upstream
+    download = store.open("f1")
+    assert store.bare.get.call_args.kwargs["headers"] == {"Accept-Encoding": "identity"}
+    assert download.length is None
+    download.close()
+    upstream.close.assert_called_once()
+
+
+def test_photo_stream_closes_when_never_iterated(db):
+    closed = mock.Mock()
+    download = Download(iter([b"abc"]), 3, closed)
+    resp = StreamingHttpResponse(photo_views._body(download), content_type="image/webp")
+    resp.close()
+    resp.close()
+    closed.assert_called_once()
+
+
+def test_photo_stream_defers_close_until_inflight_read_finishes():
+    in_read = threading.Event()
+    release = threading.Event()
+    events = []
+
+    def chunks():
+        events.append("read-start")
+        in_read.set()
+        release.wait(timeout=5)
+        events.append("read-end")
+        yield b"chunk"
+
+    def close():
+        events.append("close")
+
+    stream = photo_views._body(Download(chunks(), 5, close))
+
+    async def disconnect_mid_read():
+        ait = aiter(stream)
+        task = asyncio.create_task(anext(ait))
+        await asyncio.to_thread(in_read.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await ait.aclose()
+        # close() was called from the event loop, but deferred while read is active.
+        assert "close" not in events
+        release.set()
+
+    asyncio.run(disconnect_mid_read())
+    # Give the worker thread a moment to exit next() and run the deferred close.
+    deadline = time.monotonic() + 5
+    while "close" not in events and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert events == ["read-start", "read-end", "close"]

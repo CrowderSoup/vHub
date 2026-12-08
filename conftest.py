@@ -30,7 +30,7 @@ def background_jobs(monkeypatch):
 
     jobs = Jobs()
     monkeypatch.setattr(background, "submit", jobs.append)
-    monkeypatch.setattr(background, "_running", set())
+    monkeypatch.setattr(background, "_inflight", {})
     return jobs
 
 

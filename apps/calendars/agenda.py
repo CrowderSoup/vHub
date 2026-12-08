@@ -39,6 +39,9 @@ WINDOW_BEFORE = dt.timedelta(days=7)
 WINDOW_AFTER = dt.timedelta(weeks=8)
 FEED_TIMEOUT = 10
 MAX_FEED_BYTES = 10 * 1024 * 1024
+# Caps RRULE expansion (e.g. FREQ=MINUTELY over a 9-week window) so one feed
+# can't bloat the in-memory parsed-event cache.
+MAX_EVENTS = 5_000
 EVERYONE_COLOR = "#6E7A86"
 
 
@@ -99,22 +102,48 @@ def _window(tz, start: dt.datetime, end: dt.datetime) -> tuple[dt.datetime, dt.d
     return lo, hi
 
 
+def _covers(entry: dict | None, start: dt.datetime, end: dt.datetime) -> bool:
+    return entry is not None and entry["window"][0] <= start and end <= entry["window"][1]
+
+
+def _overlaps(s: dt.datetime, e: dt.datetime, start: dt.datetime, end: dt.datetime) -> bool:
+    return s < end and e > start or (s == e and start <= s < end)
+
+
 def load_feed(url: str, tz, window: tuple[dt.datetime, dt.datetime]) -> dict:
     """Fetch and parse a feed now, and cache its events. On failure the last
-    good events stay (for FAIL_TTL more), else the failure is cached."""
+    good events stay until their original KEEP_TTL runs out (with FAIL_TTL
+    backoff before trying again), else the failure is cached."""
     key = _key(url, tz)
+    now = time.time()
     try:
         events = events_between(fetch_url(url), window[0], window[1], tz)
     except Exception as exc:
         log.warning("calendar feed %s unavailable: %s", key[11:23], type(exc).__name__)
         old = cache.get(key)
-        if old is not None and old["events"] is not None:
-            entry = {**old, "fresh_until": time.time() + FAIL_TTL}
+        keep_until = old.get("keep_until", 0) if old is not None else 0
+        if old is not None and old["events"] is not None and now < keep_until:
+            entry = {**old, "fresh_until": now + FAIL_TTL, "failed_until": now + FAIL_TTL}
+            ttl = max(1, int(keep_until - now))
         else:
-            entry = {"window": window, "events": None, "fresh_until": time.time() + FAIL_TTL}
+            entry = {
+                "window": window,
+                "events": None,
+                "fresh_until": now + FAIL_TTL,
+                "failed_until": now + FAIL_TTL,
+                "keep_until": 0,
+            }
+            ttl = FAIL_TTL
     else:
-        entry = {"window": window, "events": events, "fresh_until": time.time() + FEED_TTL}
-    cache.set(key, entry, KEEP_TTL)
+        entry = {
+            "window": window,
+            "events": events,
+            "fresh_until": now + FEED_TTL,
+            "failed_until": 0,
+            "keep_until": now + KEEP_TTL,
+        }
+        ttl = KEEP_TTL
+    cache.set(key, entry, ttl)
     return entry
 
 
@@ -126,18 +155,28 @@ def source_events(source: CalendarSource, tz, start: dt.datetime, end: dt.dateti
     from apps.hub import background
 
     key = _key(source.url, tz)
+    now = time.time()
     entry = cache.get(key)
-    if entry is None or not (entry["window"][0] <= start and end <= entry["window"][1]):
+    if entry is not None and entry["events"] is not None and now >= entry.get("keep_until", float("inf")):
+        entry = None
+    if not _covers(entry, start, end):
         if cached_only:
-            if entry is None:
+            if entry is None or now >= entry.get("failed_until", 0):
                 background.refresh(key, load_feed, source.url, tz, _window(tz, start, end))
             return None
-        entry = load_feed(source.url, tz, _window(tz, start, end))
-    elif time.time() >= entry["fresh_until"]:
+        if entry is not None and now < entry.get("failed_until", 0):
+            raise FeedUnavailable(source.pk)
+        entry = background.run_once(key, load_feed, source.url, tz, _window(tz, start, end))
+        if not _covers(entry, start, end) and time.time() >= entry.get("failed_until", 0):
+            # Joined an in-flight load for another range; fetch the one we need.
+            entry = background.run_once(key, load_feed, source.url, tz, _window(tz, start, end))
+        if not _covers(entry, start, end):
+            raise FeedUnavailable(source.pk)
+    elif now >= entry["fresh_until"]:
         background.refresh(key, load_feed, source.url, tz, _window(tz, start, end))
     if entry["events"] is None:
         raise FeedUnavailable(source.pk)
-    return [ev for ev in entry["events"] if ev[1] < end and ev[2] > start or (ev[1] == ev[2] and start <= ev[1] < end)]
+    return [ev for ev in entry["events"] if _overlaps(ev[1], ev[2], start, end)]
 
 
 def _as_datetime(value, tz) -> tuple[dt.datetime, bool]:
@@ -150,18 +189,28 @@ def _as_datetime(value, tz) -> tuple[dt.datetime, bool]:
 
 def events_between(data: bytes, start: dt.datetime, end: dt.datetime, tz) -> list[tuple]:
     cal = icalendar.Calendar.from_ical(data)
+    # after() yields lazily by start time; a 2-day slack covers UTC vs local
+    # all-day ordering near `end` without materialising an entire RRULE bomb.
+    cutoff = end + dt.timedelta(days=2)
     out = []
-    for comp in recurring_ical_events.of(cal).between(start, end):
+    seen = 0
+    for comp in recurring_ical_events.of(cal).after(start):
+        s, all_day = _as_datetime(comp.decoded("DTSTART"), tz)
+        if s >= cutoff:
+            break
+        seen += 1
+        if seen > MAX_EVENTS:
+            raise ValueError("too many events")
         if str(comp.get("STATUS", "")).upper() == "CANCELLED":
             continue
-        s, all_day = _as_datetime(comp.decoded("DTSTART"), tz)
         if "DTEND" in comp:
             e, _ = _as_datetime(comp.decoded("DTEND"), tz)
         elif "DURATION" in comp:
             e = s + comp.decoded("DURATION")
         else:
             e = s + (dt.timedelta(days=1) if all_day else dt.timedelta(0))
-        out.append((str(comp.get("SUMMARY", "")).strip() or "(no title)", s, e, all_day))
+        if _overlaps(s, e, start, end):
+            out.append((str(comp.get("SUMMARY", "")).strip() or "(no title)", s, e, all_day))
     return out
 
 
@@ -181,6 +230,10 @@ def agenda_for(household, now=None, days=2, start_date: dt.date | None = None, c
     for source in sources:
         try:
             found = source_events(source, tz, start, end, cached_only=cached_only)
+        except FeedUnavailable:
+            # Already logged once when load_feed failed.
+            errors += 1
+            continue
         except Exception as exc:  # a bad feed is reported, never fatal
             errors += 1
             log.warning("calendar %s unavailable: %s", source.pk, type(exc).__name__)

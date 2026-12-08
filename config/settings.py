@@ -126,15 +126,17 @@ DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
 # Under ASGI a persistent connection (CONN_MAX_AGE) would be left open on a
 # thread that's gone, so the web process keeps a small pool instead, as vTodo
 # does. Small on purpose: the shared cluster is short on connection slots, and
-# vHub needs few. It's one uvicorn worker (Dockerfile); sync views share one
-# thread, and the only other users are the /hub/events checks (one at a time
-# per household, cached) and photo uploads. So 1 kept open, at most 3, all of
-# them PgBouncer clients in production. DB_POOL=False turns it off.
+# vHub needs few. It's one uvicorn worker (Dockerfile); sync views (including
+# photo uploads) share one thread, and /hub/events checks run in the worker
+# thread pool (one at a time per household, cached). So 1 kept open, at most
+# 5—all PgBouncer clients in transaction mode in production, where idle ones
+# don't hold Postgres backend slots. DB_POOL=False turns it off (start.sh
+# sets it for migrate).
 if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql" and env.bool("DB_POOL", default=True):
     DATABASES["default"]["CONN_MAX_AGE"] = 0
     DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
         "min_size": env.int("DB_POOL_MIN", default=1),
-        "max_size": env.int("DB_POOL_MAX", default=3),
+        "max_size": env.int("DB_POOL_MAX", default=5),
         "timeout": env.int("DB_POOL_TIMEOUT", default=10),
         "max_idle": env.int("DB_POOL_MAX_IDLE", default=300),
     }

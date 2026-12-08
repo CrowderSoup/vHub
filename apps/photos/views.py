@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 
 from asgiref.sync import sync_to_async
@@ -93,22 +94,62 @@ def _upload(request):
     return redirect("photos:manage")
 
 
-def _body(download):
-    """The photo's bytes as an async iterator. Under uvicorn a sync iterator
-    would be read whole on the thread every sync view shares, holding up the
-    hub's other requests; this reads each chunk from upstream on a thread of
-    its own. If upstream fails partway the response is cut short, and with
-    its Content-Length the browser doesn't keep the broken copy."""
-    read = sync_to_async(next, thread_sensitive=False)
+class _PhotoStream:
+    """A Download's bytes as an async iterable that closes safely.
 
-    async def chunks():
+    Under uvicorn a sync iterator would be read whole on the thread every sync
+    view shares, holding up the hub's other requests; this reads each chunk
+    from upstream on a thread of its own. Implementing close() lets Django's
+    StreamingHttpResponse release the upstream response even if iteration never
+    starts (early disconnect), and tracking an in-flight read avoids closing
+    the file/socket from the event loop while a worker thread is mid-read.
+    If upstream fails partway the response is cut short, and with its
+    Content-Length the browser doesn't keep the broken copy.
+    """
+
+    def __init__(self, download):
+        self._download = download
+        self._lock = threading.Lock()
+        self._reading = False
+        self._closing = False
+        self._closed = False
+
+    def _read_one(self):
+        with self._lock:
+            if self._closing or self._closed:
+                return None
+            self._reading = True
         try:
-            while (chunk := await read(download.chunks, None)) is not None:
+            return next(self._download.chunks, None)
+        finally:
+            should_close = False
+            with self._lock:
+                self._reading = False
+                if self._closing and not self._closed:
+                    self._closed = True
+                    should_close = True
+            if should_close:
+                self._download.close()
+
+    def close(self):
+        with self._lock:
+            self._closing = True
+            if self._reading or self._closed:
+                return
+            self._closed = True
+        self._download.close()
+
+    async def __aiter__(self):
+        read = sync_to_async(self._read_one, thread_sensitive=False)
+        try:
+            while (chunk := await read()) is not None:
                 yield chunk
         finally:
-            download.close()
+            self.close()
 
-    return chunks()
+
+def _body(download):
+    return _PhotoStream(download)
 
 
 @hub_access
