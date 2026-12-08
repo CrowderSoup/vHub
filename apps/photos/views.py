@@ -1,9 +1,11 @@
 import logging
+import threading
 import time
 
+from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib import messages
-from django.http import Http404, HttpResponse, HttpResponseNotModified
+from django.http import Http404, HttpResponse, HttpResponseNotModified, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -92,6 +94,64 @@ def _upload(request):
     return redirect("photos:manage")
 
 
+class _PhotoStream:
+    """A Download's bytes as an async iterable that closes safely.
+
+    Under uvicorn a sync iterator would be read whole on the thread every sync
+    view shares, holding up the hub's other requests; this reads each chunk
+    from upstream on a thread of its own. Implementing close() lets Django's
+    StreamingHttpResponse release the upstream response even if iteration never
+    starts (early disconnect), and tracking an in-flight read avoids closing
+    the file/socket from the event loop while a worker thread is mid-read.
+    If upstream fails partway the response is cut short, and with its
+    Content-Length the browser doesn't keep the broken copy.
+    """
+
+    def __init__(self, download):
+        self._download = download
+        self._lock = threading.Lock()
+        self._reading = False
+        self._closing = False
+        self._closed = False
+
+    def _read_one(self):
+        with self._lock:
+            if self._closing or self._closed:
+                return None
+            self._reading = True
+        try:
+            return next(self._download.chunks, None)
+        finally:
+            should_close = False
+            with self._lock:
+                self._reading = False
+                if self._closing and not self._closed:
+                    self._closed = True
+                    should_close = True
+            if should_close:
+                self._download.close()
+
+    def close(self):
+        with self._lock:
+            self._closing = True
+            if self._reading or self._closed:
+                return
+            self._closed = True
+        self._download.close()
+
+    async def __aiter__(self):
+        read = sync_to_async(self._read_one, thread_sensitive=False)
+        try:
+            while (chunk := await read()) is not None:
+                yield chunk
+        finally:
+            self.close()
+
+
+def _body(download):
+    return _PhotoStream(download)
+
+
 @hub_access
 def image(request, photo_id):
     photo = get_object_or_404(SlideshowPhoto, pk=photo_id, household=request.household)
@@ -99,14 +159,19 @@ def image(request, photo_id):
     if request.headers.get("If-None-Match") == etag:
         response = HttpResponseNotModified()
     else:
+        # Streamed through vHub rather than redirected to vUpload's presigned
+        # URL: that lasts 5 minutes, so it can't carry the immutable caching,
+        # and the photo stays behind hub_access (AGENTS.md).
         try:
-            data = get_store().get(photo.file_id)
+            download = get_store().open(photo.file_id)
         except StoreError as exc:
             if exc.status == 404 or exc.code == "not_found":
                 raise Http404() from exc
             log.error("photo %s unavailable: %s", photo.pk, exc)
             return HttpResponse(status=502)
-        response = HttpResponse(data, content_type="image/webp")
+        response = StreamingHttpResponse(_body(download), content_type="image/webp")
+        if download.length is not None:
+            response["Content-Length"] = str(download.length)
     response["ETag"] = etag
     response["Cache-Control"] = IMMUTABLE
     return response

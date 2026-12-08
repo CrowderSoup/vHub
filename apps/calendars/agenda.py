@@ -1,9 +1,14 @@
 """Today's and tomorrow's events from a household's iCal feeds.
 
-Each feed is fetched at most every FEED_TTL seconds (Django's cache) and
-expanded with recurring_ical_events, so repeating events and their
-exceptions come out as plain occurrences. A feed that can't be fetched or
-parsed is counted, not shown, and never breaks the hub.
+Each feed is fetched and parsed at most every FEED_TTL seconds, and what's
+cached (Django's cache) is the parsed result: its events from a week back to
+eight weeks ahead, expanded with recurring_ical_events so repeating events
+and their exceptions come out as plain occurrences. A screen filters those,
+it never parses. Once FEED_TTL is up the cached events are still served while
+apps.hub.background fetches the feed again, so only a cold cache (a new
+feed, a restart) waits on the feed's server. A feed that can't be fetched or
+parsed is counted, not shown, never breaks the hub, and is tried again after
+FAIL_TTL; a failed refresh keeps the last good events.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import logging
+import time
 from dataclasses import dataclass
 
 import icalendar
@@ -24,8 +30,18 @@ from .models import CalendarSource
 log = logging.getLogger(__name__)
 
 FEED_TTL = 10 * 60
+FAIL_TTL = 2 * 60
+# How long parsed events are kept (and served stale) if no screen asks again.
+KEEP_TTL = 24 * 60 * 60
+# The span parsed events cover, around today: the week view goes 4 weeks
+# ahead and shows 14 days.
+WINDOW_BEFORE = dt.timedelta(days=7)
+WINDOW_AFTER = dt.timedelta(weeks=8)
 FEED_TIMEOUT = 10
 MAX_FEED_BYTES = 10 * 1024 * 1024
+# Caps RRULE expansion (e.g. FREQ=MINUTELY over a 9-week window) so one feed
+# can't bloat the in-memory parsed-event cache.
+MAX_EVENTS = 5_000
 EVERYONE_COLOR = "#6E7A86"
 
 
@@ -68,13 +84,99 @@ def fetch_url(url: str) -> bytes:
     return data
 
 
-def feed(source: CalendarSource) -> bytes:
-    key = "ics:" + hashlib.sha256(source.url.encode()).hexdigest()
-    data = cache.get(key)
-    if data is None:
-        data = fetch_url(source.url)
-        cache.set(key, data, FEED_TTL)
-    return data
+class FeedUnavailable(Exception):
+    pass
+
+
+def _key(url: str, tz) -> str:
+    return f"ics-events:{hashlib.sha256(url.encode()).hexdigest()}:{tz}"
+
+
+def _window(tz, start: dt.datetime, end: dt.datetime) -> tuple[dt.datetime, dt.datetime]:
+    """What to parse for a screen asking for start..end: the usual span around
+    today, or the same span around start for a range outside it."""
+    today = dt.datetime.combine(timezone.now().astimezone(tz).date(), dt.time.min, tzinfo=tz)
+    lo, hi = today - WINDOW_BEFORE, today + WINDOW_AFTER
+    if start < lo or end > hi:
+        return start - WINDOW_BEFORE, max(end, start + WINDOW_AFTER)
+    return lo, hi
+
+
+def _covers(entry: dict | None, start: dt.datetime, end: dt.datetime) -> bool:
+    return entry is not None and entry["window"][0] <= start and end <= entry["window"][1]
+
+
+def _overlaps(s: dt.datetime, e: dt.datetime, start: dt.datetime, end: dt.datetime) -> bool:
+    return s < end and e > start or (s == e and start <= s < end)
+
+
+def load_feed(url: str, tz, window: tuple[dt.datetime, dt.datetime]) -> dict:
+    """Fetch and parse a feed now, and cache its events. On failure the last
+    good events stay until their original KEEP_TTL runs out (with FAIL_TTL
+    backoff before trying again), else the failure is cached."""
+    key = _key(url, tz)
+    now = time.time()
+    try:
+        events = events_between(fetch_url(url), window[0], window[1], tz)
+    except Exception as exc:
+        log.warning("calendar feed %s unavailable: %s", key[11:23], type(exc).__name__)
+        old = cache.get(key)
+        keep_until = old.get("keep_until", 0) if old is not None else 0
+        if old is not None and old["events"] is not None and now < keep_until:
+            entry = {**old, "fresh_until": now + FAIL_TTL, "failed_until": now + FAIL_TTL}
+            ttl = max(1, int(keep_until - now))
+        else:
+            entry = {
+                "window": window,
+                "events": None,
+                "fresh_until": now + FAIL_TTL,
+                "failed_until": now + FAIL_TTL,
+                "keep_until": 0,
+            }
+            ttl = FAIL_TTL
+    else:
+        entry = {
+            "window": window,
+            "events": events,
+            "fresh_until": now + FEED_TTL,
+            "failed_until": 0,
+            "keep_until": now + KEEP_TTL,
+        }
+        ttl = KEEP_TTL
+    cache.set(key, entry, ttl)
+    return entry
+
+
+def source_events(source: CalendarSource, tz, start: dt.datetime, end: dt.datetime, cached_only=False):
+    """A source's (title, start, end, all_day) between start and end, from the
+    parsed cache. A cold cache fetches and parses here, unless cached_only,
+    which returns None instead. A stale one is served and refreshed in the
+    background. Raises FeedUnavailable if the feed couldn't be had."""
+    from apps.hub import background
+
+    key = _key(source.url, tz)
+    now = time.time()
+    entry = cache.get(key)
+    if entry is not None and entry["events"] is not None and now >= entry.get("keep_until", float("inf")):
+        entry = None
+    if not _covers(entry, start, end):
+        if cached_only:
+            if entry is None or now >= entry.get("failed_until", 0):
+                background.refresh(key, load_feed, source.url, tz, _window(tz, start, end))
+            return None
+        if entry is not None and now < entry.get("failed_until", 0):
+            raise FeedUnavailable(source.pk)
+        entry = background.run_once(key, load_feed, source.url, tz, _window(tz, start, end))
+        if not _covers(entry, start, end) and time.time() >= entry.get("failed_until", 0):
+            # Joined an in-flight load for another range; fetch the one we need.
+            entry = background.run_once(key, load_feed, source.url, tz, _window(tz, start, end))
+        if not _covers(entry, start, end):
+            raise FeedUnavailable(source.pk)
+    elif now >= entry["fresh_until"]:
+        background.refresh(key, load_feed, source.url, tz, _window(tz, start, end))
+    if entry["events"] is None:
+        raise FeedUnavailable(source.pk)
+    return [ev for ev in entry["events"] if _overlaps(ev[1], ev[2], start, end)]
 
 
 def _as_datetime(value, tz) -> tuple[dt.datetime, bool]:
@@ -87,24 +189,35 @@ def _as_datetime(value, tz) -> tuple[dt.datetime, bool]:
 
 def events_between(data: bytes, start: dt.datetime, end: dt.datetime, tz) -> list[tuple]:
     cal = icalendar.Calendar.from_ical(data)
+    # after() yields lazily by start time; a 2-day slack covers UTC vs local
+    # all-day ordering near `end` without materialising an entire RRULE bomb.
+    cutoff = end + dt.timedelta(days=2)
     out = []
-    for comp in recurring_ical_events.of(cal).between(start, end):
+    seen = 0
+    for comp in recurring_ical_events.of(cal).after(start):
+        s, all_day = _as_datetime(comp.decoded("DTSTART"), tz)
+        if s >= cutoff:
+            break
+        seen += 1
+        if seen > MAX_EVENTS:
+            raise ValueError("too many events")
         if str(comp.get("STATUS", "")).upper() == "CANCELLED":
             continue
-        s, all_day = _as_datetime(comp.decoded("DTSTART"), tz)
         if "DTEND" in comp:
             e, _ = _as_datetime(comp.decoded("DTEND"), tz)
         elif "DURATION" in comp:
             e = s + comp.decoded("DURATION")
         else:
             e = s + (dt.timedelta(days=1) if all_day else dt.timedelta(0))
-        out.append((str(comp.get("SUMMARY", "")).strip() or "(no title)", s, e, all_day))
+        if _overlaps(s, e, start, end):
+            out.append((str(comp.get("SUMMARY", "")).strip() or "(no title)", s, e, all_day))
     return out
 
 
-def agenda_for(household, now=None, days=2, start_date: dt.date | None = None) -> Agenda:
+def agenda_for(household, now=None, days=2, start_date: dt.date | None = None, cached_only=False) -> Agenda:
     """`days` days of events from start_date (default today), each day's
-    sorted all-day first, then by start."""
+    sorted all-day first, then by start. cached_only never fetches or
+    parses: a feed not cached yet is left out (and fetched in the background)."""
     sources = list(CalendarSource.objects.filter(household=household).select_related("member"))
     tz = household.tz
     now = (now or timezone.now()).astimezone(tz)
@@ -116,10 +229,16 @@ def agenda_for(household, now=None, days=2, start_date: dt.date | None = None) -
     errors = 0
     for source in sources:
         try:
-            found = events_between(feed(source), start, end, tz)
+            found = source_events(source, tz, start, end, cached_only=cached_only)
+        except FeedUnavailable:
+            # Already logged once when load_feed failed.
+            errors += 1
+            continue
         except Exception as exc:  # a bad feed is reported, never fatal
             errors += 1
             log.warning("calendar %s unavailable: %s", source.pk, type(exc).__name__)
+            continue
+        if found is None:
             continue
         color = source.member.color if source.member else EVERYONE_COLOR
         who = source.member.display_name if source.member else ""

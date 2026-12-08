@@ -22,6 +22,5 @@ RUN useradd --system --no-create-home app
 USER app
 
 EXPOSE 8000
-# One worker: the kitchen screen and a few phones are the whole load, and the
-# droplet is short on memory. Photo processing runs in Django's thread pool.
-CMD ["sh", "-c", "python manage.py migrate --noinput && exec uvicorn config.asgi:application --host 0.0.0.0 --port 8000 --workers ${WEB_WORKERS:-1} --proxy-headers --forwarded-allow-ips '*'"]
+# Migrates (with a short retry) and starts uvicorn, one worker.
+CMD ["sh", "scripts/start.sh"]

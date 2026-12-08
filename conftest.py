@@ -17,6 +17,23 @@ def fresh_fixture():
     FixtureSource.reset()
 
 
+@pytest.fixture(autouse=True)
+def background_jobs(monkeypatch):
+    """Background refreshes (apps/hub/background.py) are held here, not run
+    on a thread: a test runs them with `.run()` when it wants them."""
+    from apps.hub import background
+
+    class Jobs(list):
+        def run(self):
+            while self:
+                self.pop(0)()
+
+    jobs = Jobs()
+    monkeypatch.setattr(background, "submit", jobs.append)
+    monkeypatch.setattr(background, "_inflight", {})
+    return jobs
+
+
 @pytest.fixture
 def household(db):
     return Household.objects.create(
