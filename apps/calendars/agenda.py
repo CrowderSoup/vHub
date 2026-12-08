@@ -1,9 +1,14 @@
 """Today's and tomorrow's events from a household's iCal feeds.
 
-Each feed is fetched at most every FEED_TTL seconds (Django's cache) and
-expanded with recurring_ical_events, so repeating events and their
-exceptions come out as plain occurrences. A feed that can't be fetched or
-parsed is counted, not shown, and never breaks the hub.
+Each feed is fetched and parsed at most every FEED_TTL seconds, and what's
+cached (Django's cache) is the parsed result: its events from a week back to
+eight weeks ahead, expanded with recurring_ical_events so repeating events
+and their exceptions come out as plain occurrences. A screen filters those,
+it never parses. Once FEED_TTL is up the cached events are still served while
+apps.hub.background fetches the feed again, so only a cold cache (a new
+feed, a restart) waits on the feed's server. A feed that can't be fetched or
+parsed is counted, not shown, never breaks the hub, and is tried again after
+FAIL_TTL; a failed refresh keeps the last good events.
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import logging
+import time
 from dataclasses import dataclass
 
 import icalendar
@@ -24,6 +30,13 @@ from .models import CalendarSource
 log = logging.getLogger(__name__)
 
 FEED_TTL = 10 * 60
+FAIL_TTL = 2 * 60
+# How long parsed events are kept (and served stale) if no screen asks again.
+KEEP_TTL = 24 * 60 * 60
+# The span parsed events cover, around today: the week view goes 4 weeks
+# ahead and shows 14 days.
+WINDOW_BEFORE = dt.timedelta(days=7)
+WINDOW_AFTER = dt.timedelta(weeks=8)
 FEED_TIMEOUT = 10
 MAX_FEED_BYTES = 10 * 1024 * 1024
 EVERYONE_COLOR = "#6E7A86"
@@ -68,13 +81,63 @@ def fetch_url(url: str) -> bytes:
     return data
 
 
-def feed(source: CalendarSource) -> bytes:
-    key = "ics:" + hashlib.sha256(source.url.encode()).hexdigest()
-    data = cache.get(key)
-    if data is None:
-        data = fetch_url(source.url)
-        cache.set(key, data, FEED_TTL)
-    return data
+class FeedUnavailable(Exception):
+    pass
+
+
+def _key(url: str, tz) -> str:
+    return f"ics-events:{hashlib.sha256(url.encode()).hexdigest()}:{tz}"
+
+
+def _window(tz, start: dt.datetime, end: dt.datetime) -> tuple[dt.datetime, dt.datetime]:
+    """What to parse for a screen asking for start..end: the usual span around
+    today, or the same span around start for a range outside it."""
+    today = dt.datetime.combine(timezone.now().astimezone(tz).date(), dt.time.min, tzinfo=tz)
+    lo, hi = today - WINDOW_BEFORE, today + WINDOW_AFTER
+    if start < lo or end > hi:
+        return start - WINDOW_BEFORE, max(end, start + WINDOW_AFTER)
+    return lo, hi
+
+
+def load_feed(url: str, tz, window: tuple[dt.datetime, dt.datetime]) -> dict:
+    """Fetch and parse a feed now, and cache its events. On failure the last
+    good events stay (for FAIL_TTL more), else the failure is cached."""
+    key = _key(url, tz)
+    try:
+        events = events_between(fetch_url(url), window[0], window[1], tz)
+    except Exception as exc:
+        log.warning("calendar feed %s unavailable: %s", key[11:23], type(exc).__name__)
+        old = cache.get(key)
+        if old is not None and old["events"] is not None:
+            entry = {**old, "fresh_until": time.time() + FAIL_TTL}
+        else:
+            entry = {"window": window, "events": None, "fresh_until": time.time() + FAIL_TTL}
+    else:
+        entry = {"window": window, "events": events, "fresh_until": time.time() + FEED_TTL}
+    cache.set(key, entry, KEEP_TTL)
+    return entry
+
+
+def source_events(source: CalendarSource, tz, start: dt.datetime, end: dt.datetime, cached_only=False):
+    """A source's (title, start, end, all_day) between start and end, from the
+    parsed cache. A cold cache fetches and parses here, unless cached_only,
+    which returns None instead. A stale one is served and refreshed in the
+    background. Raises FeedUnavailable if the feed couldn't be had."""
+    from apps.hub import background
+
+    key = _key(source.url, tz)
+    entry = cache.get(key)
+    if entry is None or not (entry["window"][0] <= start and end <= entry["window"][1]):
+        if cached_only:
+            if entry is None:
+                background.refresh(key, load_feed, source.url, tz, _window(tz, start, end))
+            return None
+        entry = load_feed(source.url, tz, _window(tz, start, end))
+    elif time.time() >= entry["fresh_until"]:
+        background.refresh(key, load_feed, source.url, tz, _window(tz, start, end))
+    if entry["events"] is None:
+        raise FeedUnavailable(source.pk)
+    return [ev for ev in entry["events"] if ev[1] < end and ev[2] > start or (ev[1] == ev[2] and start <= ev[1] < end)]
 
 
 def _as_datetime(value, tz) -> tuple[dt.datetime, bool]:
@@ -102,9 +165,10 @@ def events_between(data: bytes, start: dt.datetime, end: dt.datetime, tz) -> lis
     return out
 
 
-def agenda_for(household, now=None, days=2, start_date: dt.date | None = None) -> Agenda:
+def agenda_for(household, now=None, days=2, start_date: dt.date | None = None, cached_only=False) -> Agenda:
     """`days` days of events from start_date (default today), each day's
-    sorted all-day first, then by start."""
+    sorted all-day first, then by start. cached_only never fetches or
+    parses: a feed not cached yet is left out (and fetched in the background)."""
     sources = list(CalendarSource.objects.filter(household=household).select_related("member"))
     tz = household.tz
     now = (now or timezone.now()).astimezone(tz)
@@ -116,10 +180,12 @@ def agenda_for(household, now=None, days=2, start_date: dt.date | None = None) -
     errors = 0
     for source in sources:
         try:
-            found = events_between(feed(source), start, end, tz)
+            found = source_events(source, tz, start, end, cached_only=cached_only)
         except Exception as exc:  # a bad feed is reported, never fatal
             errors += 1
             log.warning("calendar %s unavailable: %s", source.pk, type(exc).__name__)
+            continue
+        if found is None:
             continue
         color = source.member.color if source.member else EVERYONE_COLOR
         who = source.member.display_name if source.member else ""

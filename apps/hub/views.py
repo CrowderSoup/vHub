@@ -28,16 +28,17 @@ def _theme(household, config):
     return ("dark" if is_dark(spans, now) else "light"), json.dumps(as_ms)
 
 
-def _hub_context(request, **extra):
+def _hub_context(request, config=None, **extra):
     from .weather import weather_for
 
-    config = SlideshowConfig.for_household(request.household)
+    config = config or SlideshowConfig.for_household(request.household)
     theme, light = _theme(request.household, config)
     return {
         "household": request.household,
         "theme": theme,
         "light_spans": light,
         "weather": weather_for(request.household),
+        "config": config,
         "idle_after": int(request.GET.get("idle", 0)) or config.idle_after_seconds,
         "undo_seconds": settings.CHORE_UNDO_SECONDS,
         **extra,
@@ -204,6 +205,7 @@ def idle(request):
     return render(
         request,
         "hub/idle.html",
+        # One SlideshowConfig for the page: _hub_context uses this one too.
         _hub_context(
             request,
             config=config,

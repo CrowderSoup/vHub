@@ -1,14 +1,16 @@
 """Weather for the hub bar, from Open-Meteo (no key, https://open-meteo.com).
 
 Only the household's coordinates go out (set on the Hub settings page). A
-forecast is cached for 15 minutes; a failure is cached for 5, so a slow
-Open-Meteo doesn't hold up every screen.
+forecast is fresh for 15 minutes, a failure for 5. After that the last
+answer is still shown while apps.hub.background asks again, so a screen only
+waits on Open-Meteo when nothing is cached (a new place, a restart).
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import logging
+import time
 from dataclasses import dataclass
 
 import requests
@@ -19,6 +21,10 @@ log = logging.getLogger(__name__)
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 TIMEOUT = 4
+FRESH_TTL = 15 * 60
+FAIL_TTL = 5 * 60
+# How long the last forecast is kept to show while a refresh runs.
+KEEP_TTL = 6 * 60 * 60
 
 # WMO weather codes → (day icon, night icon, words). MOON is swapped for
 # tonight's phase.
@@ -100,21 +106,38 @@ def _fetch(lat: float, lon: float, timezone: str, fahrenheit: bool) -> Weather:
     )
 
 
-def weather_for(household) -> Weather | None:
-    if household.latitude is None or household.longitude is None:
-        return None
-    key = f"weather:{household.latitude:.3f}:{household.longitude:.3f}:{household.timezone}:{int(household.fahrenheit)}"
-    cached = cache.get(key)
-    if cached is not None:
-        return cached or None  # False = a recent failure
+def _load(key: str, lat: float, lon: float, tz: str, fahrenheit: bool) -> Weather | None:
+    """Ask Open-Meteo now and cache the answer. A failure keeps the last
+    forecast, if there is one, for FAIL_TTL more."""
     try:
-        found = _fetch(household.latitude, household.longitude, household.timezone, household.fahrenheit)
+        found = _fetch(lat, lon, tz, fahrenheit)
     except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:
         log.warning("weather unavailable: %s", exc)
-        cache.set(key, False, 5 * 60)
-        return None
-    cache.set(key, found, 15 * 60)
+        old = cache.get(key)
+        found = old["value"] if old else None
+        cache.set(key, {"value": found, "fresh_until": time.time() + FAIL_TTL}, KEEP_TTL)
+        return found
+    cache.set(key, {"value": found, "fresh_until": time.time() + FRESH_TTL}, KEEP_TTL)
     return found
+
+
+def cache_key(household) -> str:
+    return f"weather:{household.latitude:.3f}:{household.longitude:.3f}:{household.timezone}:{int(household.fahrenheit)}"
+
+
+def weather_for(household) -> Weather | None:
+    from . import background
+
+    if household.latitude is None or household.longitude is None:
+        return None
+    key = cache_key(household)
+    args = (key, household.latitude, household.longitude, household.timezone, household.fahrenheit)
+    entry = cache.get(key)
+    if entry is None:
+        return _load(*args)
+    if time.time() >= entry["fresh_until"]:
+        background.refresh(key, _load, *args)
+    return entry["value"]
 
 
 def find_places(query: str) -> list[dict]:

@@ -3,19 +3,34 @@
 vUpload (internal, http://vupload:8080; its API.md) takes a file in three
 steps: create an upload (gets a presigned Spaces PUT URL), PUT the bytes,
 complete. Reading is a 5-minute presigned GET, so vHub fetches the bytes and
-serves them itself at a stable, cacheable address.
+serves them itself at a stable, cacheable address. `open` streams them, so a
+photo is passed on chunk by chunk rather than held in memory whole.
 """
 
 from __future__ import annotations
 
 import logging
 import secrets
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import requests
 from django.conf import settings
 
 log = logging.getLogger(__name__)
+
+CHUNK = 64 * 1024
+
+
+@dataclass
+class Download:
+    """A file being read: its chunks, its size if known, and close(), which
+    must be called once done (or abandoned)."""
+
+    chunks: Iterator[bytes]
+    length: int | None
+    close: Callable[[], None]
 
 
 class StoreError(Exception):
@@ -90,6 +105,20 @@ class VUploadStore:
             raise StoreError(f"Spaces answered {resp.status_code}", "download_failed", resp.status_code)
         return resp.content
 
+    def open(self, file_id: str) -> Download:
+        """The file, streaming: the status is checked here, the body is read
+        as the chunks are."""
+        url = self._call("GET", f"/v1/files/{file_id}/url", params={"disposition": "inline"})["url"]
+        try:
+            resp = self.bare.get(url, timeout=30, stream=True)
+        except requests.RequestException as exc:
+            raise StoreError(f"download from Spaces failed: {exc}", "download_failed") from exc
+        if resp.status_code != 200:
+            resp.close()
+            raise StoreError(f"Spaces answered {resp.status_code}", "download_failed", resp.status_code)
+        length = resp.headers.get("Content-Length")
+        return Download(resp.iter_content(CHUNK), int(length) if length and length.isdigit() else None, resp.close)
+
     def delete(self, file_id: str) -> None:
         self._call("DELETE", f"/v1/files/{file_id}", ok=(404,))
 
@@ -119,6 +148,14 @@ class LocalStore:
             return self._path(file_id).read_bytes()
         except FileNotFoundError as exc:
             raise StoreError("no such file", "not_found", 404) from exc
+
+    def open(self, file_id: str) -> Download:
+        try:
+            f = self._path(file_id).open("rb")
+        except FileNotFoundError as exc:
+            raise StoreError("no such file", "not_found", 404) from exc
+        size = self._path(file_id).stat().st_size
+        return Download(iter(lambda: f.read(CHUNK), b""), size, f.close)
 
     def delete(self, file_id: str) -> None:
         self._path(file_id).unlink(missing_ok=True)

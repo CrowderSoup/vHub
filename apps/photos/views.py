@@ -1,9 +1,10 @@
 import logging
 import time
 
+from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.contrib import messages
-from django.http import Http404, HttpResponse, HttpResponseNotModified
+from django.http import Http404, HttpResponse, HttpResponseNotModified, StreamingHttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -92,6 +93,24 @@ def _upload(request):
     return redirect("photos:manage")
 
 
+def _body(download):
+    """The photo's bytes as an async iterator. Under uvicorn a sync iterator
+    would be read whole on the thread every sync view shares, holding up the
+    hub's other requests; this reads each chunk from upstream on a thread of
+    its own. If upstream fails partway the response is cut short, and with
+    its Content-Length the browser doesn't keep the broken copy."""
+    read = sync_to_async(next, thread_sensitive=False)
+
+    async def chunks():
+        try:
+            while (chunk := await read(download.chunks, None)) is not None:
+                yield chunk
+        finally:
+            download.close()
+
+    return chunks()
+
+
 @hub_access
 def image(request, photo_id):
     photo = get_object_or_404(SlideshowPhoto, pk=photo_id, household=request.household)
@@ -99,14 +118,19 @@ def image(request, photo_id):
     if request.headers.get("If-None-Match") == etag:
         response = HttpResponseNotModified()
     else:
+        # Streamed through vHub rather than redirected to vUpload's presigned
+        # URL: that lasts 5 minutes, so it can't carry the immutable caching,
+        # and the photo stays behind hub_access (AGENTS.md).
         try:
-            data = get_store().get(photo.file_id)
+            download = get_store().open(photo.file_id)
         except StoreError as exc:
             if exc.status == 404 or exc.code == "not_found":
                 raise Http404() from exc
             log.error("photo %s unavailable: %s", photo.pk, exc)
             return HttpResponse(status=502)
-        response = HttpResponse(data, content_type="image/webp")
+        response = StreamingHttpResponse(_body(download), content_type="image/webp")
+        if download.length is not None:
+            response["Content-Length"] = str(download.length)
     response["ETag"] = etag
     response["Cache-Control"] = IMMUTABLE
     return response

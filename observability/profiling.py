@@ -96,7 +96,8 @@ def endpoint(name: str | None) -> Iterator[None]:
 # (same labels, plus `endpoint`). The agent can't do this itself: its
 # oncpu=False is process-wide and would turn every CPU profile into wall time.
 # The hub views wait on vTodo and vJournal; this shows where.
-WALL_CLOCK_ENDPOINTS = frozenset({"/hub/", "/hub/day/<int:member_id>/"})
+# Names are route_name()'s, so path converters show as {name}.
+WALL_CLOCK_ENDPOINTS = frozenset({"/hub/", "/hub/day/{member_id}/", "/hub/idle/", "/photos/{photo_id}.webp"})
 WALL_CLOCK_INTERVAL = 0.01
 
 

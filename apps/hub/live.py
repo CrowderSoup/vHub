@@ -1,7 +1,7 @@
 """Live updates: an event stream (SSE) that says when the hub changed.
 
 A household's hub has a fingerprint: today's chores and their states, the
-lists' items, the visible photos, the calendar and the board's revision. It's worked out at most
+lists' items, the visible photos, the calendar (as cached, apps/calendars/agenda.py) and the board's revision. It's worked out at most
 every FINGERPRINT_TTL seconds per household (cached, so every open screen
 shares one look at vTodo and vJournal), and each stream sends `changed` when
 it moves. The page then refreshes itself; it never gets the data this way.
@@ -51,7 +51,10 @@ def compute_fingerprint(household) -> str:
     from apps.boards.models import Board
 
     parts.append(list(Board.objects.filter(household=household).values_list("pk", "revision")))
-    agenda = agenda_for(household)
+    # Only what's already cached and parsed: parsing every feed every
+    # CHECK_SECONDS was a fifth of vHub's CPU. A stale feed is refreshed in
+    # the background, and the stream sees its events on a later check.
+    agenda = agenda_for(household, cached_only=True)
     parts.append([(d.date, [(e.title, e.start, e.end) for e in d.events]) for d in agenda.days])
     return hashlib.sha256(repr(parts).encode()).hexdigest()
 
