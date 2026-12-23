@@ -1,0 +1,17 @@
+{
+  "slug": "cpu",
+  "name": "CPU",
+  "timezone": "America/Denver",
+  "vtodo_workspace_id": 4,
+  "vtodo_chore_project_ids": [1],
+  "members": [
+    {"name": "Aaron", "vtodo_assignee_id": 1, "role": "admin", "color": "#0F766E"},
+    {"name": "Avery", "vtodo_assignee_id": 3, "role": "admin", "color": "#C3722C"},
+    {"name": "Eloise", "vtodo_assignee_id": 4, "role": "kid", "color": "#7C5CC4"},
+    {"name": "Rosa", "vtodo_assignee_id": 5, "role": "kid", "color": "#D0507A"}
+  ],
+  "lists": [
+    {"id": "aaaaaaaa-0000-4000-8000-000000000001", "title": "Grocery"},
+    {"id": "aaaaaaaa-0000-4000-8000-000000000002", "title": "Costco"}
+  ]
+}

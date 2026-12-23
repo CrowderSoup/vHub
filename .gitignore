@@ -8,3 +8,4 @@ staticfiles/
 var/
 .pytest_cache/
 .ruff_cache/
+household.json

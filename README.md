@@ -68,7 +68,7 @@ cp .env.example .env
 uv sync
 uv run python manage.py migrate
 uv run python manage.py createsuperuser
-uv run python manage.py seed_cpu --admin <that username>
+uv run python manage.py seed_cpu --file apps/households/seed.example.json --admin <that username>
 uv run uvicorn config.asgi:application --port 8040 --reload
 ```
 
@@ -98,5 +98,7 @@ Before the first deploy:
 4. vTodo: an API token for a "vHub" agent that can change CPU's tasks, and
    vJournal: a "vHub" agent (Agents and API) for `VJOURNAL_API_TOKEN`.
 5. GlitchTip: a `vhub` project for `SENTRY_DSN`.
-6. After the first deploy, sign in once, then
-   `kamal app exec --reuse "python manage.py seed_cpu --admin <username>"`.
+6. After the first deploy, sign in once. Copy `apps/households/seed.example.json`
+   to `household.json` (git ignores it), put your household in it, get it into
+   the app container, and run there:
+   `python manage.py seed_cpu --file household.json --admin <username>`.

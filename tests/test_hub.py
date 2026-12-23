@@ -127,8 +127,8 @@ def test_seed_cpu(db, django_user_model):
     from django.core.management import call_command
 
     user = django_user_model.objects.create_user("crowdersoup")
-    call_command("seed_cpu", admin="crowdersoup")
-    call_command("seed_cpu", admin="crowdersoup")  # twice is fine
+    call_command("seed_cpu", file="apps/households/seed.example.json", admin="crowdersoup")
+    call_command("seed_cpu", file="apps/households/seed.example.json", admin="crowdersoup")  # twice is fine
     household = Household.objects.get(slug="cpu")
     assert household.vtodo_workspace_id == 4 and household.vtodo_chore_project_ids == [1]
     assert [m.display_name for m in household.members.all()] == ["Aaron", "Avery", "Eloise", "Rosa"]
