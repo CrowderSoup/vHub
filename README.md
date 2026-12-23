@@ -56,6 +56,11 @@ it on an x86_64 machine with Docker (the NUC): `cd android && ./build-apk.sh`,
 then `adb install -r dist/vhub-shell.apk`. The Skylight's WebView is Chrome
 95, so keep the CSS working there (e.g. a `100vh` line before each `100dvh`).
 
+The signing key is never in git. The build reads `android/keystore.properties`
+(`storeFile`, `storePassword`, `keyAlias`, `keyPassword`; `storeFile` is
+relative to `android/`), and git ignores it and the keystore. An APK signed
+with a different key won't install over the old one: uninstall that first.
+
 `adb shell am start -n com.crowdersoup.vhub/.HubActivity -d <url>` opens an
 https URL on hub.crowdersoup.com or id.crowdersoup.com in it, e.g. a Pocket ID
 one-time sign-in link. How the Skylight was opened up (backup, debug boot,

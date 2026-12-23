@@ -1,8 +1,15 @@
+import java.util.Properties
+
 // The vHub shell: the kitchen screen's whole app. A full-screen WebView on
 // the hub, set as the home screen. All UI is the server's, so the hub
 // changes by deploying vHub, not by reinstalling this.
 plugins {
     id("com.android.application")
+}
+
+// The signing key is never in git: see "signing key" in the README.
+val signing = Properties().apply {
+    rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
 android {
@@ -23,21 +30,24 @@ android {
     }
 
     signingConfigs {
-        // A fixed key in the repo, so a rebuilt shell installs over the old
-        // one. It's only ever sideloaded onto our own screens.
-        create("shell") {
-            storeFile = file("shell.keystore")
-            storePassword = "vhub-shell"
-            keyAlias = "shell"
-            keyPassword = "vhub-shell"
+        // One fixed key, so a rebuilt shell installs over the old one.
+        if (!signing.isEmpty) {
+            create("shell") {
+                storeFile = rootProject.file(signing.getProperty("storeFile"))
+                storePassword = signing.getProperty("storePassword")
+                keyAlias = signing.getProperty("keyAlias")
+                keyPassword = signing.getProperty("keyPassword")
+            }
         }
     }
 
     buildTypes {
-        getByName("debug") { signingConfig = signingConfigs.getByName("shell") }
+        getByName("debug") {
+            signingConfigs.findByName("shell")?.let { signingConfig = it }
+        }
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shell")
+            signingConfig = signingConfigs.findByName("shell")
         }
     }
 

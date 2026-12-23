@@ -6,7 +6,8 @@
 #
 # Read from the environment (empty ones are skipped, so a re-run can set just one):
 #   KAMAL_REGISTRY_PASSWORD, POCKET_ID_CLIENT_ID, POCKET_ID_CLIENT_SECRET, VTODO_API_TOKEN,
-#   VJOURNAL_API_TOKEN, EMAIL_HOST_PASSWORD (a Resend API key, for invite emails)
+#   VJOURNAL_API_TOKEN, EMAIL_HOST_PASSWORD (a Resend API key, for invite emails),
+#   SECRET_KEY, VUPLOAD_APP_KEY, SENTRY_DSN, PYROSCOPE_PASSWORD
 # Filled in for you when unset:
 #   KAMAL_REGISTRY_PASSWORD from FORGEJO_KAMAL_REGISTRY_PASSWORD if that's set: the
 #                          registry is Forgejo's, and plain KAMAL_REGISTRY_PASSWORD
@@ -14,7 +15,6 @@
 #   CROWDER_CLOUD_SSH_KEY  from ~/.ssh/crowder-cloud
 #   DATABASE_URL           the vhub pool's URI, from crowder-cloud's Terraform output
 #                          (CROWDER_CLOUD_DIR, default ~/Projects/github.com/CrowderSoup/crowder-cloud)
-# SECRET_KEY, VUPLOAD_APP_KEY, SENTRY_DSN and PYROSCOPE_PASSWORD are already set.
 set -euo pipefail
 
 REPO=CrowderSoup/vHub
@@ -49,6 +49,6 @@ set_secret() {
 
 for name in KAMAL_REGISTRY_PASSWORD CROWDER_CLOUD_SSH_KEY DATABASE_URL \
             POCKET_ID_CLIENT_ID POCKET_ID_CLIENT_SECRET VTODO_API_TOKEN VJOURNAL_API_TOKEN \
-            EMAIL_HOST_PASSWORD; do
+            EMAIL_HOST_PASSWORD SECRET_KEY VUPLOAD_APP_KEY SENTRY_DSN PYROSCOPE_PASSWORD; do
   set_secret "$name" "${!name:-}"
 done

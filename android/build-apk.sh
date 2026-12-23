@@ -5,6 +5,10 @@
 #
 #   ./build-apk.sh            (run from android/, on the NUC)
 set -euo pipefail
+if [ ! -f keystore.properties ]; then
+  echo "No android/keystore.properties: see \"signing key\" in the README." >&2
+  exit 1
+fi
 CMDLINE_TOOLS=commandlinetools-linux-11076708_latest.zip
 CMDLINE_TOOLS_SHA256=2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258
 docker run --rm \
