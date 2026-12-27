@@ -28,6 +28,8 @@ const hubSource = opt("--hub-source", process.env.HUB_SOURCE || (dev ? "fixture"
 const sentryDsn = opt("--sentry-dsn", process.env.SENTRY_DSN ?? "");
 const sentryEnvironment = opt("--sentry-environment", process.env.SENTRY_ENVIRONMENT ?? "production");
 const sentryRelease = opt("--sentry-release", process.env.SENTRY_RELEASE ?? "");
+const loaderToken = opt("--loader-token", process.env.LOADER_TOKEN ?? "");
+const exportToken = opt("--export-token", process.env.EXPORT_TOKEN ?? "");
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const configIssues = configProblems({
 	DEV: dev ? "1" : "0", HUB_SOURCE: hubSource, VTODO_API_URL: vtodoUrl, VTODO_API_TOKEN: vtodoToken,
@@ -70,6 +72,8 @@ const env = {
 	SENTRY_DSN: { type: "text", value: sentryDsn },
 	SENTRY_ENVIRONMENT: { type: "text", value: sentryEnvironment },
 	SENTRY_RELEASE: { type: "text", value: sentryRelease },
+	LOADER_TOKEN: { type: "text", value: loaderToken },
+	EXPORT_TOKEN: { type: "text", value: exportToken },
 	SIGNUP_OPEN: { type: "text", value: signupOpen },
 	DEV: { type: "text", value: dev ? "1" : "0" },
 	HUB_SOURCE: { type: "text", value: hubSource },

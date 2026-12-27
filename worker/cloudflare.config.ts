@@ -42,6 +42,8 @@ export default defineConfig({
 			SENTRY_DSN: bindings.secret(),
 			SENTRY_ENVIRONMENT: bindings.text(process.env.SENTRY_ENVIRONMENT || (dev ? "development" : "production")),
 			SENTRY_RELEASE: bindings.text(process.env.SENTRY_RELEASE || ""),
+			LOADER_TOKEN: bindings.secret(),
+			EXPORT_TOKEN: bindings.secret(),
 			...(dev ? {
 				DEV: bindings.text("1"),
 				VHUB_MAIL_KEPT: bindings.text("1"),
@@ -49,6 +51,8 @@ export default defineConfig({
 				OIDC_CLIENT_SECRET: bindings.text("dev-secret"),
 				RESEND_KEY: bindings.text("re_dev"),
 				SENTRY_DSN: bindings.text(process.env.SENTRY_DSN || ""),
+				LOADER_TOKEN: bindings.text(process.env.LOADER_TOKEN || ""),
+				EXPORT_TOKEN: bindings.text(process.env.EXPORT_TOKEN || ""),
 				VTODO_API_TOKEN: bindings.text(process.env.VTODO_API_TOKEN || ""),
 				VJOURNAL_API_TOKEN: bindings.text(process.env.VJOURNAL_API_TOKEN || ""),
 			} : {}),

@@ -270,11 +270,34 @@ async function runScheduled(env, ctx) {
 	if (failed.length) throw new Error(`vHub scheduled jobs failed: ${failed.join(", ")}`);
 }
 
+let moveOpenSeen = false;
+async function moveRefusal(env, pathname) {
+	if (pathname === "/healthz" || pathname.startsWith("/static/") || pathname.startsWith("/_load/") || pathname.startsWith("/_export/") || pathname.startsWith("/__internal/")) return null;
+	if (moveOpenSeen) return null;
+	try {
+		const row = await env.DB.prepare("SELECT status FROM vhub_move_state WHERE id = 1").first();
+		if (!row) {
+			await env.DB.prepare("INSERT OR IGNORE INTO vhub_move_state (id, status, run, manifest_hash, tables_json, detail, updated_at) VALUES (1, 'open', '', '', '[]', '', ?)").bind(new Date().toISOString()).run();
+			const again = await env.DB.prepare("SELECT status FROM vhub_move_state WHERE id = 1").first();
+			if (again && again.status === "open") { moveOpenSeen = true; return null; }
+		} else if (row.status === "open") {
+			moveOpenSeen = true;
+			return null;
+		}
+	} catch (e) {
+		console.error("vhub: move gate failed:", e?.message ?? e);
+		return new Response("vHub is not ready.\n", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+	}
+	return new Response("vHub is being moved. Try again shortly.\n", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+}
+
 async function handle(request, env, ctx) {
 	envSingleton = env;
 	const refused = configRefusal(env, "request");
 	if (refused) return refused;
 	const url = new URL(request.url);
+	const moving = await moveRefusal(env, url.pathname);
+	if (moving) return moving;
 	if (env.DEV === "1" && request.method === "POST" && url.pathname === "/_dev/scheduled") {
 		try {
 			await runScheduled(env, ctx);

@@ -1,7 +1,641 @@
-/// Stub for S11 integration; that slice replaces this file with its routes.
+/// S11 move/load routes and the protected nightly export page. All routes answer 404
+/// when their token setting is empty or the header does not match (RULES Storage).
 namespace vhub
 
-pub fn end_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
-    let _ = c
+fn end_json(status: u16, body: str) -> artery.Response {
+    let res = artery.Response.text(status, body)
+    res.headers.set("content-type", "application/json")
+    res.headers.set("cache-control", "no-store")
+    res
+}
+
+fn end_ok(body: str) -> artery.Response { end_json(200, body) }
+
+fn end_error(status: u16, message: str) -> artery.Response {
+    let o = vsuite.Obj.new()
+    o.bool("ok", false)
+    o.text("error", message)
+    end_json(status, o.done())
+}
+
+fn end_token_ok(header_name: str, var_name: str, c: Ctx) -> bool needs { artery.Vars, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let want = artery.Vars.get(var_name) ?? ""
+    if want.len() == 0 { return false }
+    let got = c.req.header(header_name) ?? ""
+    if got.len() == 0 { return false }
+    vsuite.token_matches(got, vsuite.hash_secret(want)?)?
+}
+
+fn end_token_404() -> artery.Response { artery.Response.not_found() }
+
+fn end_source_cols(table: str) -> Option<Vec<str>> {
+    if table == "users_user" { return .Some(["id", "password", "last_login", "is_superuser", "username", "first_name", "last_name", "email", "is_staff", "is_active", "date_joined"]) }
+    if table == "socialaccount_socialaccount" { return .Some(["id", "provider", "uid", "last_login", "date_joined", "extra_data", "user_id"]) }
+    if table == "account_emailaddress" { return .Some(["id", "email", "verified", "primary", "user_id"]) }
+    if table == "households_household" { return .Some(["id", "name", "slug", "timezone", "vtodo_workspace_id", "vtodo_chore_project_ids", "created_at", "fahrenheit", "latitude", "longitude", "place_name"]) }
+    if table == "households_householdmember" { return .Some(["id", "household_id", "user_id", "display_name", "color", "role", "vtodo_assignee_id", "sort_order"]) }
+    if table == "households_householdlist" { return .Some(["id", "household_id", "vjournal_list_id", "title_override", "sort_order", "is_hidden"]) }
+    if table == "households_householdinvite" { return .Some(["id", "household_id", "member_id", "display_name", "email", "role", "token", "invited_by_id", "created_at", "expires_at", "emailed_at", "accepted_at", "accepted_by_id"]) }
+    if table == "photos_slideshowconfig" { return .Some(["household_id", "idle_after_seconds", "photo_interval_seconds", "night_start", "night_end"]) }
+    if table == "photos_slideshowphoto" { return .Some(["id", "household_id", "uploaded_by_id", "file_id", "width", "height", "size", "is_hidden", "created_at"]) }
+    if table == "devices_hubdevice" { return .Some(["id", "household_id", "name", "token_hash", "approved_by_id", "approved_at", "last_seen_at", "revoked_at"]) }
+    if table == "boards_board" { return .Some(["id", "household_id", "title", "revision", "updated_at", "sort_order"]) }
+    if table == "boards_stroke" { return .Some(["id", "board_id", "client_id", "points", "color", "width", "rev", "deleted_rev", "deleted_at", "clear_batch", "created_at", "member_id", "device_id"]) }
+    if table == "calendars_calendarsource" { return .Some(["id", "household_id", "name", "url", "member_id", "created_at"]) }
+    if table == "account_links" { return .Some(["account_id", "kind", "issuer", "sub"]) }
+    .None
+}
+
+fn end_pk_col(table: str) -> str {
+    if table == "photos_slideshowconfig" { "household_id" }
+    else if table == "account_links" { "account_id" }
+    else { "id" }
+}
+
+fn end_actual_table(table: str) -> str {
+    if table == "account_links" { "vhub_move_account_map".clone() } else { table.clone() }
+}
+
+fn end_verify_cols(table: str) -> str {
+    if table == "account_links" { "\"account_id\", \"kind\", \"issuer\", \"sub\"" }
+    else {
+        let cols = end_source_cols(table) ?? []
+        let parts: Vec<str> = []
+        for c in cols { parts.push("\"${c}\"") }
+        std.text.join(parts, ", ")
+    }
+}
+
+fn end_table_exists(table: str) -> bool { end_source_cols(table) is .Some(_) }
+
+fn end_is_auto(table: str) -> bool {
+    table == "users_user" || table == "socialaccount_socialaccount" || table == "account_emailaddress" ||
+    table == "households_household" || table == "households_householdmember" || table == "households_householdlist" ||
+    table == "households_householdinvite" || table == "photos_slideshowphoto" || table == "devices_hubdevice" ||
+    table == "boards_board" || table == "boards_stroke" || table == "calendars_calendarsource"
+}
+
+fn end_auto_tables() -> Vec<str> {
+    ["users_user", "socialaccount_socialaccount", "account_emailaddress", "households_household", "households_householdmember",
+     "households_householdlist", "households_householdinvite", "photos_slideshowphoto", "devices_hubdevice", "boards_board",
+     "boards_stroke", "calendars_calendarsource"]
+}
+
+fn end_source_tables() -> Vec<str> {
+    ["users_user", "socialaccount_socialaccount", "account_emailaddress", "households_household", "households_householdmember",
+     "households_householdlist", "households_householdinvite", "photos_slideshowconfig", "photos_slideshowphoto",
+     "devices_hubdevice", "boards_board", "boards_stroke", "calendars_calendarsource"]
+}
+
+fn end_cell_value(v: std.json.Value) -> Option<artery.Value> {
+    match v {
+        .Null => .Some(artery.Value.Null),
+        .Str { value } => .Some(artery.Value.Text { value: value.clone() }),
+        .Number { value } => .Some(artery.Value.Text { value: value.text.clone() }),
+        .Bool { value } => .Some(artery.Value.Text { value: (if value { "1" } else { "0" }).clone() }),
+        _ => .None,
+    }
+}
+
+fn end_pk_text(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => .Some(value.clone()),
+        .Number { value } => .Some(value.text.clone()),
+        .Bool { value } => .Some((if value { "1" } else { "0" }).clone()),
+        _ => .None,
+    }
+}
+
+fn end_json_str(v: std.json.Value) -> str {
+    if v is .Str { let .Str { value } = v else { return "" }; value.clone() } else { "" }
+}
+
+fn end_json_i64(v: std.json.Value) -> Option<i64> {
+    match v {
+        .Number { value } => (try std.num.parse_i64(value.text)).ok(),
+        .Str { value } => (try std.num.parse_i64(vsuite.trim(value))).ok(),
+        _ => .None,
+    }
+}
+
+fn end_json_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        .Bool { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+fn end_body_json(c: Ctx) -> std.json.Value {
+    vsuite.parsed(c.req.text()) ?? std.json.Value.Null
+}
+
+fn end_str_field(v: std.json.Value, key: str) -> str { vsuite.text_at(v, key) ?? "" }
+
+fn end_i64_field(v: std.json.Value, key: str) -> i64 {
+    if vsuite.value_at(v, key) is .Some(x) { end_json_i64(x) ?? 0 } else { 0 }
+}
+
+pub struct EndState {
+    pub status: str = "",
+    pub run: str = "",
+    pub manifest_hash: str = "",
+    pub tables_json: str = "[]",
+    pub detail: str = "",
+}
+
+fn end_state() -> Option<EndState> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT status, run, manifest_hash, tables_json, detail FROM vhub_move_state WHERE id = 1", [])?
+    if rows.len() == 0 { return .None }
+    let r = rows[0].clone()
+    .Some(EndState {
+        status: r.text("status"), run: r.text("run"), manifest_hash: r.text("manifest_hash"),
+        tables_json: r.text("tables_json"), detail: r.text("detail"),
+    })
+}
+
+fn end_set_state(status: str, run: str, manifest_hash: str, tables_json: str, detail: str, now: str) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run(
+        "INSERT INTO vhub_move_state (id, status, run, manifest_hash, tables_json, detail, updated_at) VALUES (1, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status = excluded.status, run = excluded.run, manifest_hash = excluded.manifest_hash, tables_json = excluded.tables_json, detail = excluded.detail, updated_at = excluded.updated_at",
+        [vsuite.text(status), vsuite.text(run), vsuite.text(manifest_hash), vsuite.text(tables_json), vsuite.text(detail), vsuite.text(now)],
+    )?
+    ()
+}
+
+fn end_fail_state(run: str, detail: str, now: str) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("UPDATE vhub_move_state SET status = 'failed', detail = ?, updated_at = ? WHERE id = 1 AND run = ?", [vsuite.text(detail), vsuite.text(now), vsuite.text(run)])?
+    ()
+}
+
+fn end_string_list(v: Option<std.json.Value>) -> Option<Vec<str>> {
+    let .Some(val) = v else { return .None }
+    let .List { items } = val else { return .None }
+    let out: Vec<str> = []
+    for idx in 0..items.len() {
+        let item = items[idx].clone()
+        if item is .Str { let .Str { value } = item else { return .None }; out.push(value) } else { return .None }
+    }
+    .Some(out)
+}
+
+fn end_has_value(list: Vec<str>, target: str) -> bool {
+    for x in list { if x == target { return true } }
+    false
+}
+
+fn end_is_hex64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for i in 0..64 {
+        let c = s.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+fn end_clear_all() -> Option<()> needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let tables: Vec<str> = [
+        "users_user", "socialaccount_socialaccount", "account_emailaddress", "households_household",
+        "households_householdmember", "households_householdlist", "households_householdinvite",
+        "photos_slideshowconfig", "photos_slideshowphoto", "devices_hubdevice", "boards_board",
+        "boards_stroke", "calendars_calendarsource",
+    ]
+    // FK order child first
+    let order: Vec<str> = [
+        "boards_stroke", "boards_board", "calendars_calendarsource", "devices_hubdevice",
+        "photos_slideshowphoto", "photos_slideshowconfig", "households_householdinvite",
+        "households_householdlist", "households_householdmember", "households_household",
+        "account_emailaddress", "socialaccount_socialaccount", "users_user",
+        "vhub_move_account_map", "vhub_move_expected", "vhub_load_steps", "vhub_move_tables", "vhub_move_verified",
+    ]
+    let _ = tables
+    let stmts: Vec<DbStmt> = []
+    for t in order { stmts.push(DbStmt { sql: "DELETE FROM \"${t}\"", params: [] }) }
+    let _ = db_batch(stmts)?
+    .Some(())
+}
+
+fn end_begin(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let run = end_str_field(v.clone(), "run")
+    let manifest = end_str_field(v.clone(), "manifest_hash")
+    let tables = end_string_list(vsuite.value_at(v.clone(), "tables")) ?? []
+    if run.len() == 0 || run.len() > 200 || manifest.len() == 0 || manifest.len() > 128 || tables.len() == 0 {
+        return end_error(400, "run, manifest_hash and tables are required")
+    }
+    for t in tables.clone() {
+        if !end_table_exists(t.clone()) { return end_error(400, "unknown table ${t}") }
+    }
+    let now = vsuite.iso(c.now)
+    let mut_tables_json = ""
+    {
+        let parts: Vec<str> = []
+        for t in tables.clone() { parts.push(vsuite.quoted(t.clone())) }
+        mut_tables_json = "[${std.text.join(parts, ",")}]"
+    }
+    let current = end_state()?
+    if current is .Some(st) {
+        if st.status == "open" { return end_error(409, "the new app has been opened; loading is refused") }
+        if st.status == "verified" {
+            if st.run == run && st.manifest_hash == manifest {
+                let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", st.status); o.text("run", run)
+                return end_ok(o.done())
+            }
+            return end_error(409, "the move is already verified under another run")
+        }
+        if st.status == "loading" || st.status == "loaded" {
+            if st.run == run && st.manifest_hash == manifest {
+                let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", st.status); o.text("run", run)
+                return end_ok(o.done())
+            }
+            return end_error(409, "another move is in progress; no force option")
+        }
+        // failed: start the run over from empty source tables
+        let _ = end_clear_all()?
+    }
+    let stmts: Vec<DbStmt> = []
+    // insert tables for run and state
+    for t in tables.clone() {
+        stmts.push(DbStmt { sql: "INSERT OR IGNORE INTO vhub_move_tables (run, name) VALUES (?, ?)", params: [vsuite.text(run.clone()), vsuite.text(t.clone())] })
+    }
+    stmts.push(DbStmt { sql: "INSERT INTO vhub_move_state (id, status, run, manifest_hash, tables_json, detail, updated_at) VALUES (1, 'loading', ?, ?, ?, '', ?) ON CONFLICT(id) DO UPDATE SET status = 'loading', run = excluded.run, manifest_hash = excluded.manifest_hash, tables_json = excluded.tables_json, detail = '', updated_at = excluded.updated_at", params: [vsuite.text(run.clone()), vsuite.text(manifest.clone()), vsuite.text(mut_tables_json.clone()), vsuite.text(now)] })
+    let _ = db_batch(stmts)?
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", "loading"); o.text("run", run)
+    end_ok(o.done())
+}
+
+fn end_step(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let run = end_str_field(v.clone(), "run")
+    let table = end_str_field(v.clone(), "table")
+    let cursor = end_i64_field(v.clone(), "cursor")
+    let hashes = end_string_list(vsuite.value_at(v.clone(), "hashes")) ?? []
+    let rows_opt = vsuite.value_at(v.clone(), "rows")
+    let rows: Vec<std.json.Value> = []
+    if rows_opt is .Some(.List { items }) { for i in 0..items.len() { rows.push(items[i].clone()) } }
+    let .Some(st) = end_state()? else { return end_error(409, "no move has been started") }
+    if st.run != run { return end_error(409, "run does not match the move") }
+    if st.status != "loading" { return end_error(409, "move is not loading") }
+    if cursor < 0 || !end_table_exists(table.clone()) { return end_error(400, "bad table or cursor") }
+    if rows.len() != hashes.len() { return end_error(400, "rows and hashes must have the same length") }
+    let has_table = Db.query("SELECT 1 AS y FROM vhub_move_tables WHERE run = ? AND name = ?", [vsuite.text(run.clone()), vsuite.text(table.clone())])?
+    if has_table.len() == 0 { return end_error(400, "table is not part of this move") }
+    for h in hashes.clone() { if !end_is_hex64(h.clone()) { return end_error(400, "hash must be 64 lowercase hex characters") } }
+    let digest: str = vsuite.sha256_hex(std.bytes.of_str(std.text.join(hashes.clone(), "\n")))?
+    let existing = Db.query("SELECT digest FROM vhub_load_steps WHERE run = ? AND table_name = ? AND cursor = ?", [vsuite.text(run.clone()), vsuite.text(table.clone()), vsuite.int(cursor)])?
+    if existing.len() > 0 {
+        if existing[0].text("digest") == digest {
+            let o = vsuite.Obj.new(); o.bool("ok", true); o.bool("replayed", true); o.text("table", table); o.int("cursor", cursor)
+            return end_ok(o.done())
+        }
+        return end_error(409, "step content changed at this cursor")
+    }
+    let now = vsuite.iso(c.now)
+    let stmts: Vec<DbStmt> = []
+    let cols = end_source_cols(table.clone()) ?? []
+    let pk_col = end_pk_col(table.clone())
+    let mut_pk_idx: i64 = -1
+    for i in 0..cols.len() { if cols[i] == pk_col { mut_pk_idx = i.to_i64() } }
+    if mut_pk_idx < 0 { return end_error(400, "table has no pk column") }
+    let cols_sql_parts: Vec<str> = []
+    for cname in cols.clone() { cols_sql_parts.push("\"${cname}\"") }
+    let cols_sql = std.text.join(cols_sql_parts, ", ")
+    let placeholders_parts: Vec<str> = []
+    for _ in 0..cols.len() { placeholders_parts.push("?") }
+    let placeholders = std.text.join(placeholders_parts, ", ")
+    for ri in 0..rows.len() {
+        let .List { items } = rows[ri].clone() else { return end_error(400, "row ${ri} is not a list") }
+        if items.len() != cols.len() { return end_error(400, "row ${ri} has wrong column count") }
+        let .Some(pk_txt) = end_pk_text(items[mut_pk_idx.to_u64()].clone()) else { return end_error(400, "row ${ri} has no primary key") }
+        if table == "account_links" {
+            let kind = end_json_str(items[1].clone())
+            let issuer = end_json_str(items[2].clone())
+            let sub = end_json_str(items[3].clone())
+            let acct_id = end_json_i64(items[0].clone()) ?? 0
+            if acct_id <= 0 { return end_error(400, "mapping row ${ri} has bad account_id") }
+            let acct_rows = Db.query("SELECT 1 AS y FROM users_user WHERE id = ?", [vsuite.text(pk_txt.clone())])?
+            if acct_rows.len() == 0 { return end_error(409, "mapping account ${pk_txt} does not exist") }
+            if kind == "linked" {
+                if issuer.len() == 0 || sub.len() == 0 { return end_error(400, "linked mapping row ${ri} needs issuer and sub") }
+                let conflict = Db.query("SELECT 1 AS y FROM socialaccount_socialaccount WHERE provider = ? AND (uid = ? OR user_id = ?) AND NOT (uid = ? AND user_id = ?)", [vsuite.text(issuer.clone()), vsuite.text(sub.clone()), vsuite.int(acct_id), vsuite.text(sub.clone()), vsuite.int(acct_id)])?
+                if conflict.len() > 0 { return end_error(409, "mapping account ${pk_txt} conflicts with an existing Antigen link") }
+                stmts.push(DbStmt { sql: "INSERT INTO vhub_move_account_map (account_id, kind, issuer, sub, updated_at) VALUES (?, ?, ?, ?, ?)", params: [vsuite.text(pk_txt.clone()), vsuite.text(kind), vsuite.text(issuer), vsuite.text(sub), vsuite.text(now.clone())] })
+            } else if kind == "unlinked" {
+                stmts.push(DbStmt { sql: "INSERT INTO vhub_move_account_map (account_id, kind, issuer, sub, updated_at) VALUES (?, 'unlinked', '', '', ?)", params: [vsuite.text(pk_txt.clone()), vsuite.text(now.clone())] })
+            } else { return end_error(400, "mapping row ${ri} has bad kind") }
+        } else {
+            let params: Vec<artery.Value> = []
+            for ci in 0..items.len() {
+                let .Some(val) = end_cell_value(items[ci].clone()) else { return end_error(400, "row ${ri} has a non-scalar value") }
+                params.push(val)
+            }
+            let actual = end_actual_table(table.clone())
+            stmts.push(DbStmt { sql: "INSERT INTO \"${actual}\" (${cols_sql}) VALUES (${placeholders})", params })
+        }
+        stmts.push(DbStmt { sql: "INSERT INTO vhub_move_expected (table_name, pk_text, hash) VALUES (?, ?, ?)", params: [vsuite.text(table.clone()), vsuite.text(pk_txt), vsuite.text(hashes[ri].clone())] })
+    }
+    stmts.push(DbStmt { sql: "INSERT INTO vhub_load_steps (run, table_name, cursor, digest, rows_count, applied_at) VALUES (?, ?, ?, ?, ?, ?)", params: [vsuite.text(run.clone()), vsuite.text(table.clone()), vsuite.int(cursor), vsuite.text(digest.clone()), vsuite.int(rows.len().to_i64()), vsuite.text(now)] })
+    let res: Option<Vec<DbBatchResult>> = try { .Some(db_batch(stmts)?) } catch {
+        artery.BindingError { reason } => {
+            let again = Db.query("SELECT digest FROM vhub_load_steps WHERE run = ? AND table_name = ? AND cursor = ?", [vsuite.text(run.clone()), vsuite.text(table.clone()), vsuite.int(cursor)])?
+            if again.len() > 0 && again[0].text("digest") == digest {
+                let o = vsuite.Obj.new(); o.bool("ok", true); o.bool("replayed", true); o.text("table", table.clone()); o.int("cursor", cursor)
+                return end_ok(o.done())
+            }
+            return end_error(409, "step failed: ${reason}")
+        }
+    }
+    let _ = res
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.bool("replayed", false); o.text("table", table); o.int("cursor", cursor)
+    end_ok(o.done())
+}
+
+fn end_finish(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let run = end_str_field(v.clone(), "run")
+    let .Some(st) = end_state()? else { return end_error(409, "no move has been started") }
+    if st.run != run { return end_error(409, "run does not match the move") }
+    if st.status == "open" { return end_error(409, "the new app has been opened; loading is refused") }
+    if st.status == "verified" { return end_ok("{\"ok\":true,\"status\":\"verified\"}") }
+    if st.status == "loaded" { return end_ok("{\"ok\":true,\"status\":\"loaded\"}") }
+    if st.status != "loading" { return end_error(409, "move is not loading") }
+    let now = vsuite.iso(c.now)
+    let tables_rows = Db.query("SELECT name FROM vhub_move_tables WHERE run = ? ORDER BY name", [vsuite.text(run.clone())])?
+    let table_names: Vec<str> = []
+    for r in tables_rows { table_names.push(r.text("name")) }
+    // expected counts object from load.py
+    let expected_obj = vsuite.value_at(v.clone(), "expected") ?? std.json.Value.Null
+    for t in table_names.clone() {
+        let .Some(exp_v) = vsuite.value_at(expected_obj.clone(), t.clone()) else {
+            end_fail_state(run.clone(), "finish: expected row count missing for ${t}", now.clone())?
+            return end_error(409, "expected row count missing for ${t}")
+        }
+        let expected_count = end_json_i64(exp_v) ?? -1
+        if expected_count < 0 { return end_error(400, "bad expected count for ${t}") }
+        let got_rows = Db.query("SELECT COUNT(*) AS n FROM vhub_move_expected WHERE table_name = ?", [vsuite.text(t.clone())])?
+        let got: i64 = if got_rows.len() > 0 { got_rows[0].int("n") } else { 0 }
+        if got != expected_count {
+            end_fail_state(run.clone(), "finish: row count mismatch for ${t}: loaded ${got}, expected ${expected_count}", now.clone())?
+            let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", "row count mismatch for ${t}: loaded ${got}, expected ${expected_count}"); o.text("table", t)
+            return end_json(409, o.done())
+        }
+    }
+    // mapping coverage: every account must be mentioned in the mapping file
+    let missing_rows = Db.query("SELECT u.id FROM users_user u LEFT JOIN vhub_move_account_map m ON m.account_id = u.id WHERE m.account_id IS NULL ORDER BY u.id LIMIT 50", [])?
+    if missing_rows.len() > 0 {
+        let parts: Vec<str> = []
+        for r in missing_rows.clone() { parts.push("${r.int("id")}") }
+        end_fail_state(run.clone(), "finish: accounts not mentioned in mapping: ${std.text.join(parts.clone(), ",")}", now.clone())?
+        let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", "accounts not mentioned in mapping file"); o.raw("unmapped", "[${std.text.join(parts, ",")}]")
+        return end_json(409, o.done())
+    }
+    let extra_map = Db.query("SELECT m.account_id FROM vhub_move_account_map m LEFT JOIN users_user u ON u.id = m.account_id WHERE u.id IS NULL ORDER BY m.account_id LIMIT 50", [])?
+    if extra_map.len() > 0 {
+        let parts: Vec<str> = []
+        for r in extra_map { parts.push("${r.int("account_id")}") }
+        end_fail_state(run.clone(), "finish: mapping mentions unknown accounts: ${std.text.join(parts.clone(), ",")}", now.clone())?
+        let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", "mapping mentions unknown accounts"); o.raw("extra", "[${std.text.join(parts, ",")}]")
+        return end_json(409, o.done())
+    }
+    // sequences: export last_value/is_called; refuse missing or lower than current max id
+    let seq_obj = vsuite.value_at(v.clone(), "sequences") ?? std.json.Value.Null
+    let missing_seq: Vec<str> = []
+    let low_seq: Vec<str> = []
+    let floors: Vec<(str, i64)> = []
+    for t in end_auto_tables() {
+        let .Some(sv) = vsuite.value_at(seq_obj.clone(), t.clone()) else { missing_seq.push(t.clone()); continue }
+        let .Some(lv_v) = vsuite.value_at(sv.clone(), "last_value") else { missing_seq.push(t.clone()); continue }
+        let .Some(lv) = end_json_i64(lv_v) else { missing_seq.push(t.clone()); continue }
+        let .Some(called_v) = vsuite.value_at(sv, "is_called") else { missing_seq.push(t.clone()); continue }
+        let .Some(called) = end_json_bool(called_v) else { missing_seq.push(t.clone()); continue }
+        let floor: i64 = if called { lv } else { lv - 1 }
+        let max_rows = Db.query("SELECT CAST(COALESCE(MAX(\"id\"), 0) AS TEXT) AS m FROM \"${t}\"", [])?
+        let max_txt = if max_rows.len() > 0 { max_rows[0].text("m") } else { "0" }
+        let max_id: i64 = (try std.num.parse_i64(max_txt)).ok() ?? 0
+        if floor < max_id || floor < 0 { low_seq.push(t.clone()); continue }
+        floors.push((t.clone(), floor))
+    }
+    if missing_seq.len() > 0 || low_seq.len() > 0 {
+        let os = vsuite.Obj.new()
+        let mp: Vec<str> = []
+        for t in missing_seq.clone() { mp.push(vsuite.quoted(t)) }
+        let lp: Vec<str> = []
+        for t in low_seq.clone() { lp.push(vsuite.quoted(t)) }
+        os.bool("ok", false)
+        os.text("error", "missing or low sequences")
+        os.raw("missing_sequences", "[${std.text.join(mp, ",")}]")
+        os.raw("low_sequences", "[${std.text.join(lp, ",")}]")
+        end_fail_state(run.clone(), "finish: missing or low sequences", now)?
+        return end_json(409, os.done())
+    }
+    let stmts: Vec<DbStmt> = []
+    for pair in floors.clone() {
+        let t = pair.0; let floor = pair.1
+        stmts.push(DbStmt { sql: "DELETE FROM sqlite_sequence WHERE name = '${t}'", params: [] })
+        stmts.push(DbStmt { sql: "INSERT INTO sqlite_sequence (name, seq) VALUES ('${t}', ${floor})", params: [] })
+    }
+    stmts.push(DbStmt { sql: "UPDATE vhub_move_state SET status = 'loaded', detail = '', updated_at = ? WHERE id = 1 AND run = ?", params: [vsuite.text(now), vsuite.text(run.clone())] })
+    let _ = db_batch(stmts)?
+    let total_rows: i64 = 0
+    for t in table_names.clone() {
+        let exp_v = vsuite.value_at(expected_obj.clone(), t.clone()) ?? std.json.Value.Null
+        total_rows += end_json_i64(exp_v) ?? 0
+    }
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", "loaded"); o.int("tables", table_names.len().to_i64()); o.int("rows", total_rows); o.int("sequences", floors.len().to_i64())
+    end_ok(o.done())
+}
+
+fn end_verify_fail(run: str, table: str, message: str, now: str) -> artery.Response needs { Db } fails { artery.BindingError } {
+    end_fail_state(run.clone(), "verify ${table}: ${message}", now)?
+    let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", message); o.text("table", table)
+    end_json(409, o.done())
+}
+
+fn end_verify(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let run = end_str_field(v.clone(), "run")
+    let table = end_str_field(v.clone(), "table")
+    let .Some(st) = end_state()? else { return end_error(409, "no move has been started") }
+    if st.run != run { return end_error(409, "run does not match the move") }
+    if st.status == "open" { return end_error(409, "the move is already open") }
+    if st.status == "verified" || st.status == "loaded" || st.status == "failed" {
+    } else { return end_error(409, "move is not ready to verify") }
+    if !end_table_exists(table.clone()) { return end_error(400, "unknown table") }
+    let has_table = Db.query("SELECT 1 AS y FROM vhub_move_tables WHERE run = ? AND name = ?", [vsuite.text(run.clone()), vsuite.text(table.clone())])?
+    if has_table.len() == 0 { return end_error(400, "table is not part of this move") }
+    let now = vsuite.iso(c.now)
+    let actual = end_actual_table(table.clone())
+    let exp_count_rows = Db.query("SELECT COUNT(*) AS n FROM vhub_move_expected WHERE table_name = ?", [vsuite.text(table.clone())])?
+    let exp_count = if exp_count_rows.len() > 0 { exp_count_rows[0].int("n") } else { 0 }
+    let act_rows = Db.query("SELECT COUNT(*) AS n FROM \"${actual}\"", [])?
+    let act_count = if act_rows.len() > 0 { act_rows[0].int("n") } else { 0 }
+    if exp_count != act_count {
+        return end_verify_fail(run.clone(), table.clone(), "row count differs: D1 has ${act_count}, expected ${exp_count}", now)?
+    }
+    if table == "account_links" {
+        let missing_rows = Db.query("SELECT u.id FROM users_user u LEFT JOIN vhub_move_account_map m ON m.account_id = u.id WHERE m.account_id IS NULL ORDER BY u.id LIMIT 50", [])?
+        if missing_rows.len() > 0 {
+            let parts: Vec<str> = []
+            for r in missing_rows.clone() { parts.push("${r.int("id")}") }
+            let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", "accounts not mentioned in mapping file"); o.raw("unmapped", "[${std.text.join(parts, ",")}]")
+            end_fail_state(run, "verify account_links: accounts not mentioned in mapping", now)?
+            return end_json(409, o.done())
+        }
+    }
+    let cols = end_verify_cols(table.clone())
+    let pk_col = end_pk_col(table.clone())
+    let cols_list = end_source_cols(table.clone()) ?? []
+    let mut_pk_idx: i64 = -1
+    for i in 0..cols_list.len() { if cols_list[i] == pk_col { mut_pk_idx = i.to_i64() } }
+    let mut_offset: i64 = 0
+    let changed: Vec<str> = []
+    let extra: Vec<str> = []
+    let mut_seen: i64 = 0
+    while true {
+        let rows = Db.query("SELECT CAST(\"${pk_col}\" AS TEXT) AS __pk, json_array(${cols}) AS __j FROM \"${actual}\" ORDER BY \"${pk_col}\" LIMIT 200 OFFSET ${mut_offset}", [])?
+        if rows.len() == 0 { break }
+        for r in rows.clone() {
+            let pk = r.text("__pk")
+            let j = r.text("__j")
+            let hv = vsuite.sha256_hex(std.bytes.of_str(j))?
+            let exp = Db.query("SELECT hash FROM vhub_move_expected WHERE table_name = ? AND pk_text = ?", [vsuite.text(table.clone()), vsuite.text(pk.clone())])?
+            if exp.len() == 0 {
+                if extra.len() < 20 { extra.push(pk.clone()) }
+            } else if exp[0].text("hash") != hv {
+                if changed.len() < 20 { changed.push(pk.clone()) }
+            }
+            mut_seen += 1
+        }
+        mut_offset += rows.len().to_i64()
+        if rows.len() < 200 { break }
+    }
+    let _ = mut_pk_idx
+    if changed.len() > 0 || extra.len() > 0 || mut_seen != exp_count {
+        let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", "row content differs"); o.text("table", table.clone())
+        let cp: Vec<str> = []; for x in changed.clone() { cp.push(vsuite.quoted(x)) }
+        let ep: Vec<str> = []; for x in extra.clone() { ep.push(vsuite.quoted(x)) }
+        o.raw("changed", "[${std.text.join(cp, ",")}]"); o.raw("extra", "[${std.text.join(ep, ",")}]")
+        end_fail_state(run.clone(), "verify ${table}: row content differs", now)?
+        return end_json(409, o.done())
+    }
+    let mark: Vec<DbStmt> = [
+        DbStmt { sql: "INSERT INTO vhub_move_verified (run, table_name, rows_count, verified_at) VALUES (?, ?, ?, ?) ON CONFLICT(run, table_name) DO UPDATE SET rows_count = excluded.rows_count, verified_at = excluded.verified_at", params: [vsuite.text(run.clone()), vsuite.text(table.clone()), vsuite.int(mut_seen), vsuite.text(now.clone())] },
+    ]
+    let _ = db_batch(mark)?
+    let total_rows = Db.query("SELECT COUNT(*) AS n FROM vhub_move_tables WHERE run = ?", [vsuite.text(run.clone())])?
+    let total: i64 = if total_rows.len() > 0 { total_rows[0].int("n") } else { 0 }
+    let vrows = Db.query("SELECT COUNT(*) AS n FROM vhub_move_verified WHERE run = ?", [vsuite.text(run.clone())])?
+    let verified: i64 = if vrows.len() > 0 { vrows[0].int("n") } else { 0 }
+    let cur_rows = Db.query("SELECT status FROM vhub_move_state WHERE id = 1", [])?
+    let cur_status = if cur_rows.len() > 0 { cur_rows[0].text("status") } else { "" }
+    let mut_status = "loaded"
+    if verified >= total {
+        mut_status = "verified"
+        let _ = Db.run("UPDATE vhub_move_state SET status = 'verified', detail = '', updated_at = ? WHERE id = 1 AND run = ?", [vsuite.text(now), vsuite.text(run.clone())])?
+    } else if cur_status != "failed" {
+        let _ = Db.run("UPDATE vhub_move_state SET status = 'loaded', detail = '', updated_at = ? WHERE id = 1 AND run = ?", [vsuite.text(now), vsuite.text(run.clone())])?
+    } else {
+        mut_status = cur_status
+    }
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("table", table); o.int("rows", mut_seen); o.text("status", mut_status)
+    end_ok(o.done())
+}
+
+fn end_open(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let run = end_str_field(v.clone(), "run")
+    let .Some(st) = end_state()? else { return end_error(409, "no move has been started") }
+    if st.run != run { return end_error(409, "run does not match the move") }
+    if st.status == "open" { return end_error(409, "the new app is already open") }
+    if st.status != "verified" { return end_error(409, "the move has not been verified") }
+    let now = vsuite.iso(c.now)
+    let total_rows = Db.query("SELECT COUNT(*) AS n FROM vhub_move_tables WHERE run = ?", [vsuite.text(run.clone())])?
+    let total: i64 = if total_rows.len() > 0 { total_rows[0].int("n") } else { 0 }
+    let vrows = Db.query("SELECT COUNT(*) AS n FROM vhub_move_verified WHERE run = ?", [vsuite.text(run.clone())])?
+    let verified: i64 = if vrows.len() > 0 { vrows[0].int("n") } else { 0 }
+    if verified < total { return end_error(409, "not every table has been verified") }
+    let missing_rows = Db.query("SELECT u.id FROM users_user u LEFT JOIN vhub_move_account_map m ON m.account_id = u.id WHERE m.account_id IS NULL ORDER BY u.id LIMIT 50", [])?
+    if missing_rows.len() > 0 {
+        let parts: Vec<str> = []
+        for r in missing_rows { parts.push("${r.int("id")}") }
+        let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", "accounts not mentioned in mapping file"); o.raw("unmapped", "[${std.text.join(parts, ",")}]")
+        return end_json(409, o.done())
+    }
+    let conflicts = Db.query("SELECT COUNT(*) AS n FROM vhub_move_account_map m JOIN socialaccount_socialaccount s ON s.provider = m.issuer AND (s.uid = m.sub OR s.user_id = m.account_id) WHERE m.kind = 'linked' AND (s.uid != m.sub OR s.user_id = m.account_id)", [])?
+    let nconf: i64 = if conflicts.len() > 0 { conflicts[0].int("n") } else { 0 }
+    if nconf > 0 { return end_error(409, "mapping conflicts with existing Antigen links") }
+    let stmts: Vec<DbStmt> = [
+        DbStmt { sql: "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) SELECT m.issuer, m.sub, ?1, ?1, '{}', m.account_id FROM vhub_move_account_map m WHERE m.kind = 'linked' AND NOT EXISTS (SELECT 1 FROM socialaccount_socialaccount s WHERE s.provider = m.issuer AND s.uid = m.sub AND s.user_id = m.account_id)", params: [vsuite.text(now.clone())] },
+        DbStmt { sql: "UPDATE vhub_move_state SET status = 'open', detail = '', updated_at = ? WHERE id = 1 AND run = ?", params: [vsuite.text(now), vsuite.text(run.clone())] },
+    ]
+    let res = db_batch(stmts)?
+    let linked: i64 = if res.len() > 0 { res[0].changes } else { 0 }
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", "open"); o.int("linked", linked)
+    end_ok(o.done())
+}
+
+fn end_status(c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
+    let o = vsuite.Obj.new(); o.bool("ok", true)
+    if end_state()? is .Some(st) {
+        o.text("status", st.status); o.text("run", st.run); o.text("manifest_hash", st.manifest_hash); o.text("detail", st.detail)
+    } else { o.text("status", "none") }
+    end_json(200, o.done())
+}
+
+fn end_export_cols(table: str) -> Option<Vec<str>> {
+    if end_source_cols(table.clone()) is .Some(c) { return .Some(c) }
+    if table == "django_session" { return .Some(["session_key", "session_data", "expire_date"]) }
+    if table == "devices_pairingrequest" { return .Some(["id", "device_code_hash", "user_code", "status", "pending_token", "device_id", "created_at", "expires_at"]) }
+    if table == "pair_failures" { return .Some(["user_id", "failures", "expires_at"]) }
+    if table == "src_cache_entries" { return .Some(["key", "value", "present", "fresh_until", "keep_until", "failed_until", "refresh_until", "refresh_token", "expires_at", "updated_at"]) }
+    if table == "src_cache_generations" { return .Some(["household_id", "generation"]) }
+    if table == "src_fixture_task_overrides" { return .Some(["household_id", "task_id", "status", "completed_today"]) }
+    if table == "src_fixture_item_checked" { return .Some(["household_id", "list_id", "item_id", "checked"]) }
+    if table == "src_fixture_added_items" { return .Some(["household_id", "list_id", "item_id", "text", "sort_order"]) }
+    if table == "vhub_move_state" { return .Some(["id", "status", "run", "manifest_hash", "tables_json", "detail", "updated_at"]) }
+    if table == "vhub_move_account_map" { return .Some(["account_id", "kind", "issuer", "sub", "updated_at"]) }
+    .None
+}
+
+fn end_export_page(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let table = end_str_field(v.clone(), "table")
+    let offset = end_i64_field(v.clone(), "offset")
+    let mut_limit = end_i64_field(v.clone(), "limit")
+    if mut_limit <= 0 || mut_limit > 1000 { mut_limit = 200 }
+    if offset < 0 { return end_error(400, "bad offset") }
+    let .Some(cols) = end_export_cols(table.clone()) else { return end_token_404() }
+    let parts: Vec<str> = []
+    for col in cols.clone() { parts.push("\"${col}\"") }
+    let cols_sql = std.text.join(parts, ", ")
+    let rows = Db.query("SELECT json_array(${cols_sql}) AS __j FROM \"${table}\" ORDER BY rowid LIMIT ${mut_limit} OFFSET ${offset}", [])?
+    let jp: Vec<str> = []
+    for r in rows.clone() { jp.push(vsuite.quoted(r.text("__j"))) }
+    let cp: Vec<str> = []
+    for col in cols.clone() { cp.push(vsuite.quoted(col)) }
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("table", table.clone()); o.raw("columns", "[${std.text.join(cp, ",")}]")
+    o.raw("rows", "[${std.text.join(jp, ",")}]")
+    o.bool("done", rows.len().to_i64() < mut_limit)
+    o.int("count", rows.len().to_i64())
+    end_ok(o.done())
+}
+
+pub fn end_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
+    if c.path.starts_with("/_load/") {
+        if !end_token_ok("x-loader-token", "LOADER_TOKEN", c.clone())? { return .Some(end_token_404()) }
+        if c.path == "/_load/status" {
+            return .Some(end_status(c.clone())?)
+        }
+        if c.method != "POST" { return .Some(end_error(405, "method not allowed")) }
+        if c.path == "/_load/begin" { return .Some(end_begin(c.clone())?) }
+        if c.path == "/_load/step" { return .Some(end_step(c.clone())?) }
+        if c.path == "/_load/finish" { return .Some(end_finish(c.clone())?) }
+        if c.path == "/_load/verify" { return .Some(end_verify(c.clone())?) }
+        if c.path == "/_load/open" { return .Some(end_open(c.clone())?) }
+        return .Some(end_token_404())
+    }
+    if c.path == "/_export/page" || c.path == "/_export" {
+        if !end_token_ok("x-export-token", "EXPORT_TOKEN", c.clone())? { return .Some(end_token_404()) }
+        if c.method != "POST" { return .Some(end_error(405, "method not allowed")) }
+        return .Some(end_export_page(c.clone())?)
+    }
     .None
 }

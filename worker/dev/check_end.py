@@ -1,0 +1,226 @@
+"""S11 A/B checks: reuse the made-up Postgres rehearsal fixture, export, load into D1 in
+repeatable steps, verify row-by-row, open the gate, paired screen at old address, mapping
+coverage, corruption refusal, interrupted resume, and nightly backup restoration."""
+import datetime as dt, glob, hashlib, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time, uuid
+from pathlib import Path
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); APP = os.path.dirname(ROOT); CROWDER = os.path.dirname(APP)
+sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(CROWDER, "vSuite-blood", "common", "dev"))
+from local import Server, Client
+PYTHON = os.path.join(APP, ".venv/bin/python")
+failed = []
+def ok(name, cond, more=""):
+    if cond: print("PASS", name)
+    else: failed.append(name); print("FAIL", name, str(more)[:1600])
+
+def pgb():
+    for pat in [os.path.expanduser("~/.local/share/mise/installs/postgres/*/bin/initdb"), "/usr/lib/postgresql/*/bin/initdb"]:
+        hits = sorted(glob.glob(pat))
+        if hits: return os.path.dirname(hits[-1])
+    return None
+
+PG_PORT = int(os.environ.get("VHUB_END_PG_PORT", "55433"))
+W_PORT = int(os.environ.get("VHUB_END_PORT", "8840"))
+I_PORT = int(os.environ.get("VHUB_END_IDP_PORT", "8841"))
+WORK = tempfile.mkdtemp(prefix="vhub-end-", dir="/tmp/opencode")
+pgdata = os.path.join(WORK, "pg")
+dump = os.path.join(WORK, "dump")
+backup = os.path.join(WORK, "backup")
+pg_started = False
+worker = None
+idp = None
+
+def run(cmd, env=None, cwd=APP, timeout=180):
+    return subprocess.run(cmd, env={**os.environ, **(env or {})}, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+def db_rows(server, sql, params=()):
+    f = [x for x in glob.glob(os.path.join(server.state, "d1", "**", "*.sqlite"), recursive=True) if "metadata" not in x][0]
+    c = sqlite3.connect(f, timeout=20); c.row_factory = sqlite3.Row
+    try: return [dict(r) for r in c.execute(sql, params).fetchall()]
+    finally: c.close()
+
+def db_exec(server, sql, params=()):
+    f = [x for x in glob.glob(os.path.join(server.state, "d1", "**", "*.sqlite"), recursive=True) if "metadata" not in x][0]
+    c = sqlite3.connect(f, timeout=20)
+    try: c.execute(sql, params); c.commit()
+    finally: c.close()
+
+SEED = '''import os, psycopg, datetime as dt, uuid, hashlib, json
+pg=psycopg.connect(os.environ["DATABASE_URL"]); cur=pg.cursor()
+cur.execute("TRUNCATE users_user, socialaccount_socialaccount, account_emailaddress, django_session, households_household, households_householdmember, households_householdlist, households_householdinvite, photos_slideshowconfig, photos_slideshowphoto, devices_hubdevice, devices_pairingrequest, boards_board, boards_stroke, calendars_calendarsource RESTART IDENTITY CASCADE")
+cur.execute("""INSERT INTO users_user (id,password,last_login,is_superuser,username,first_name,last_name,email,is_staff,is_active,date_joined) VALUES
+ (100,'pbkdf2_sha256$old','2026-12-01T10:00:00.123456+00:00',true,'admin','Ada','Admin','admin@example.com',true,true,'2025-01-02T03:04:05.000006+00:00'),
+ (101,'!unusable','2026-12-02T10:00:00+00:00',false,'member','Mia','Member','member@example.com',false,true,'2025-01-03T03:04:05+00:00'),
+ (102,'!unusable',NULL,false,'kid','Kai','Kid','kid@example.com',false,true,'2025-01-04T03:04:05+00:00'),
+ (103,'!unusable',NULL,false,'outsider','Owen','Outsider','outsider@example.com',false,true,'2025-01-05T03:04:05+00:00')""")
+cur.execute("INSERT INTO users_user (password,is_superuser,username,first_name,last_name,email,is_staff,is_active,date_joined) VALUES ('x',false,'tmp-deleted','Tmp','Deleted','tmp@example.com',false,true,now()) RETURNING id")
+cur.execute("DELETE FROM users_user WHERE username='tmp-deleted'")
+cur.execute("INSERT INTO socialaccount_socialaccount (id,provider,uid,last_login,date_joined,extra_data,user_id) VALUES (20,'pocketid','pocket-old-admin','2026-01-01T00:00:00+00:00','2025-01-01T00:00:00+00:00','{\\"userinfo\\": {\\"email\\": \\"admin@example.com\\"}}',100)")
+cur.execute("INSERT INTO account_emailaddress (email,verified,\\"primary\\",user_id) VALUES ('admin@example.com',true,true,100) RETURNING id")
+cur.execute("DELETE FROM account_emailaddress")
+cur.execute("INSERT INTO django_session (session_key,session_data,expire_date) VALUES ('oldsessionkey123','eyJ1c2VyX2lkIjoxMDB9','2030-01-01T00:00:00+00:00')")
+cur.execute("""INSERT INTO households_household (id,name,slug,timezone,vtodo_workspace_id,vtodo_chore_project_ids,created_at,fahrenheit,latitude,longitude,place_name) VALUES
+ (200,'Secret Family','secret-family','America/Denver',4,'[1, 2]'::jsonb,'2025-02-01T12:00:00.500000+00:00',false,39.7392,-104.9903,'Denver')""")
+cur.execute("""INSERT INTO households_householdmember (id,household_id,user_id,display_name,color,role,vtodo_assignee_id,sort_order) VALUES
+ (300,200,100,'Ada','#0F766E','admin',1,0),(301,200,101,'Mia','#C3722C','member',3,1),(302,200,102,'Kai','#7C5CC4','kid',4,2)""")
+cur.execute("INSERT INTO households_householdmember (household_id,user_id,display_name,color,role,sort_order) VALUES (200,NULL,'Temp High','#000000','kid',9) RETURNING id")
+cur.execute("DELETE FROM households_householdmember WHERE id=%s", (cur.fetchone()[0],))
+uid1=str(uuid.uuid4()); uid2=str(uuid.uuid4())
+cur.execute("INSERT INTO households_householdlist (id,household_id,vjournal_list_id,title_override,sort_order,is_hidden) VALUES (320,200,%s,'Groceries',0,false),(321,200,%s,'Hidden List',1,true)", (uid1, uid2))
+cur.execute("""INSERT INTO households_householdinvite (id,household_id,member_id,display_name,email,role,token,invited_by_id,created_at,expires_at,emailed_at,accepted_at,accepted_by_id) VALUES
+ (330,200,301,'Mia','mia@example.com','member','invite-token-abc','100','2026-12-01T00:00:00.000001+00:00','2030-01-01T00:00:00+00:00','2026-12-01T00:01:00+00:00',NULL,NULL),
+ (331,200,NULL,'Old','old@example.com','member','invite-token-old',100,'2025-01-01T00:00:00+00:00','2025-01-15T00:00:00+00:00',NULL,'2025-01-02T00:00:00+00:00',101)""")
+cur.execute("INSERT INTO photos_slideshowconfig (household_id,idle_after_seconds,photo_interval_seconds,night_start,night_end) VALUES (200,300,15,'21:30:00','06:15:00')")
+fid1=str(uuid.uuid4()); fid2='deadbeefdeadbeefdeadbeefdeadbeef'
+cur.execute("""INSERT INTO photos_slideshowphoto (id,household_id,uploaded_by_id,file_id,width,height,size,is_hidden,created_at) VALUES
+ (400,200,100,%s,1920,1080,123456,false,'2026-03-01T01:02:03.004005+00:00'),(401,200,101,%s,640,480,5000,true,'2026-03-02T01:02:03+00:00')""",(fid1,fid2))
+rawtok='legacy-pair-token-abc'; th=hashlib.sha256(rawtok.encode()).hexdigest()
+cur.execute("INSERT INTO devices_hubdevice (id,household_id,name,token_hash,approved_by_id,approved_at,last_seen_at,revoked_at) VALUES (500,200,'Kitchen',%s,100,'2025-05-01T00:00:00+00:00',NULL,NULL)", (th,))
+cur.execute("INSERT INTO boards_board (id,household_id,title,revision,updated_at,sort_order) VALUES (600,200,'Board',5,'2026-04-01T00:00:00.000123+00:00',0)")
+c1,c2,c3=[str(uuid.uuid4()) for _ in range(3)]
+cur.execute("""INSERT INTO boards_stroke (id,board_id,client_id,points,color,width,rev,deleted_rev,deleted_at,clear_batch,created_at,member_id,device_id) VALUES
+ (700,600,%s,'[10, 20, 30, 40]'::jsonb,'ink','pen',1,NULL,NULL,NULL,'2026-04-01T01:00:00+00:00',300,NULL),
+ (701,600,%s,'[50,60,70,80]'::jsonb,'teal','marker',2,NULL,NULL,NULL,'2026-04-01T02:00:00+00:00',NULL,500),
+ (702,600,%s,'[90,100,110,120]'::jsonb,'danger','pen',3,3,'2026-04-02T00:00:00+00:00',%s,'2026-04-01T03:00:00+00:00',300,NULL)""",(c1,c2,c3,str(uuid.uuid4())))
+cur.execute("INSERT INTO calendars_calendarsource (id,household_id,name,url,member_id,created_at) VALUES (800,200,'Family','https://example.invalid/secret/feed.ics',300,'2026-05-01T00:00:00+00:00')")
+for table, val in [("users_user",150),("socialaccount_socialaccount",20),("account_emailaddress",77),("households_household",200),("households_householdmember",303),("households_householdlist",321),("households_householdinvite",331),("photos_slideshowphoto",401),("devices_hubdevice",500),("boards_board",600),("boards_stroke",702),("calendars_calendarsource",800)]:
+    cur.execute("SELECT setval(pg_get_serial_sequence(%s, 'id'), %s, true)", (table, val))
+pg.commit()
+'''
+
+def write_mapping(path, entries, issuer="https://id.crowder.cloud"):
+    Path(path).write_text(json.dumps({"issuer": issuer, "accounts": entries}, indent=2))
+
+try:
+    pb = pgb()
+    if not pb: raise RuntimeError("initdb not found")
+    os.makedirs(pgdata)
+    r = run([os.path.join(pb, "initdb"), "-D", os.path.join(pgdata, "data"), "-A", "trust", "-U", "postgres", "--no-locale", "-E", "UTF8"], cwd=WORK, timeout=60)
+    if r.returncode: raise RuntimeError(r.stderr[-1000:])
+    r = run([os.path.join(pb, "pg_ctl"), "-D", os.path.join(pgdata, "data"), "-l", os.path.join(pgdata, "pg.log"), "-o", f"-p {PG_PORT} -k {pgdata}", "start"], cwd=WORK, timeout=30)
+    if r.returncode: raise RuntimeError(r.stderr[-1000:])
+    pg_started = True
+    r = run([os.path.join(pb, "createdb"), "-h", pgdata, "-p", str(PG_PORT), "-U", "postgres", "vhubtest"], cwd=WORK, timeout=30)
+    if r.returncode: raise RuntimeError(r.stderr[-1000:])
+    dburl = f"postgresql://postgres@127.0.0.1:{PG_PORT}/vhubtest"
+    r = run([PYTHON, "manage.py", "migrate", "--noinput"], env={"DATABASE_URL": dburl, "DJANGO_SETTINGS_MODULE": "config.settings"}, timeout=120)
+    if r.returncode: raise RuntimeError(r.stderr[-2000:])
+    seed_path = os.path.join(WORK, "seed.py"); open(seed_path, "w").write(SEED)
+    r = run([PYTHON, seed_path], env={"DATABASE_URL": dburl}, cwd=WORK, timeout=60)
+    if r.returncode: raise RuntimeError(r.stderr[-2000:])
+    r = run([PYTHON, "worker/move/export.py", "--out", dump], env={"DATABASE_URL": dburl}, timeout=60)
+    ok("A: Postgres export from throwaway DB succeeds", r.returncode == 0 and os.path.exists(os.path.join(dump, "manifest.json")), r.stdout + r.stderr)
+    man = json.loads(open(os.path.join(dump, "manifest.json")).read())
+    seqs = {t["name"]: t["sequence"] for t in man["tables"]}
+    ok("A: export captures sequences beyond MAX(id): highest users deleted, empty account_emailaddress",
+       seqs["users_user"]["last_value"] == "150" and seqs["users_user"]["is_called"] and seqs["account_emailaddress"]["last_value"] == "77"
+       and next(t for t in man["tables"] if t["name"] == "users_user")["count"] == 4
+       and next(t for t in man["tables"] if t["name"] == "account_emailaddress")["count"] == 0,
+       (seqs["users_user"], seqs["account_emailaddress"]))
+    full_map = [
+        {"account_id": 100, "sub": "sub-admin"}, {"account_id": 101, "sub": "sub-member"},
+        {"account_id": 102, "unlinked": True}, {"account_id": 103, "unlinked": True},
+    ]
+    map_full = os.path.join(WORK, "map_full.json"); write_mapping(map_full, full_map)
+    map_missing = os.path.join(WORK, "map_missing.json"); write_mapping(map_missing, full_map[:3])
+
+    # --- missing mapping stops the load; app gates closed; fixing and rerunning resets cleanly ---
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok")
+    def load_cmd(mapping=map_full, extra=()):
+        return run([PYTHON, "worker/move/load.py", "--url", worker.main, "--dump", dump, "--mapping", mapping, "--run", "run1", "--token", "loadtok", *extra], timeout=180)
+    r = load_cmd(map_missing)
+    failed_json = r.stderr + r.stdout
+    ok("A: an account not mentioned in the mapping stops the load and lists it",
+       r.returncode != 0 and '"unmapped": [103]' in failed_json.replace('":[', '": ['), failed_json[-800:])
+    r = worker.get("/hub/"); ok("A: app refuses to serve while move failed/closed", r.status == 503, (r.status, r.body[:100]))
+    st = db_rows(worker, "SELECT status, detail FROM vhub_move_state")[0]
+    ok("A: state is failed with unmapped detail", st["status"] == "failed" and "103" in st["detail"], st)
+
+    # --- restartable after interruption ---
+    r = load_cmd(map_full, ["--stop-after", "3"])
+    ok("A: load interrupts halfway, resumable", r.returncode == 0 and "stopped halfway" in r.stdout, r.stdout + r.stderr)
+    ok("A: app still closed mid-load", worker.get("/hub/").status == 503)
+    steps_before = db_rows(worker, "SELECT COUNT(*) AS n FROM vhub_load_steps")[0]["n"]
+    ok("A: only a few steps applied before stop", 0 < steps_before < 13, steps_before)
+    r = load_cmd(map_full)
+    ok("A: rerunning the same command resumes and opens", r.returncode == 0 and "load complete and opened" in r.stdout, r.stdout + r.stderr)
+    steps_after = db_rows(worker, "SELECT COUNT(*) AS n FROM vhub_load_steps")[0]["n"]
+    ok("A: replay did not rewrite recorded steps", steps_after > steps_before)
+
+    # --- content moved, sessions not moved, links mapped, old address paired screen ---
+    ok("A: website sessions did not move (django_session empty)", db_rows(worker, "SELECT COUNT(*) AS n FROM django_session")[0]["n"] == 0)
+    ok("A: households/settings/members/hidden lists moved with ids",
+       db_rows(worker, "SELECT name, slug, timezone, vtodo_workspace_id, vtodo_chore_project_ids, fahrenheit, latitude, longitude, place_name FROM households_household WHERE id=200")[0]
+       == {"name": "Secret Family", "slug": "secret-family", "timezone": "America/Denver", "vtodo_workspace_id": 4, "vtodo_chore_project_ids": "[1,2]", "fahrenheit": 0, "latitude": 39.7392, "longitude": -104.9903, "place_name": "Denver"}
+       and db_rows(worker, "SELECT id, role, display_name FROM households_householdmember ORDER BY id") == [
+           {"id": 300, "role": "admin", "display_name": "Ada"}, {"id": 301, "role": "member", "display_name": "Mia"}, {"id": 302, "role": "kid", "display_name": "Kai"}]
+       and db_rows(worker, "SELECT id, is_hidden, title_override FROM households_householdlist ORDER BY id") == [
+           {"id": 320, "is_hidden": 0, "title_override": "Groceries"}, {"id": 321, "is_hidden": 1, "title_override": "Hidden List"}])
+    invited = db_rows(worker, "SELECT id, email, token, role FROM households_householdinvite ORDER BY id")
+    ok("A: invites, calendars, board strokes, photo rows and vUpload ids moved",
+       [x["token"] for x in invited] == ["invite-token-abc", "invite-token-old"]
+       and db_rows(worker, "SELECT id, name, url FROM calendars_calendarsource WHERE id=800")[0]["url"] == "https://example.invalid/secret/feed.ics"
+       and [x["id"] for x in db_rows(worker, "SELECT id FROM boards_stroke ORDER BY id")] == [700, 701, 702]
+       and db_rows(worker, "SELECT id, deleted_rev FROM boards_stroke WHERE id=702")[0]["deleted_rev"] == 3
+       and [x["id"] for x in db_rows(worker, "SELECT id FROM photos_slideshowphoto ORDER BY id")] == [400, 401]
+       and db_rows(worker, "SELECT file_id, is_hidden FROM photos_slideshowphoto WHERE id=401")[0] == {"file_id": "deadbeefdeadbeefdeadbeefdeadbeef", "is_hidden": 1})
+    links = db_rows(worker, "SELECT provider, uid, user_id FROM socialaccount_socialaccount WHERE provider='https://id.crowder.cloud' ORDER BY user_id")
+    ok("A: people linked to Antigen from mapping; unlinked accounts have no Antigen link",
+       [(x["uid"], x["user_id"]) for x in links] == [("sub-admin", 100), ("sub-member", 101)]
+       and db_rows(worker, "SELECT account_id, kind FROM vhub_move_account_map ORDER BY account_id") == [
+           {"account_id": 100, "kind": "linked"}, {"account_id": 101, "kind": "linked"},
+           {"account_id": 102, "kind": "unlinked"}, {"account_id": 103, "kind": "unlinked"}], links)
+    ok("A: sequences continue from old last_value/is_called, not MAX(id)",
+       db_rows(worker, "SELECT seq FROM sqlite_sequence WHERE name='users_user'")[0]["seq"] == 150
+       and db_rows(worker, "SELECT seq FROM sqlite_sequence WHERE name='households_householdmember'")[0]["seq"] == 303
+       and db_rows(worker, "SELECT seq FROM sqlite_sequence WHERE name='account_emailaddress'")[0]["seq"] == 77
+       and db_rows(worker, "SELECT seq FROM sqlite_sequence WHERE name='boards_stroke'")[0]["seq"] == 702
+       and db_rows(worker, "SELECT seq FROM sqlite_sequence WHERE name='socialaccount_socialaccount'")[0]["seq"] >= 22)
+    # paired screen keeps its cookie at the old address (no redirect, hub access)
+    paired = Client(worker, host="hub.crowdersoup.com")
+    paired.jar[("hub.crowdersoup.com", "/", "vhub_device")] = "legacy-pair-token-abc"
+    r = paired.get("/hub/")
+    ok("A: paired screen with migrated token hash works at old address without redirect", r.status == 200 and r.header("location") is None, (r.status, r.header("location")))
+    r = paired.get("/hub/")
+    ok("A: paired screen sees the migrated household screen", r.status == 200 and "kiosk-html on-screen" in r.body and "data-theme=" in r.body, (r.status, r.body[:200]))
+    cfg = db_rows(worker, "SELECT idle_after_seconds, photo_interval_seconds, night_start, night_end FROM photos_slideshowconfig WHERE household_id=200")
+    ok("A: slideshow settings moved", cfg == [{"idle_after_seconds": 300, "photo_interval_seconds": 15, "night_start": "21:30:00", "night_end": "06:15:00"}], cfg)
+
+    # --- load/open refused once app opened; loader route needs token ---
+    r = load_cmd(map_full)
+    ok("A: load refuses once the new app is open (no force)", r.returncode != 0 and "opened" in (r.stderr + r.stdout), r.stderr[-400:])
+    r = worker.request("GET", "/_load/status")
+    ok("A: loader route is 404 without its token", r.status == 404, r.status)
+    r = worker.request("POST", "/_export/page", body={"table": "users_user", "offset": 0, "limit": 5}, headers={"x-export-token": "wrong"})
+    ok("B: export route is 404 with wrong token", r.status == 404, r.status)
+
+    # --- nightly export outside Cloudflare, restore into empty DB ---
+    r = run([PYTHON, "worker/move/nightly.py", "--url", worker.main, "--out", backup, "--token", "exptok"], timeout=60)
+    ok("B: nightly export pulls all tables from D1 to external dump", r.returncode == 0 and "nightly export:" in r.stdout, r.stdout + r.stderr)
+    restored = os.path.join(WORK, "restored.sqlite")
+    r = run([PYTHON, "worker/move/restore.py", "--dump", backup, "--check-empty-db", restored], timeout=60)
+    ok("B: nightly export loads into an empty database and verifies every row by content", r.returncode == 0 and "restore ok:" in r.stdout, r.stdout + r.stderr)
+    worker.stop(); worker = None
+
+    # --- verification failure: corrupt D1 row before verify -> app refuses to open ---
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok")
+    r = load_cmd(map_full, ["--no-verify"])
+    ok("A: load without verify stops loaded and closed", r.returncode == 0 and worker.get("/hub/").status == 503, r.stdout + r.stderr)
+    db_exec(worker, "UPDATE boards_stroke SET points = '[1,2]' WHERE id = 700")
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok"], timeout=120)
+    ok("A: verification detects a changed row and refuses to open", r.returncode != 0 and "boards_stroke" in (r.stderr + r.stdout), r.stderr + r.stdout)
+    st = db_rows(worker, "SELECT status FROM vhub_move_state")[0]["status"]
+    ok("A: app remains closed after failed verification", st == "failed" and worker.get("/hub/").status == 503, st)
+    r = worker.post("/_load/open", body=json.dumps({"run": "run1"}), headers={"x-loader-token": "loadtok", "content-type": "application/json"})
+    ok("A: direct open is refused unless verification passed", r.status == 409, (r.status, r.body[:200]))
+finally:
+    if worker: worker.stop()
+    if pg_started:
+        pb = pgb()
+        if pb:
+            try: run([os.path.join(pb, "pg_ctl"), "-D", os.path.join(pgdata, "data"), "stop", "-m", "immediate"], cwd=WORK, timeout=30)
+            except Exception: pass
+    shutil.rmtree(WORK, ignore_errors=True)
+
+if failed:
+    print(f"\n{len(failed)} FAILED: {failed}"); sys.exit(1)
+print("\nALL S11 MOVE/BACKUP CHECKS PASSED")

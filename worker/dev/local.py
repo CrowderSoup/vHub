@@ -9,7 +9,7 @@ MAIN = f"http://127.0.0.1:{PORT}"
 OLD = "http://hub.crowdersoup.com"
 
 class Server:
-    def __init__(self, port=PORT, issuer=None, seed_sql="", signup_open="1", fake_resend="", extra=None, state=None, vtodo_url="", vtodo_token="", vjournal_url="", vjournal_token="", hub_source="fixture", resend_key="re_test", sentry_dsn="", sentry_environment="production", sentry_release=""):
+    def __init__(self, port=PORT, issuer=None, seed_sql="", signup_open="1", fake_resend="", extra=None, state=None, vtodo_url="", vtodo_token="", vjournal_url="", vjournal_token="", hub_source="fixture", resend_key="re_test", sentry_dsn="", sentry_environment="production", sentry_release="", loader_token="", export_token=""):
         self.port = port
         self.main = f"http://127.0.0.1:{port}"
         self.old = OLD
@@ -24,6 +24,8 @@ class Server:
         if sentry_dsn: args += ["--sentry-dsn", sentry_dsn]
         if sentry_environment: args += ["--sentry-environment", sentry_environment]
         if sentry_release: args += ["--sentry-release", sentry_release]
+        if loader_token: args += ["--loader-token", loader_token]
+        if export_token: args += ["--export-token", export_token]
         args += ["--resend-key", resend_key]
         args += ["--vtodo-url", vtodo_url, "--vtodo-token", vtodo_token, "--vjournal-url", vjournal_url, "--vjournal-token", vjournal_token, "--hub-source", hub_source]
         if extra:
