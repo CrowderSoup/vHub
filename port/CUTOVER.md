@@ -117,6 +117,10 @@ The old Django server and frozen Postgres snapshot stay untouched through the wi
    `back.py` also calls close itself first if the app is still open. Closed apps answer
    `503`; cron jobs are skipped and `HubLive` alarms cancel; existing streams stop receiving
    changes.
+   **Then take vUpload back too**, before the old Django opens: vHub copies only the photo rows, the
+   image bytes added after opening are in the new vUpload. Run `move/close.mjs`, then
+   `move/back.mjs` (dry run, then `--apply`) in `vUpload-blood/worker`, see `MOVE.md` there, and
+   start the old vUpload. Every app that uses vUpload has to go back or be paused with it.
 2. **Dry run back** (default; no old PostgreSQL writes). It reads the closed D1 and old Postgres
    and plans what was added/changed/deleted since opening, compares every row with the opening
    baseline and old-side rows, and refuses conflicts:
@@ -138,8 +142,7 @@ The old Django server and frozen Postgres snapshot stay untouched through the wi
    copied and keep working with their existing `vhub_device` cookie.
 4. **What cannot go back (printed by the command):** new Antigen-only accounts are copied as
    users/members so pages show them, but old Django only signs in through Pocket ID so they need
-   a Pocket ID link to sign in there; photo metadata added after opening is copied, but image
-   bytes live only in new vUpload (not old vUpload); Antigen link rows are copied but old Django
+   a Pocket ID link to sign in there; Antigen link rows are copied but old Django
    does not use them for sign-in; Worker sessions, in-flight pairing requests, src cache/fixture
    overrides, pair failures and move metadata are not copied (old Django sessions stay as they
    were). Keep old-side-only additions and the original dump until sign-off.
