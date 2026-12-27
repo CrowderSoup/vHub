@@ -57,6 +57,11 @@ pub layer HubLive.Live: HubLive needs { artery.Sockets, artery.Storage, Db, arte
             mut_hid = (try std.num.parse_i64(name[10..name.len()].clone())).ok() ?? 0
         }
         let mut_failed: bool = false
+        let st_rows = try { Db.query("SELECT status FROM vhub_move_state WHERE id = 1", [])? } catch { artery.BindingError { .. } => [] }
+        if st_rows.len() == 1 && st_rows[0].text("status") != "open" {
+            try { obj.cancel_alarm()? } catch { artery.BindingError { reason } => { let _ = artery.host.log("vhub live alarm close cancel failed: ${reason}") } }
+            return
+        }
         let check: Option<()> = try {
             if mut_hid > 0 {
                 let nrows = Db.query("SELECT unixepoch() AS now", [])?

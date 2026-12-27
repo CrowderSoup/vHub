@@ -264,6 +264,11 @@ async function runScheduled(env, ctx) {
 		await reportError(env, { source: "job", error: err, method: "POST", path: "/scheduled", status: 500 }, directFetch);
 		throw err;
 	}
+	const state = await env.DB.prepare("SELECT status FROM vhub_move_state WHERE id = 1").first();
+	if (!state || state.status !== "open") {
+		console.log(`vhub: scheduled jobs off while app is ${state?.status ?? "unopened"}`);
+		return;
+	}
 	const paths = ["/__internal/core/tidy", "/__internal/src/refresh", "/__internal/vup/sweep"];
 	const failed = [];
 	for (const path of paths) {
@@ -284,18 +289,15 @@ async function runScheduled(env, ctx) {
 	if (failed.length) throw new Error(`vHub scheduled jobs failed: ${failed.join(", ")}`);
 }
 
-let moveOpenSeen = false;
 async function moveRefusal(env, pathname) {
-	if (pathname === "/healthz" || pathname.startsWith("/static/") || pathname.startsWith("/_load/") || pathname.startsWith("/_export/") || pathname.startsWith("/_ops/") || pathname.startsWith("/__internal/")) return null;
-	if (moveOpenSeen) return null;
+	if (pathname === "/healthz" || pathname === "/_dev/scheduled" || pathname.startsWith("/static/") || pathname.startsWith("/_load/") || pathname.startsWith("/_export/") || pathname.startsWith("/_ops/") || pathname.startsWith("/__internal/")) return null;
 	try {
 		const row = await env.DB.prepare("SELECT status FROM vhub_move_state WHERE id = 1").first();
 		if (!row) {
 			await env.DB.prepare("INSERT OR IGNORE INTO vhub_move_state (id, status, run, manifest_hash, tables_json, detail, updated_at) VALUES (1, 'open', '', '', '[]', '', ?)").bind(new Date().toISOString()).run();
 			const again = await env.DB.prepare("SELECT status FROM vhub_move_state WHERE id = 1").first();
-			if (again && again.status === "open") { moveOpenSeen = true; return null; }
+			if (again && again.status === "open") return null;
 		} else if (row.status === "open") {
-			moveOpenSeen = true;
 			return null;
 		}
 	} catch (e) {

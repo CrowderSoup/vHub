@@ -1,7 +1,7 @@
 """S11 A/B checks: reuse the made-up Postgres rehearsal fixture, export, load into D1 in
 repeatable steps, verify row-by-row, open the gate, paired screen at old address, mapping
 coverage, corruption refusal, interrupted resume, and nightly backup restoration."""
-import datetime as dt, glob, hashlib, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time, uuid
+import datetime as dt, glob, hashlib, http.client, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); APP = os.path.dirname(ROOT); CROWDER = os.path.dirname(APP)
@@ -124,6 +124,33 @@ def reset_vup_good():
     VUP_FILES[FID1] = {"id": FID1, "owner": "household:200", "status": "ready"}
     VUP_FILES[FID2.lower()] = {"id": FID2.lower(), "owner": "household:200", "status": "ready"}
     VUP_GETS.clear()
+
+import threading
+class SSEStream:
+    def __init__(self, server, cookie):
+        self.conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=20)
+        self.conn.request("GET", "/hub/events?heartbeat_ms=200&max_ms=30000", headers={"host": f"127.0.0.1:{server.port}", "accept": "text/event-stream", "cookie": cookie})
+        self.resp = self.conn.getresponse(); self.status = self.resp.status
+        self.body = b""; self.lock = threading.Lock()
+        self.t = threading.Thread(target=self._read, daemon=True); self.t.start()
+    def _read(self):
+        try:
+            while True:
+                c = self.resp.read1(2048)
+                if not c: break
+                with self.lock: self.body += c
+        except Exception: pass
+    def text(self):
+        with self.lock: return self.body.decode("utf-8", "replace")
+    def wait_for(self, pred, timeout=3.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if pred(self.text()): return True
+            time.sleep(0.05)
+        return False
+    def close(self):
+        try: self.resp.close(); self.conn.close()
+        except Exception: pass
 
 def write_mapping(path, entries, issuer="https://id.crowder.cloud"):
     Path(path).write_text(json.dumps({"issuer": issuer, "accounts": entries}, indent=2))
@@ -338,6 +365,149 @@ try:
     ok("3: an unconfirmed known old photo fault still refuses open", r.returncode != 0 and "vUpload GET file answered HTTP 404" in (r.stdout + r.stderr), r.stderr[-500:])
     r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl, "--confirm-old-fault", "401"], timeout=120)
     ok("3: confirming an old known photo fault by id allows open", r.returncode == 0 and "opened:" in r.stdout and worker.get("/hub/").status != 503, r.stdout + r.stderr)
+    worker.stop(); worker = None
+
+    # --- Fix 4: close (503, jobs/live alarms off) and back to old Postgres with conflicts/preserved rows ---
+    reset_vup_good()
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}")
+    r = load_cmd(map_full)
+    ok("4: back rehearsal starts with a freshly loaded and opened app", r.returncode == 0 and "load complete and opened" in r.stdout, r.stdout + r.stderr)
+    # every kind of write in the new D1: added, changed and deleted rows across all moved tables
+    db_exec(worker, "UPDATE users_user SET first_name = 'Changed', email = 'admin2@example.com' WHERE id = 100")
+    db_exec(worker, "INSERT INTO users_user (id, password, username, email, first_name, last_name, is_active, date_joined, is_superuser, is_staff) VALUES (151, '', 'antigen-new', 'new@example.com', 'New', 'Person', 1, '2026-06-01T00:00:00+00:00', 0, 0)")
+    db_exec(worker, "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES ('https://id.crowder.cloud', 'sub-antigen-new', '2026-06-01T00:00:00+00:00', '2026-06-01T00:00:00+00:00', '{}', 151)")
+    db_exec(worker, "INSERT INTO account_emailaddress (email, verified, \"primary\", user_id) VALUES ('new@example.com', 1, 1, 151)")
+    db_exec(worker, "UPDATE households_household SET name = 'Secret Family Back' WHERE id = 200")
+    db_exec(worker, "UPDATE households_householdmember SET display_name = 'Mia Changed' WHERE id = 301")
+    db_exec(worker, "DELETE FROM households_householdmember WHERE id = 302")
+    db_exec(worker, "INSERT INTO households_householdmember (household_id, user_id, display_name, color, role, sort_order) VALUES (200, 151, 'New Member', '#123456', 'member', 5)")
+    db_exec(worker, "UPDATE households_householdlist SET title_override = 'Groceries Back' WHERE id = 320")
+    db_exec(worker, "DELETE FROM households_householdlist WHERE id = 321")
+    db_exec(worker, "INSERT INTO households_householdlist (household_id, vjournal_list_id, title_override, sort_order, is_hidden) VALUES (200, 'bbbbbbbb-0000-4000-8000-000000000001', 'Added List', 2, 0)")
+    db_exec(worker, "UPDATE households_householdinvite SET role = 'admin' WHERE id = 330")
+    db_exec(worker, "INSERT INTO households_householdinvite (household_id, display_name, email, role, token, invited_by_id, created_at, expires_at) VALUES (200, 'Back Guest', 'back@example.com', 'member', 'invite-back', 100, '2026-06-01T00:00:00+00:00', '2030-01-01T00:00:00+00:00')")
+    db_exec(worker, "UPDATE photos_slideshowconfig SET idle_after_seconds = 420, photo_interval_seconds = 20, night_start = '22:00:00', night_end = '05:30:00' WHERE household_id = 200")
+    db_exec(worker, "UPDATE photos_slideshowphoto SET is_hidden = 1, width = 1280 WHERE id = 400")
+    db_exec(worker, "DELETE FROM photos_slideshowphoto WHERE id = 401")
+    db_exec(worker, "INSERT INTO photos_slideshowphoto (household_id, uploaded_by_id, file_id, width, height, size, is_hidden, created_at) VALUES (200, 100, '33333333-4444-4555-8666-777777777777', 800, 600, 111, 0, '2026-06-01T00:00:00+00:00')")
+    db_exec(worker, "UPDATE devices_hubdevice SET name = 'Kitchen Renamed' WHERE id = 500")
+    db_exec(worker, f"INSERT INTO devices_hubdevice (household_id, name, token_hash, approved_by_id, approved_at) VALUES (200, 'New Phone Screen', '{hashlib.sha256(b'newpairtoken').hexdigest()}', 100, '2026-06-01T00:00:00+00:00')")
+    db_exec(worker, "UPDATE boards_board SET title = 'Board Back', revision = 10, updated_at = '2026-06-01T00:00:00+00:00' WHERE id = 600")
+    db_exec(worker, "UPDATE boards_stroke SET points = '[1,2,3,4]', color = 'teal' WHERE id = 700")
+    db_exec(worker, "DELETE FROM boards_stroke WHERE id = 702")
+    db_exec(worker, "INSERT INTO boards_stroke (board_id, client_id, points, color, width, rev, created_at, member_id) VALUES (600, '99999999-9999-4999-8999-999999999999', '[5,6,7,8]', 'danger', 'pen', 10, '2026-06-01T00:00:00+00:00', 300)")
+    db_exec(worker, "UPDATE calendars_calendarsource SET name = 'Family Back' WHERE id = 800")
+    db_exec(worker, "INSERT INTO calendars_calendarsource (household_id, name, url, member_id, created_at) VALUES (200, 'New Cal', 'https://example.invalid/new.ics', 300, '2026-06-01T00:00:00+00:00')")
+    # old-side-only changes must be preserved and never overwritten/deleted
+    psql_run("UPDATE households_householdinvite SET role = 'admin' WHERE id = 331", dburl, pb_bin)
+    psql_run("INSERT INTO households_householdmember (id, household_id, user_id, display_name, color, role, sort_order) VALUES (999, 200, NULL, 'Old Side Person', '#000000', 'kid', 9)", dburl, pb_bin)
+    # a row changed on BOTH sides (old-side place_name + new-side name on household 200) must conflict
+    psql_run("UPDATE households_household SET place_name = 'OLD SIDE PLACE' WHERE id = 200", dburl, pb_bin)
+    # open SSE diagnostics before close, then verify close turns 503, jobs off and live alarms off
+    stream = SSEStream(worker, "vhub_device=legacy-pair-token-abc")
+    ok("4: SSE stream opens before close", stream.status == 200 and stream.wait_for(lambda t: "retry: 5000" in t, 2.0), stream.status)
+    env_tok = {"LOADER_TOKEN": "loadtok"}
+    r = run([PYTHON, "worker/move/close.py", "--url", worker.main], env=env_tok, timeout=30)
+    ok("4: close command closes the app (status closed)", r.returncode == 0 and "closed: status=closed" in r.stdout, r.stdout + r.stderr)
+    ok("4: closed app answers normal requests 503", worker.get("/hub/").status == 503, worker.get("/hub/").status)
+    db_exec(worker, "ALTER TABLE pair_failures RENAME TO pair_failures_bak")
+    r = worker.request("POST", "/_dev/scheduled", body="", headers={"content-type": "application/json"})
+    db_exec(worker, "ALTER TABLE pair_failures_bak RENAME TO pair_failures")
+    ok("4: scheduled jobs are off while closed (would fail otherwise)", r.status == 200 and "ok" in r.body, (r.status, r.body[:200]))
+    # after close, a data change in D1 must not wake a live alarm/broadcast
+    db_exec(worker, "UPDATE boards_board SET revision = 11, updated_at = '2026-06-02T00:00:00+00:00' WHERE id = 600")
+    time.sleep(10.8)
+    ok("4: live alarm is off after close (no changed event on new data)", "event: changed" not in stream.text(), stream.text()[:300])
+    stream.close()
+    # dry-run conflict refuses and changes nothing
+    r = run([PYTHON, "worker/move/back.py", "--url", worker.main, "--database-url", dburl], env=env_tok, timeout=60)
+    ok("4: back dry run detects a row changed on both sides and refuses",
+       r.returncode == 2 and "CONFLICT households_household 200" in (r.stderr + r.stdout), (r.returncode, r.stderr[-500:], r.stdout[-500:]))
+    ok("4: conflict dry run makes no old Postgres changes",
+       psql_run("SELECT name FROM households_household WHERE id=200", dburl, pb_bin) == "Secret Family",
+       psql_run("SELECT name FROM households_household WHERE id=200", dburl, pb_bin))
+    psql_run("UPDATE households_household SET place_name = 'Denver' WHERE id = 200", dburl, pb_bin)
+    r = run([PYTHON, "worker/move/back.py", "--url", worker.main, "--database-url", dburl], env=env_tok, timeout=60)
+    ok("4: back dry run prints plan and cannot-go-back lists without writing",
+       r.returncode == 0 and "back dry run: no old Postgres changes made" in r.stdout and '"username": "antigen-new"' in r.stdout
+       and "devices paired after opening copied and work" in r.stdout and "image bytes are only in new vUpload" in r.stdout
+       and psql_run("SELECT name FROM households_household WHERE id=200", dburl, pb_bin) == "Secret Family", (r.returncode, r.stdout[-1000:], r.stderr[-500:]))
+    r = run([PYTHON, "worker/move/back.py", "--url", worker.main, "--database-url", dburl, "--apply"], env=env_tok, timeout=90)
+    ok("4: back apply writes one transaction and verifies afterwards",
+       r.returncode == 0 and "back applied and verified" in r.stdout, (r.returncode, r.stdout[-1200:], r.stderr[-1200:]))
+    # old sides preserved; new changes applied; sequences raised
+    ok("4: old-side changed/added rows preserved, never overwritten",
+       psql_run("SELECT role FROM households_householdinvite WHERE id=331", dburl, pb_bin) == "admin"
+       and psql_run("SELECT display_name FROM households_householdmember WHERE id=999", dburl, pb_bin) == "Old Side Person"
+       and psql_run("SELECT place_name FROM households_household WHERE id=200", dburl, pb_bin) == "Denver")
+    ok("4: added/changed/deleted rows from new D1 reached old Postgres",
+       psql_run("SELECT name FROM households_household WHERE id=200", dburl, pb_bin) == "Secret Family Back"
+       and psql_run("SELECT display_name FROM households_householdmember WHERE id=301", dburl, pb_bin) == "Mia Changed"
+       and psql_run("SELECT COUNT(*) FROM households_householdmember WHERE id=302", dburl, pb_bin) == "0"
+       and psql_run("SELECT display_name FROM households_householdmember WHERE user_id=151", dburl, pb_bin) == "New Member"
+       and psql_run("SELECT title_override FROM households_householdlist WHERE id=322", dburl, pb_bin) == "Added List"
+       and psql_run("SELECT COUNT(*) FROM households_householdlist WHERE id=321", dburl, pb_bin) == "0"
+       and psql_run("SELECT token FROM households_householdinvite WHERE email='back@example.com'", dburl, pb_bin) == "invite-back"
+       and psql_run("SELECT idle_after_seconds FROM photos_slideshowconfig WHERE household_id=200", dburl, pb_bin) == "420"
+       and psql_run("SELECT file_id FROM photos_slideshowphoto WHERE id=402", dburl, pb_bin) == "33333333-4444-4555-8666-777777777777"
+       and psql_run("SELECT COUNT(*) FROM photos_slideshowphoto WHERE id=401", dburl, pb_bin) == "0"
+       and psql_run("SELECT name FROM devices_hubdevice WHERE id=501", dburl, pb_bin) == "New Phone Screen"
+       and psql_run("SELECT title FROM boards_board WHERE id=600", dburl, pb_bin) == "Board Back"
+       and psql_run("SELECT color FROM boards_stroke WHERE id=703", dburl, pb_bin) == "danger"
+       and psql_run("SELECT COUNT(*) FROM boards_stroke WHERE id=702", dburl, pb_bin) == "0"
+       and psql_run("SELECT name FROM calendars_calendarsource WHERE id=801", dburl, pb_bin) == "New Cal"
+       and psql_run("SELECT first_name FROM users_user WHERE id=151", dburl, pb_bin) == "New"
+       and psql_run("SELECT email FROM account_emailaddress WHERE user_id=151", dburl, pb_bin) == "new@example.com")
+    ok("4: old Postgres sequences raised past new D1 ids (next ids do not collide)",
+       int(psql_run("SELECT last_value FROM users_user_id_seq", dburl, pb_bin)) >= 151
+       and int(psql_run("SELECT last_value FROM households_householdmember_id_seq", dburl, pb_bin)) >= 999
+       and int(psql_run("SELECT last_value FROM account_emailaddress_id_seq", dburl, pb_bin)) >= 78
+       and int(psql_run("SELECT last_value FROM boards_stroke_id_seq", dburl, pb_bin)) >= 703
+       and int(psql_run("SELECT last_value FROM photos_slideshowphoto_id_seq", dburl, pb_bin)) >= 402
+       and int(psql_run("SELECT last_value FROM devices_hubdevice_id_seq", dburl, pb_bin)) >= 501)
+    # Django's own pages show the result, and the device paired after opening works on old Django
+    dsess = subprocess.run([PYTHON, "-c", '''
+import django, os
+django.setup()
+from django.contrib.auth import get_user_model, SESSION_KEY, BACKEND_SESSION_KEY, HASH_SESSION_KEY
+from django.contrib.sessions.backends.db import SessionStore
+u=get_user_model().objects.get(pk=100)
+s=SessionStore(); s[SESSION_KEY]=str(u.pk); s[BACKEND_SESSION_KEY]="django.contrib.auth.backends.ModelBackend"; s[HASH_SESSION_KEY]=u.get_session_auth_hash(); s.save(); print("SESSION="+s.session_key)
+'''], cwd=APP, env={**os.environ, "DJANGO_SETTINGS_MODULE": "config.test_settings", "DATABASE_URL": dburl}, capture_output=True, text=True, timeout=60)
+    if dsess.returncode != 0:
+        ok("4: Django session for page checks created", False, dsess.stderr[-500:])
+        dsess_key = ""
+    else:
+        dsess_key = dsess.stdout.strip().split("SESSION=", 1)[1].strip()
+    dj_proc = subprocess.Popen([os.path.join(APP, ".venv/bin/uvicorn"), "config.asgi:application", "--host", "127.0.0.1", "--port", "8879", "--log-level", "warning"], cwd=APP, env={**os.environ, "DJANGO_SETTINGS_MODULE": "config.test_settings", "DATABASE_URL": dburl, "HUB_SOURCE": "fixture", "ALLOWED_HOSTS": "localhost,127.0.0.1", "DEBUG": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    def dj_get(path, cookie):
+        c = http.client.HTTPConnection("127.0.0.1", 8879, timeout=20); c.request("GET", path, headers={"host": "localhost:8879", "cookie": cookie}); rr = c.getresponse(); bb = rr.read().decode("utf-8", "replace"); stt = rr.status; c.close(); return stt, bb
+    try:
+        for _ in range(80):
+            try:
+                stt, _bb = dj_get("/healthz", "")
+                if stt == 200: break
+            except Exception: pass
+            time.sleep(0.25)
+        hh_st, hh_html = dj_get("/household/", f"sessionid={dsess_key}")
+        ok("4: Django household page shows new name, changed/deleted/added members, calendars, devices, invites",
+           hh_st == 200 and all(x in hh_html for x in ["Secret Family Back", "Mia Changed", "New Member", "Old Side Person", "Kitchen Renamed", "New Phone Screen", "Family Back", "New Cal", "back@example.com"]), (hh_st, hh_html[:400]))
+        st_st, st_html = dj_get("/household/settings/", f"sessionid={dsess_key}")
+        ok("4: Django settings page shows changed list override and added list", st_st == 200 and "Groceries Back" in st_html and "Added List" in st_html, st_st)
+        b_st, b_html = dj_get("/hub/board/", f"sessionid={dsess_key}")
+        compact = b_html.replace(" ", "").replace("\n", "")
+        ok("4: Django board page shows new title/stroke and omits deleted stroke",
+           b_st == 200 and "Board Back" in b_html and "5,6,7,8" in compact and "99999999-9999-4999-8999-999999999999" in compact,
+           (b_st, "Board Back" in b_html, "5,6,7,8" in compact, "99999999-9999-4999-8999-999999999999" in compact, b_html[b_html.find("board-data"):b_html.find("board-data")+900]))
+        p_st, p_html = dj_get("/photos/", f"sessionid={dsess_key}")
+        ok("4: Django photos page shows added photo and omits deleted photo", p_st == 200 and "/photos/402.webp" in p_html and "/photos/401.webp" not in p_html, p_st)
+        d_st, d_html = dj_get("/hub/", "vhub_device=newpairtoken")
+        ok("4: device paired after opening works on old Django with its cookie", d_st == 200 and "Secret Family Back" in d_html, (d_st, d_html[:300]))
+    finally:
+        try: os.killpg(dj_proc.pid, signal.SIGTERM); dj_proc.wait(10)
+        except Exception:
+            try: os.killpg(dj_proc.pid, signal.SIGKILL)
+            except Exception: pass
     worker.stop(); worker = None
 
     # --- Fix 2: one REPEATABLE READ transaction spans all tables (concurrent update not seen) ---

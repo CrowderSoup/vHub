@@ -34,3 +34,7 @@ Other daily jobs:
 - The Django data move itself and its verification are in `worker/move/README.md` and
   `port/CUTOVER.md`; broken state is fixed by rerunning the same load before opening (the Worker
   refuses to serve while a move is loading/failed).
+
+- Rollback after opening: close with `worker/move/close.py`, dry-run and apply with
+  `worker/move/back.py --apply` (see `port/CUTOVER.md` section 5); conflicts are listed and never
+  overwritten. Both use `LOADER_TOKEN` from the environment or a token file, never the command line.

@@ -106,14 +106,38 @@ should be **under 1 minute**. The default `--batch 20` sends ~190 calls (~20–5
 ## 5. Way back (rollback)
 
 The old Django server and frozen Postgres snapshot stay untouched through the window.
-1. If anything fails **before `open`**: do nothing on the old side; the new Worker stays `503`.
-   Fix and rerun the load/verify, or abandon the new Worker and repoint DNS to the old server.
-2. If a problem appears **after `open`**: freeze new writes first (stop traffic/DNS to Worker),
-   capture the new D1 changes with `EXPORT_TOKEN=... python3 worker/move/nightly.py --url ... --out
-   /backups/vhub-rollback-...` (restorable/readable; any writes made after open are only in D1,
-   not in the frozen Postgres). Repoint DNS to the old server and lift its freeze. Replay/reconcile
-   the captured changes by hand if needed; do not delete the old snapshot until the rollback
-   window closes. Old signed-in website sessions need Antigen sign-in; paired screens keep their
-   device cookie/token hash either way.
-3. After the window: keep both addresses served by the Worker per `ADDRESSES.md`; scheduled
-   nightly exports + restore proof continue; old server can be retired only after sign-off.
+1. **Close the new app first** (503 for normal requests; scheduled jobs and live alarms off):
+   ```sh
+   cd vHub-blood/worker
+   LOADER_TOKEN_FILE=~/.vhub-loader-token ../.venv/bin/python move/close.py \
+     --url "https://$WORKER_HOST" --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP"
+   ```
+   `back.py` also calls close itself first if the app is still open. Closed apps answer
+   `503`; cron jobs are skipped and `HubLive` alarms cancel; existing streams stop receiving
+   changes.
+2. **Dry run back** (default; no old PostgreSQL writes). It reads the closed D1 and old Postgres
+   and plans what was added/changed/deleted since opening, compares every row with the opening
+   baseline and old-side rows, and refuses conflicts:
+   ```sh
+   LOADER_TOKEN_FILE=~/.vhub-loader-token DATABASE_URL=postgresql://... \
+     ../.venv/bin/python move/back.py --url "https://$WORKER_HOST" \
+     --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP" --database-url "$DATABASE_URL"
+   ```
+   If a row changed on **both** sides it exits 2 and changes nothing. Old-side-only changes and
+   old-side additions are preserved (never overwritten or deleted).
+3. **Apply back** in one Postgres transaction, raise every sequence, and verify old rows and
+   sequences afterwards:
+   ```sh
+   LOADER_TOKEN_FILE=~/.vhub-loader-token ../.venv/bin/python move/back.py --url "https://$WORKER_HOST" \
+     --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP" --database-url "$DATABASE_URL" --apply
+   ```
+   Then point DNS back to old Django, lift its freeze and check Django's own pages show the
+   changed members/settings/lists/board/photos/invites/calendars. Devices paired after opening are
+   copied and keep working with their existing `vhub_device` cookie.
+4. **What cannot go back (printed by the command):** new Antigen-only accounts are copied as
+   users/members so pages show them, but old Django only signs in through Pocket ID so they need
+   a Pocket ID link to sign in there; photo metadata added after opening is copied, but image
+   bytes live only in new vUpload (not old vUpload); Antigen link rows are copied but old Django
+   does not use them for sign-in; Worker sessions, in-flight pairing requests, src cache/fixture
+   overrides, pair failures and move metadata are not copied (old Django sessions stay as they
+   were). Keep old-side-only additions and the original dump until sign-off.

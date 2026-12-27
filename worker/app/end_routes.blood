@@ -803,6 +803,71 @@ fn end_ops(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Vars, ar
     end_error(400, "unknown op")
 }
 
+
+fn end_close(c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let run = end_str_field(v.clone(), "run")
+    let now = vsuite.iso(c.now)
+    let .Some(st) = end_state()? else { return end_error(409, "no move has been started") }
+    if st.status == "closed" { return end_ok("{\"ok\":true,\"status\":\"closed\"}") }
+    if st.status != "open" { return end_error(409, "the new app is not open (status ${st.status})") }
+    if run.len() > 0 && st.run != run { return end_error(409, "run does not match the open move") }
+    let _ = Db.run("UPDATE vhub_move_state SET status = 'closed', detail = 'closed for rollback', updated_at = ? WHERE id = 1 AND run = ? AND status = 'open'", [vsuite.text(now.clone()), vsuite.text(st.run.clone())])?
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", "closed"); o.text("run", st.run)
+    end_ok(o.done())
+}
+
+fn end_back_page(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let kind = end_str_field(v.clone(), "kind")
+    let offset = end_i64_field(v.clone(), "offset")
+    let mut_limit = end_i64_field(v.clone(), "limit")
+    if mut_limit <= 0 || mut_limit > 1000 { mut_limit = 200 }
+    if offset < 0 { return end_error(400, "bad offset") }
+    if kind == "expected" {
+        let rows = Db.query("SELECT table_name, pk_text, hash FROM vhub_move_expected ORDER BY table_name, pk_text LIMIT ${mut_limit} OFFSET ${offset}", [])?
+        let parts: Vec<str> = []
+        for r in rows.clone() {
+            let o = vsuite.Obj.new(); o.text("table_name", r.text("table_name")); o.text("pk_text", r.text("pk_text")); o.text("hash", r.text("hash"))
+            parts.push(o.done())
+        }
+        let o = vsuite.Obj.new(); o.bool("ok", true); o.raw("rows", "[${std.text.join(parts, ",")}]"); o.bool("done", rows.len().to_i64() < mut_limit)
+        return end_ok(o.done())
+    }
+    if kind == "sequences" {
+        let parts: Vec<str> = []
+        for t in end_auto_tables() {
+            let rows = Db.query("SELECT seq FROM sqlite_sequence WHERE name = ?", [vsuite.text(t.clone())])?
+            let mut_seq: i64 = 0
+            if rows.len() > 0 { mut_seq = rows[0].int("seq") }
+            let o = vsuite.Obj.new(); o.text("name", t); o.int("seq", mut_seq)
+            parts.push(o.done())
+        }
+        let o = vsuite.Obj.new(); o.bool("ok", true); o.raw("sequences", "[${std.text.join(parts, ",")}]")
+        return end_ok(o.done())
+    }
+    if kind == "rows" {
+        let table = end_str_field(v.clone(), "table")
+        let mut_allowed = false
+        for t in end_source_tables() { if t == table { mut_allowed = true } }
+        if !mut_allowed { return end_error(400, "unknown moved table") }
+        let cols = end_source_cols(table.clone()) ?? []
+        let cparts: Vec<str> = []
+        for col in cols.clone() { cparts.push("\"${col}\"") }
+        let cols_sql = std.text.join(cparts, ", ")
+        let pk = end_pk_col(table.clone())
+        let rows = Db.query("SELECT CAST(\"${pk}\" AS TEXT) AS __pk, json_array(${cols_sql}) AS __j FROM \"${table}\" ORDER BY \"${pk}\" LIMIT ${mut_limit} OFFSET ${offset}", [])?
+        let parts: Vec<str> = []
+        for r in rows.clone() {
+            let o = vsuite.Obj.new(); o.text("pk", r.text("__pk")); o.text("row", r.text("__j"))
+            parts.push(o.done())
+        }
+        let o = vsuite.Obj.new(); o.bool("ok", true); o.raw("rows", "[${std.text.join(parts, ",")}]"); o.bool("done", rows.len().to_i64() < mut_limit)
+        return end_ok(o.done())
+    }
+    end_error(400, "unknown back page kind")
+}
+
 pub fn end_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
     if c.path.starts_with("/_load/") {
         if !end_token_ok("x-loader-token", "LOADER_TOKEN", c.clone())? { return .Some(end_token_404()) }
@@ -815,6 +880,8 @@ pub fn end_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, 
         if c.path == "/_load/finish" { return .Some(end_finish(c.clone())?) }
         if c.path == "/_load/verify" { return .Some(end_verify(c.clone())?) }
         if c.path == "/_load/open" { return .Some(end_open(c.clone())?) }
+        if c.path == "/_load/close" { return .Some(end_close(c.clone())?) }
+        if c.path == "/_load/back_page" { return .Some(end_back_page(c.clone())?) }
         return .Some(end_token_404())
     }
     if c.path == "/_ops/action" {
