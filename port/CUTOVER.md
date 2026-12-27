@@ -54,10 +54,10 @@ JSON identity marker and a closed state; it sends no `begin`/rows to anything el
 cd vHub-blood/worker
 export WORKER_HOST=hub.crowder.cloud
 export WORKER_EDGE_IP=$(dig +short "$WORKER_DIRECT_HOST" | head -1)   # new Worker's edge address
-python3 move/load.py --url "https://$WORKER_HOST" --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP" \
+DATABASE_URL=postgresql://... ../.venv/bin/python move/load.py --url "https://$WORKER_HOST" --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP" \
   --dump /backups/vhub-cutover-... --mapping /path/to/antigen-mapping.json \
   --run move-$(date +%Y%m%d-%H%M) --token-file ~/.vhub-loader-token --batch 50
-python3 move/verify.py --url "https://$WORKER_HOST" --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP" \
+DATABASE_URL=postgresql://... ../.venv/bin/python move/verify.py --url "https://$WORKER_HOST" --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP" \
   --dump /backups/vhub-cutover-... --run move-YYYYMMDD-HHMM --token-file ~/.vhub-loader-token
 ```
 - `begin`/`step` are repeatable: if the laptop or connection drops, rerun the same command and it
@@ -65,7 +65,10 @@ python3 move/verify.py --url "https://$WORKER_HOST" --resolve "$WORKER_HOST:443:
   mid-load.
 - `finish` refuses missing mapping accounts with a list and leaves the app closed; fix the mapping
   and rerun (the failed run is cleared on begin). `verify` compares every row by content in both
-  directions and the sequence floors; `open` runs only after all tables pass. Normal requests get
+  directions and the sequence floors. Before `open`, the command exports the frozen old Postgres
+  again in a new REPEATABLE READ transaction and requires identical table hashes and sequences
+  (a changed row, sequence or extra unexpected source table refuses to open). `open` runs only
+  after all checks pass. Normal requests get
   `503` until `open` succeeds.
 - On success the response says `load complete and opened`. If verification fails, the app stays
   closed (`state=failed`); no force open route exists.

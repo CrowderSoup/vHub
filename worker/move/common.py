@@ -114,3 +114,50 @@ def preflight(caller, token):
     if data.get("open") is True or data.get("status") == "open":
         raise SystemExit("refusing to send load data: the new app has already been opened")
     return data
+
+
+def compare_manifests(initial, fresh):
+    problems = []
+    if initial.get("version") != fresh.get("version") or initial.get("source") != fresh.get("source"):
+        problems.append("manifest version/source differs")
+    if initial.get("order") != fresh.get("order"):
+        problems.append(f"table order differs: old={initial.get('order')} fresh={fresh.get('order')}")
+    a = {t["name"]: t for t in initial.get("tables", [])}
+    b = {t["name"]: t for t in fresh.get("tables", [])}
+    for name in sorted(set(a) | set(b)):
+        if name not in a: problems.append(f"fresh export has extra table {name}"); continue
+        if name not in b: problems.append(f"fresh export is missing table {name}"); continue
+        ta, tb = a[name], b[name]
+        for field in ("pk", "columns", "count", "rows", "sequence"):
+            if ta.get(field) != tb.get(field):
+                if field == "rows":
+                    ra = {pk: h for pk, h in ta.get("rows", [])}
+                    rb = {pk: h for pk, h in tb.get("rows", [])}
+                    missing = sorted(set(ra) - set(rb))[:5]
+                    extra = sorted(set(rb) - set(ra))[:5]
+                    changed = sorted(k for k in set(ra) & set(rb) if ra[k] != rb[k])[:5]
+                    problems.append(f"{name}.rows differ: missing={missing} extra={extra} changed={changed}")
+                else:
+                    problems.append(f"{name}.{field} differs: initial={str(ta.get(field))[:160]} fresh={str(tb.get(field))[:160]}")
+    return problems
+
+
+def fresh_export_check(dump_dir, database_url):
+    """Export the frozen Postgres again in a new REPEATABLE READ snapshot and require the
+    same table hashes and sequences as the dump that was loaded into D1."""
+    import subprocess, tempfile, os
+    if not database_url:
+        raise SystemExit("refusing to open: DATABASE_URL/--database-url for the frozen old Postgres is required")
+    initial = json.loads((__import__("pathlib").Path(dump_dir) / "manifest.json").read_text(encoding="utf-8"))
+    tmp = tempfile.mkdtemp(prefix="vhub-fresh-export-", dir="/tmp/opencode" if os.path.isdir("/tmp/opencode") else None)
+    export_py = __import__("pathlib").Path(__file__).with_name("export.py")
+    r = subprocess.run([sys.executable, str(export_py), "--out", tmp, "--database-url", database_url], capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise SystemExit("refusing to open: fresh old-Postgres export failed: " + (r.stderr or r.stdout or "").strip()[-800:])
+    fresh = json.loads((__import__("pathlib").Path(tmp) / "manifest.json").read_text(encoding="utf-8"))
+    problems = compare_manifests(initial, fresh)
+    if initial.get("sha256") != fresh.get("sha256"):
+        problems.insert(0, "manifest data sha256 differs between initial dump and fresh export")
+    if problems:
+        raise SystemExit("refusing to open: frozen Postgres changed since the dump: " + "; ".join(problems[:12]))
+    return fresh

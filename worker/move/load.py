@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from spec import mapping_rows, AUTO_TABLES
-from common import Caller, preflight, token_from
+from common import Caller, preflight, token_from, fresh_export_check
 
 
 def get_token(args):
@@ -58,6 +58,7 @@ def main():
     ap.add_argument("--token", default="")
     ap.add_argument("--token-file", default="")
     ap.add_argument("--resolve", default="", help="connect target host:port:ip while keeping the URL host/SNI")
+    ap.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""), help="frozen old Postgres URL for the re-export before opening (or DATABASE_URL)")
     ap.add_argument("--batch", type=int, default=20)
     ap.add_argument("--stop-after", type=int, default=0, help="stop after this many step calls (0 = all)")
     ap.add_argument("--verify", action="store_true", help="verify and open (default behavior)")
@@ -123,11 +124,19 @@ def main():
     if args.no_verify:
         print("verification skipped (--no-verify); app remains closed")
         return
-    ok = run_verify(caller, token, args.run, tables, do_open=not args.no_open)
+    ok = run_verify(caller, token, args.run, tables, do_open=False)
     if not ok:
         raise SystemExit(1)
-    if not args.no_open:
-        print("load complete and opened")
+    if args.no_open:
+        print("verified; open skipped (--no-open)")
+        return
+    fresh_export_check(dump, args.database_url)
+    op = call(caller, token, "_load/open", {"run": args.run})
+    if not op.get("ok"):
+        print(f"open refused: {op}", file=sys.stderr)
+        raise SystemExit(1)
+    print(f"opened: linked={op.get('linked', 0)}")
+    print("load complete and opened")
 
 
 if __name__ == "__main__":

@@ -33,6 +33,11 @@ idp = None
 def run(cmd, env=None, cwd=APP, timeout=180):
     return subprocess.run(cmd, env={**os.environ, **(env or {})}, cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
+def psql_run(sql, dburl, pb):
+    r = run([os.path.join(pb, "psql"), dburl, "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", sql], timeout=60)
+    if r.returncode != 0: raise RuntimeError("psql failed: " + (r.stderr or r.stdout))
+    return (r.stdout or "").strip()
+
 def db_rows(server, sql, params=()):
     f = [x for x in glob.glob(os.path.join(server.state, "d1", "**", "*.sqlite"), recursive=True) if "metadata" not in x][0]
     c = sqlite3.connect(f, timeout=20); c.row_factory = sqlite3.Row
@@ -108,8 +113,16 @@ try:
     seed_path = os.path.join(WORK, "seed.py"); open(seed_path, "w").write(SEED)
     r = run([PYTHON, seed_path], env={"DATABASE_URL": dburl}, cwd=WORK, timeout=60)
     if r.returncode: raise RuntimeError(r.stderr[-2000:])
+    # Fix 2: an extra source table not on the reason list stops export; standard extra tables are allowed.
+    pb_bin = pgb()
+    psql_run("CREATE TABLE surprise_source (id integer PRIMARY KEY)", dburl, pb_bin)
+    r = run([PYTHON, "worker/move/export.py", "--out", dump + "-bad"], env={"DATABASE_URL": dburl}, timeout=60)
+    ok("2: extra source table not on the allowlist stops export", r.returncode != 0 and "unexpected tables" in (r.stdout + r.stderr) and "surprise_source" in (r.stdout + r.stderr), r.stdout + r.stderr)
+    psql_run("DROP TABLE surprise_source", dburl, pb_bin)
     r = run([PYTHON, "worker/move/export.py", "--out", dump], env={"DATABASE_URL": dburl}, timeout=60)
     ok("A: Postgres export from throwaway DB succeeds", r.returncode == 0 and os.path.exists(os.path.join(dump, "manifest.json")), r.stdout + r.stderr)
+    ok("2: export runs in one REPEATABLE READ snapshot and allowlists standard Django tables",
+       "source snapshot isolation=repeatable read" in r.stdout and "export:" in r.stdout, r.stdout[-500:])
     man = json.loads(open(os.path.join(dump, "manifest.json")).read())
     seqs = {t["name"]: t["sequence"] for t in man["tables"]}
     ok("A: export captures sequences beyond MAX(id): highest users deleted, empty account_emailaddress",
@@ -162,7 +175,7 @@ try:
     st0 = worker.request("GET", "/_load/status", headers={"x-loader-token": "loadtok"})
     ok("1: Worker status identifies itself and the closed state", st0.status == 200 and st0.json.get("service") == "vhub-worker" and st0.json.get("open") is False, st0.body[:200])
     def load_cmd(mapping=map_full, extra=()):
-        return run([PYTHON, "worker/move/load.py", "--url", worker.main, "--dump", dump, "--mapping", mapping, "--run", "run1", "--token", "loadtok", *extra], timeout=180)
+        return run([PYTHON, "worker/move/load.py", "--url", worker.main, "--dump", dump, "--mapping", mapping, "--run", "run1", "--token", "loadtok", "--database-url", dburl, *extra], timeout=180)
     r = load_cmd(map_missing)
     failed_json = r.stderr + r.stdout
     ok("A: an account not mentioned in the mapping stops the load and lists it",
@@ -242,12 +255,49 @@ try:
     r = load_cmd(map_full, ["--no-verify"])
     ok("A: load without verify stops loaded and closed", r.returncode == 0 and worker.get("/hub/").status == 503, r.stdout + r.stderr)
     db_exec(worker, "UPDATE boards_stroke SET points = '[1,2]' WHERE id = 700")
-    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok"], timeout=120)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
     ok("A: verification detects a changed row and refuses to open", r.returncode != 0 and "boards_stroke" in (r.stderr + r.stdout), r.stderr + r.stdout)
     st = db_rows(worker, "SELECT status FROM vhub_move_state")[0]["status"]
     ok("A: app remains closed after failed verification", st == "failed" and worker.get("/hub/").status == 503, st)
     r = worker.post("/_load/open", body=json.dumps({"run": "run1"}), headers={"x-loader-token": "loadtok", "content-type": "application/json"})
     ok("A: direct open is refused unless verification passed", r.status == 409, (r.status, r.body[:200]))
+    worker.stop(); worker = None
+
+    # --- Fix 2: before opening, re-export frozen Postgres and require identical hashes and sequences ---
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok")
+    r = load_cmd(map_full, ["--no-open"])
+    ok("2: load --no-open verifies D1 and leaves the app closed", r.returncode == 0 and "open skipped" in r.stdout and worker.get("/hub/").status == 503, r.stdout + r.stderr)
+    psql_run("UPDATE households_household SET name = 'Changed after dump' WHERE id = 200", dburl, pb_bin)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    ok("2: a changed old-DB row stops opening before open is called",
+       r.returncode != 0 and "frozen Postgres changed since the dump" in (r.stderr + r.stdout) and "households_household.rows differ" in (r.stderr + r.stdout)
+       and worker.get("/hub/").status == 503, r.stderr[-600:])
+    psql_run("UPDATE households_household SET name = 'Secret Family' WHERE id = 200", dburl, pb_bin)
+    psql_run("SELECT setval(pg_get_serial_sequence('users_user','id'), 999, true)", dburl, pb_bin)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    ok("2: a changed old-DB sequence stops opening", r.returncode != 0 and "users_user.sequence differs" in (r.stderr + r.stdout) and worker.get("/hub/").status == 503, r.stderr[-600:])
+    psql_run("SELECT setval(pg_get_serial_sequence('users_user','id'), 150, true)", dburl, pb_bin)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    ok("2: matching fresh export allows open", r.returncode == 0 and "opened:" in r.stdout and worker.get("/hub/").status != 503, r.stdout + r.stderr)
+    worker.stop(); worker = None
+
+    # --- Fix 2: one REPEATABLE READ transaction spans all tables (concurrent update not seen) ---
+    psql_run("INSERT INTO users_user (password, is_superuser, username, first_name, last_name, email, is_staff, is_active, date_joined) SELECT '', false, 'txuser' || g, '', '', 'tx' || g || '@example.com', false, true, now() FROM generate_series(1, 50000) g", dburl, pb_bin)
+    snapout = os.path.join(WORK, "snapdump")
+    envs = {**os.environ, "DATABASE_URL": dburl}
+    ep = subprocess.Popen([PYTHON, "worker/move/export.py", "--out", snapout], cwd=APP, env=envs, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    users_file = os.path.join(snapout, "tables", "users_user.jsonl")
+    deadline = time.time() + 30
+    while not os.path.exists(users_file) and time.time() < deadline and ep.poll() is None:
+        time.sleep(0.001)
+    psql_run("UPDATE socialaccount_socialaccount SET uid = 'changed-mid-export' WHERE id = 20", dburl, pb_bin)
+    out_s, err_s = ep.communicate(timeout=120)
+    social_lines = open(os.path.join(snapout, "tables", "socialaccount_socialaccount.jsonl")).read() if ep.returncode == 0 else ""
+    ok("2: export snapshot is stable across tables when old DB changes mid-export",
+       ep.returncode == 0 and "pocket-old-admin" in social_lines and "changed-mid-export" not in social_lines, (ep.returncode, out_s[-200:], err_s[-200:], social_lines[:200]))
+    psql_run("UPDATE socialaccount_socialaccount SET uid = 'pocket-old-admin' WHERE id = 20", dburl, pb_bin)
+    psql_run("DELETE FROM users_user WHERE username LIKE 'txuser%'", dburl, pb_bin)
+    psql_run("SELECT setval(pg_get_serial_sequence('users_user','id'), 150, true)", dburl, pb_bin)
 finally:
     if worker: worker.stop()
     if pg_started:

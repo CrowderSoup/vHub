@@ -47,9 +47,9 @@ with `unmapped: [ids]` and the app stays closed. Linked entries create one Antig
 cd vHub-blood
 DATABASE_URL=postgresql://... .venv/bin/python worker/move/export.py --out /tmp/vhub-dump
 cd worker
-python3 move/load.py --url http://127.0.0.1:8790 --dump /tmp/vhub-dump \
+DATABASE_URL=postgresql://... ../.venv/bin/python move/load.py --url http://127.0.0.1:8790 --dump /tmp/vhub-dump \
   --mapping /tmp/mapping.json --run move-YYYY-MM-DD --token-file ~/.vhub-loader-token
-python3 move/verify.py --url http://127.0.0.1:8790 --dump /tmp/vhub-dump \
+DATABASE_URL=postgresql://... ../.venv/bin/python move/verify.py --url http://127.0.0.1:8790 --dump /tmp/vhub-dump \
   --run move-YYYY-MM-DD --token-file ~/.vhub-loader-token --no-open
 
 EXPORT_TOKEN=... python3 move/nightly.py --url https://hub.crowder.cloud --out /backups/vhub-$(date +%F)

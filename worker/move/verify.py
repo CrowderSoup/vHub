@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Verify a loaded move row by row from D1 against the export manifest, then open the app."""
-import argparse, json, sys
+import argparse, json, os, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import Caller, preflight, token_from
+from common import Caller, preflight, token_from, fresh_export_check
 
 
 def call(caller, token, path, body=None):
@@ -24,6 +24,7 @@ def main():
     ap.add_argument("--token", default="")
     ap.add_argument("--token-file", default="")
     ap.add_argument("--resolve", default="", help="connect target host:port:ip while keeping the URL host/SNI")
+    ap.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""), help="frozen old Postgres URL for the re-export before opening (or DATABASE_URL)")
     ap.add_argument("--no-open", action="store_true")
     args = ap.parse_args()
     token = token_from(args)
@@ -44,6 +45,7 @@ def main():
     if failed:
         raise SystemExit(1)
     if not args.no_open:
+        fresh_export_check(args.dump, args.database_url)
         out = call(caller, token, "_load/open", {"run": args.run})
         if not out.get("ok"):
             raise SystemExit(f"open refused: {json.dumps(out, ensure_ascii=False)}")

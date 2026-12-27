@@ -11,6 +11,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from spec import TABLE_SPECS, MOVE_ORDER, AUTO_TABLES, normalize, canonical_row, row_hash, pk_text
 
+# Source tables intentionally left behind (all standard Django/allauth hulk), each with a reason.
+NOT_MOVED_TABLES = {
+    "django_migrations": "Django migration bookkeeping; D1 has numbered migrations",
+    "django_content_type": "Django admin/content-type metadata; admin pages are dropped",
+    "auth_permission": "Django admin permissions are dropped (RULES.md admin pages go)",
+    "auth_group": "Django admin groups are dropped (RULES.md admin pages go)",
+    "auth_group_permissions": "Django admin permissions are dropped (RULES.md admin pages go)",
+    "users_user_groups": "Django admin groups are dropped (RULES.md admin pages go)",
+    "users_user_user_permissions": "Django admin permissions are dropped (RULES.md admin pages go)",
+    "django_admin_log": "Django admin audit log is dropped (RULES.md admin pages go)",
+    "django_session": "Website sessions do not move (owner decision 2026-12-26)",
+    "socialaccount_socialtoken": "SOCIALACCOUNT_STORE_TOKENS=False; expected empty/disabled",
+    "socialaccount_socialapp": "Provider config is settings, not DB; expected empty",
+    "account_emailconfirmation": "Email verification is disabled; expected empty",
+    "devices_pairingrequest": "Pairing requests are short-lived (10 min); existing screens live in devices_hubdevice",
+}
+
 try:
     import psycopg
 except ImportError:  # allow CI venv via uv
@@ -34,7 +51,25 @@ def main():
     (out / "tables").mkdir(parents=True, exist_ok=True)
     with psycopg.connect(args.database_url) as pg:
         pg.read_only = True
+        pg.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         cur = pg.cursor()
+        cur.execute("SHOW transaction_isolation")
+        iso = cur.fetchone()[0]
+        if iso != "repeatable read":
+            raise SystemExit(f"source snapshot is not REPEATABLE READ: {iso!r}")
+        # Verify the source schema: expected moved tables present, extra tables only allowlisted.
+        cur.execute("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' ORDER BY table_name")
+        rows_tables = cur.fetchall()
+        if not rows_tables:
+            raise SystemExit("source has no public tables")
+        actual = {r[0] for r in rows_tables}
+        moved = set(MOVE_ORDER)
+        missing_tables = sorted(moved - actual)
+        extra_tables = sorted(actual - moved - set(NOT_MOVED_TABLES))
+        if missing_tables:
+            raise SystemExit("source is missing moved tables: " + ", ".join(missing_tables))
+        if extra_tables:
+            raise SystemExit("source has unexpected tables (not in the not-moved list with reasons): " + ", ".join(extra_tables))
         # verify every moved table exists with the expected columns
         for t in MOVE_ORDER:
             cur.execute("SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name=%s ORDER BY ordinal_position", (t,))
@@ -82,9 +117,11 @@ def main():
             "order": MOVE_ORDER,
             "tables": tables,
         }
-        manifest["sha256"] = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        stable = {"version": 1, "source": "postgres", "order": MOVE_ORDER, "tables": tables}
+        manifest["sha256"] = hashlib.sha256(json.dumps(stable, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"export: {len(tables)} tables, {total} rows, sha256={manifest['sha256']} -> {out}")
+        print(f"source snapshot isolation={iso}, not-moved allowlist={len(NOT_MOVED_TABLES)} tables")
         for t in tables:
             if t["sequence"]:
                 print(f"  sequence {t['name']}: last_value={t['sequence']['last_value']} is_called={t['sequence']['is_called']} rows={t['count']}")
