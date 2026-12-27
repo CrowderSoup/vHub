@@ -211,7 +211,7 @@ async function applySql(sql) {
 const has = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users_user'").first();
 if (!has) {
   for (const f of CFG.migrations) await applySql(fs.readFileSync(path.join(root, "migrations", f), "utf8"));
-  if (CFG.vupMig) await applySql(fs.readFileSync(CFG.vupMig, "utf8"));
+  for (const f of CFG.vupMigrations) await applySql(fs.readFileSync(f, "utf8"));
 }
 if (CFG.seed) await applySql(fs.readFileSync(CFG.seed, "utf8"));
 // The real vUpload Worker's app row for vHub (key stored only as sha256 hex).
@@ -289,7 +289,9 @@ class Server:
         open(seed, "w").write(seed_sql)
         if migrations is None:
             migrations = sorted(os.path.basename(x) for x in glob.glob(os.path.join(ROOT, "migrations", "*.sql")))
-        cfg = {"port": port, "state": self.state, "mainOrigin": self.main, "oldOrigin": old_origin, "issuer": f"http://127.0.0.1:{port+1}", "fakePort": fake_port, "root": ROOT, "migrations": migrations, "seed": seed, "vupRoot": os.path.join(CROWDER, "vUpload-blood", "worker"), "vupMig": os.path.join(CROWDER, "vUpload-blood", "worker", "migrations", "0001_vupload.sql"), "vupKey": "dev-vupload-key"}
+        vup_root = os.path.join(CROWDER, "vUpload-blood", "worker")
+        vup_migrations = sorted(glob.glob(os.path.join(vup_root, "migrations", "*.sql")))
+        cfg = {"port": port, "state": self.state, "mainOrigin": self.main, "oldOrigin": old_origin, "issuer": f"http://127.0.0.1:{port+1}", "fakePort": fake_port, "root": ROOT, "migrations": migrations, "seed": seed, "vupRoot": vup_root, "vupMigrations": vup_migrations, "vupKey": "dev-vupload-key"}
         script = os.path.join(self.state, "serve.mjs")
         open(script, "w").write(SERVE_TEMPLATE.replace("__CFG__", json.dumps(cfg)))
         self.log = open(os.path.join(self.state, "worker.log"), "w")
