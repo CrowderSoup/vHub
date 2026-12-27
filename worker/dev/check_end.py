@@ -3,6 +3,7 @@ repeatable steps, verify row-by-row, open the gate, paired screen at old address
 coverage, corruption refusal, interrupted resume, and nightly backup restoration."""
 import datetime as dt, glob, hashlib, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time, uuid
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); APP = os.path.dirname(ROOT); CROWDER = os.path.dirname(APP)
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(CROWDER, "vSuite-blood", "common", "dev"))
 from local import Server, Client
@@ -123,8 +124,43 @@ try:
     map_full = os.path.join(WORK, "map_full.json"); write_mapping(map_full, full_map)
     map_missing = os.path.join(WORK, "map_missing.json"); write_mapping(map_missing, full_map[:3])
 
+    # --- Fix 1: load must identify a real closed vHub Worker before sending anything ---
+    old_requests = []
+    class OldHandler(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def answer(self):
+            old_requests.append((self.command, self.path))
+            body = b"<!doctype html><html><body>Page not found at /_load/status</body></html>"
+            self.send_response(404); self.send_header("content-type", "text/html; charset=utf-8"); self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        def do_GET(self): self.answer()
+        def do_POST(self): self.answer()
+    old_srv = ThreadingHTTPServer(("127.0.0.1", 8842), OldHandler)
+    import threading as _thr
+    _thr.Thread(target=old_srv.serve_forever, daemon=True).start()
+    r = run([PYTHON, "worker/move/load.py", "--url", "http://127.0.0.1:8842", "--dump", dump, "--mapping", map_full, "--run", "old", "--token", "loadtok"], timeout=30)
+    old_srv.shutdown(); old_srv.server_close()
+    ok("1: load refuses an old Django-like server before sending begin/step data",
+       r.returncode != 0 and "not the new vHub Worker" in (r.stdout + r.stderr) and all(p != "/_load/begin" and not p.startswith("/_load/step") for _m, p in old_requests), (r.stderr[-500:], old_requests))
+    # even if an old/impostor server answers 200 HTML, identity marker is required
+    class ImpostorHandler(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            old_requests.append(("GET", self.path)); b = b"<html>old server</html>"
+            self.send_response(200); self.send_header("content-type", "text/html"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        def do_POST(self):
+            old_requests.append(("POST", self.path)); self.send_response(404); self.end_headers()
+    old_requests.clear()
+    imp = ThreadingHTTPServer(("127.0.0.1", 8842), ImpostorHandler)
+    _thr.Thread(target=imp.serve_forever, daemon=True).start()
+    r = run([PYTHON, "worker/move/load.py", "--url", "http://127.0.0.1:8842", "--dump", dump, "--mapping", map_full, "--run", "old2", "--token", "loadtok"], timeout=30)
+    imp.shutdown(); imp.server_close()
+    ok("1: load refuses a 200 HTML impostor before sending begin/step data",
+       r.returncode != 0 and not any(m == "POST" for m, _p in old_requests), (r.stderr[-500:], old_requests))
+
     # --- missing mapping stops the load; app gates closed; fixing and rerunning resets cleanly ---
     worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok")
+    st0 = worker.request("GET", "/_load/status", headers={"x-loader-token": "loadtok"})
+    ok("1: Worker status identifies itself and the closed state", st0.status == 200 and st0.json.get("service") == "vhub-worker" and st0.json.get("open") is False, st0.body[:200])
     def load_cmd(mapping=map_full, extra=()):
         return run([PYTHON, "worker/move/load.py", "--url", worker.main, "--dump", dump, "--mapping", mapping, "--run", "run1", "--token", "loadtok", *extra], timeout=180)
     r = load_cmd(map_missing)

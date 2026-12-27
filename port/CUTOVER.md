@@ -43,11 +43,22 @@ python3 dev/check_end.py             # throwaway Postgres export -> D1 load/veri
 
 ## 2. Load, verify, open
 
+**DNS still points at the old Django server**, so do not send loads/smoke checks to
+`https://hub.crowder.cloud` directly. Use the new Worker's own address (its workers.dev/staging
+address) if the Worker accepts that host, or keep the production host name and connect to the
+Worker edge with `--resolve host:port:worker-edge-ip` (and `curl --resolve` for smoke checks).
+The load program first calls `GET /_load/status` and refuses unless it gets the vHub Worker's
+JSON identity marker and a closed state; it sends no `begin`/rows to anything else.
+
 ```sh
 cd vHub-blood/worker
-python3 move/load.py --url https://hub.crowder.cloud --dump /backups/vhub-cutover-... \
-  --mapping /path/to/antigen-mapping.json --run move-$(date +%Y%m%d-%H%M) \
-  --token-file ~/.vhub-loader-token --batch 50
+export WORKER_HOST=hub.crowder.cloud
+export WORKER_EDGE_IP=$(dig +short "$WORKER_DIRECT_HOST" | head -1)   # new Worker's edge address
+python3 move/load.py --url "https://$WORKER_HOST" --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP" \
+  --dump /backups/vhub-cutover-... --mapping /path/to/antigen-mapping.json \
+  --run move-$(date +%Y%m%d-%H%M) --token-file ~/.vhub-loader-token --batch 50
+python3 move/verify.py --url "https://$WORKER_HOST" --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP" \
+  --dump /backups/vhub-cutover-... --run move-YYYYMMDD-HHMM --token-file ~/.vhub-loader-token
 ```
 - `begin`/`step` are repeatable: if the laptop or connection drops, rerun the same command and it
   replays completed steps (`--stop-after N` rehearses interruption). Do not change the dump/run
@@ -61,9 +72,11 @@ python3 move/load.py --url https://hub.crowder.cloud --dump /backups/vhub-cutove
 
 ## 3. Smoke checks, then switch DNS
 
-1. `curl -fsS https://hub.crowder.cloud/healthz` -> `ok`; check `/login/`, admin sign-in and a
-   paired kitchen screen at **both** addresses (a paired `vhub_device` screen must never be
-   redirected from `hub.crowdersoup.com`).
+1. Before changing DNS, smoke-check the Worker with `curl --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP"
+   -fsS https://$WORKER_HOST/healthz` -> `ok`, plus `/login/`, admin sign-in and a paired kitchen
+   screen at **both** addresses (a paired `vhub_device` screen must never be redirected from
+   `hub.crowdersoup.com`). Use the same `--resolve` for any host-name-sensitive check; after DNS
+   moves, repeat without `--resolve` against both hosts.
 2. Run the operator list commands in `port/ADMIN.md` (users/links, household members, device
    count, open invites); verify counts match the export.
 3. Move both hostnames (`hub.crowder.cloud` and `hub.crowdersoup.com`) to the Worker. Keep DNS

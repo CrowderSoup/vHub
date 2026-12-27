@@ -573,10 +573,13 @@ fn end_open(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch }
 }
 
 fn end_status(c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
-    let o = vsuite.Obj.new(); o.bool("ok", true)
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("service", "vhub-worker")
+    let mut_open: bool = false
     if end_state()? is .Some(st) {
         o.text("status", st.status); o.text("run", st.run); o.text("manifest_hash", st.manifest_hash); o.text("detail", st.detail)
+        mut_open = st.status == "open"
     } else { o.text("status", "none") }
+    o.bool("open", mut_open)
     end_json(200, o.done())
 }
 
