@@ -287,6 +287,47 @@ INSERT INTO households_householdinvite (id, household_id, display_name, email, r
            (ri.status, inv_row, db_one(winv, "SELECT accepted_at FROM households_householdinvite WHERE token = 'invite-token-1'")))
     finally: winv.stop()
 
+    # --- Fix 4: unverified email never claims an address, email join, or account email ---------
+    unv_seed = """
+INSERT INTO households_household (id, name, slug, timezone, created_at) VALUES (1, 'Home', 'home', 'America/Denver', '2026-01-01T00:00:00+00:00');
+INSERT INTO users_user (id, password, username, email, first_name, last_name, is_active, date_joined, is_superuser, is_staff) VALUES
+ (70, '', 'existing', 'stored@example.com', 'Existing', 'User', 1, '2026-01-01T00:00:00+00:00', 0, 0),
+ (71, '', 'taken', 'taken@example.com', 'Taken', 'User', 1, '2026-01-01T00:00:00+00:00', 0, 0);
+INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES
+ ('issuer-here', 'sub-existing', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', '{}', 70);
+INSERT INTO households_householdinvite (id, household_id, display_name, email, role, token, created_at, expires_at) VALUES
+ (1, 1, 'Existing', 'claim@example.com', 'member', 'invite-claim', '2026-01-01T00:00:00+00:00', '2030-01-01T00:00:00+00:00'),
+ (2, 1, 'Fresh', 'fresh@example.com', 'member', 'invite-fresh', '2026-01-01T00:00:00+00:00', '2030-01-01T00:00:00+00:00');
+""".replace("issuer-here", idp.issuer)
+    wunv = Server(port=int(os.environ.get("VHUB_CHECK_PORT8", "8796")), issuer=idp.issuer, seed_sql=unv_seed)
+    try:
+        cu = Client(wunv)
+        ru, _ = login_worker(wunv, cu, {"sub": "sub-existing", "preferred_username": "existing", "name": "Existing User", "email": "claim@example.com", "email_verified": False}, idp)
+        ok("fix4: unverified email neither replaces the account email nor joins a household by email",
+           ru.status == 302
+           and db_one(wunv, "SELECT email FROM users_user WHERE id = 70") == "stored@example.com"
+           and db_one(wunv, "SELECT COUNT(*) FROM households_householdmember WHERE user_id = 70") == 0
+           and db_one(wunv, "SELECT accepted_at FROM households_householdinvite WHERE token = 'invite-claim'") is None,
+           (ru.status, db_rows(wunv, "SELECT id, email FROM users_user"), db_rows(wunv, "SELECT id, email, accepted_at FROM households_householdinvite"), db_rows(wunv, "SELECT * FROM households_householdmember")))
+        ct = Client(wunv)
+        rt, _ = login_worker(wunv, ct, {"sub": "sub-thief", "preferred_username": "thief", "email": "taken@example.com", "email_verified": False}, idp)
+        ok("fix4: unverified email cannot take an address another account has",
+           rt.status == 403 and "Verify your email" in rt.body
+           and db_one(wunv, "SELECT email FROM users_user WHERE id = 71") == "taken@example.com"
+           and db_one(wunv, "SELECT COUNT(*) FROM users_user WHERE email = 'taken@example.com'") == 1
+           and db_one(wunv, "SELECT COUNT(*) FROM socialaccount_socialaccount WHERE uid = 'sub-thief'") == 0,
+           (rt.status, rt.body[:200], db_rows(wunv, "SELECT id, username, email FROM users_user")))
+        cf = Client(wunv)
+        rf, _ = login_worker(wunv, cf, {"sub": "sub-fresh", "preferred_username": "fresh", "email": "fresh@example.com", "email_verified": False}, idp)
+        fresh_user = db_rows(wunv, "SELECT id, email FROM users_user WHERE username = 'fresh'")
+        ok("fix4: unverified email is not stored or used for an invite on a new account",
+           rf.status == 302 and len(fresh_user) == 1 and fresh_user[0]["email"] == ""
+           and db_one(wunv, "SELECT COUNT(*) FROM users_user WHERE email = 'fresh@example.com'") == 0
+           and db_one(wunv, "SELECT accepted_at FROM households_householdinvite WHERE token = 'invite-fresh'") is None
+           and db_one(wunv, "SELECT COUNT(*) FROM households_householdmember WHERE user_id = ?", (fresh_user[0]["id"],)) == 0,
+           (rf.status, fresh_user, db_one(wunv, "SELECT accepted_at FROM households_householdinvite WHERE token = 'invite-fresh'")))
+    finally: wunv.stop()
+
     # --- production-shaped old links (pocketid/google), household lat/lon, time from Worker -----------------
     prod_seed = """
 INSERT INTO households_household (id, name, slug, timezone, vtodo_workspace_id, latitude, longitude, place_name, created_at) VALUES (5, 'Home', 'home', 'America/Denver', 2, 39.7392, -104.9903, 'Denver', '2026-01-01T00:00:00+00:00');
