@@ -324,6 +324,7 @@ pub fn hh_settings_post(c: Ctx, a: HubAccess) -> artery.Response needs { Db, art
         let member_ids = hh_fields_all(fields.clone(), "member")
         let members = hh_member_rows(h.id, c.now)?
         let mut_order: i64 = 0
+        let mut_stmts: Vec<DbStmt> = []
         for raw_id in member_ids {
             let .Some(mid) = hh_i64_opt(raw_id) else { continue }
             let mut_row: Option<HHMemberRow> = .None
@@ -336,13 +337,14 @@ pub fn hh_settings_post(c: Ctx, a: HubAccess) -> artery.Response needs { Db, art
             let color_final: str = if hh_valid_color(color_raw.clone()) { hh_upper_str(color_raw) } else { m.color.clone() }
             let assignee_raw = hh_field(fields.clone(), "m${mid}-assignee")
             let assignee: Option<i64> = hh_i64_opt(assignee_raw)
-            let _ = Db.run("UPDATE households_householdmember SET display_name = ?, color = ?, vtodo_assignee_id = ?, sort_order = ? WHERE id = ? AND household_id = ?", [
+            mut_stmts.push(DbStmt { sql: "UPDATE households_householdmember SET display_name = ?, color = ?, vtodo_assignee_id = ?, sort_order = ? WHERE id = ? AND household_id = ?", params: [
                 vsuite.text(name_final), vsuite.text(color_final),
                 if assignee is .Some(a2) { vsuite.int(a2) } else { artery.Value.Null },
                 vsuite.int(mut_order), vsuite.int(mid), vsuite.int(h.id),
-            ])?
+            ] })
             mut_order += 1
         }
+        if mut_stmts.len() > 0 { let _ = db_batch(mut_stmts)? }
         hh_flash(c.clone(), "success", "People saved.")?
         return hh_redirect_people()
     }
@@ -382,10 +384,14 @@ pub fn hh_settings_post(c: Ctx, a: HubAccess) -> artery.Response needs { Db, art
             hh_flash(c.clone(), "error", "You can't remove yourself.")?
             return hh_redirect_people()
         }
-        // Atomic conditional delete protects the last admin under parallel requests.
-        let del = Db.run("DELETE FROM households_householdmember WHERE id = ? AND household_id = ? AND NOT (role = 'admin' AND (SELECT COUNT(*) FROM households_householdmember WHERE household_id = ? AND role = 'admin' AND id != ?) = 0)", [vsuite.int(mid), vsuite.int(h.id), vsuite.int(h.id), vsuite.int(mid)])?
-        if del.changes == 1 {
-            let _ = Db.run("DELETE FROM households_householdinvite WHERE member_id = ? AND accepted_at IS NULL", [vsuite.int(mid)])?
+        // Atomic conditional delete protects the last admin under parallel requests; its open
+        // invites are removed in the same batch only if the member row was actually deleted.
+        let stmts: Vec<DbStmt> = [
+            DbStmt { sql: "DELETE FROM households_householdmember WHERE id = ? AND household_id = ? AND NOT (role = 'admin' AND (SELECT COUNT(*) FROM households_householdmember WHERE household_id = ? AND role = 'admin' AND id != ?) = 0)", params: [vsuite.int(mid), vsuite.int(h.id), vsuite.int(h.id), vsuite.int(mid)] },
+            DbStmt { sql: "DELETE FROM households_householdinvite WHERE member_id = ? AND accepted_at IS NULL AND NOT EXISTS (SELECT 1 FROM households_householdmember WHERE id = ?)", params: [vsuite.int(mid), vsuite.int(mid)] },
+        ]
+        let del = db_batch(stmts)?
+        if del.len() > 0 && del[0].changes == 1 {
             hh_flash(c.clone(), "success", "Removed ${row_name}. Their chores show on Everyone now.")?
         } else if row_role == "admin" {
             hh_flash(c.clone(), "error", "The household needs another admin first.")?
@@ -408,6 +414,7 @@ pub fn hh_settings_post(c: Ctx, a: HubAccess) -> artery.Response needs { Db, art
         let shown = hh_fields_all(fields.clone(), "shown")
         let list_ids = hh_fields_all(fields.clone(), "list")
         let mut_order: i64 = 0
+        let mut_stmts: Vec<DbStmt> = []
         for id in list_ids {
             let mut_is_existing = false
             for r in existing.clone() { if r.id == id { mut_is_existing = true } }
@@ -415,19 +422,19 @@ pub fn hh_settings_post(c: Ctx, a: HubAccess) -> artery.Response needs { Db, art
             let mut_name: str = if name_raw.len() > 80 { name_raw[0..name_raw.floor_char_boundary(80)].clone() } else { name_raw }
             let is_shown = shown.contains(id.clone())
             if mut_is_existing {
-                let _ = Db.run("UPDATE households_householdlist SET title_override = ?, is_hidden = ?, sort_order = ? WHERE household_id = ? AND vjournal_list_id = ?", [
+                mut_stmts.push(DbStmt { sql: "UPDATE households_householdlist SET title_override = ?, is_hidden = ?, sort_order = ? WHERE household_id = ? AND vjournal_list_id = ?", params: [
                     vsuite.text(mut_name), vsuite.int(if is_shown { 0 } else { 1 }), vsuite.int(mut_order), vsuite.int(h.id), vsuite.text(id.clone()),
-                ])?
+                ] })
             } else if is_shown {
-                // only create for a list vJournal currently offers
                 let mut_off = false
                 if offered is .Some(off) { for o in off { if o == id { mut_off = true } } }
                 if mut_off {
-                    let _ = Db.run("INSERT INTO households_householdlist (household_id, vjournal_list_id, title_override, sort_order, is_hidden) VALUES (?, ?, ?, ?, 0)", [vsuite.int(h.id), vsuite.text(id.clone()), vsuite.text(mut_name), vsuite.int(mut_order)])?
+                    mut_stmts.push(DbStmt { sql: "INSERT INTO households_householdlist (household_id, vjournal_list_id, title_override, sort_order, is_hidden) VALUES (?, ?, ?, ?, 0)", params: [vsuite.int(h.id), vsuite.text(id.clone()), vsuite.text(mut_name), vsuite.int(mut_order)] })
                 }
             }
             mut_order += 1
         }
+        if mut_stmts.len() > 0 { let _ = db_batch(mut_stmts)? }
         hh_flash(c.clone(), "success", "Lists saved.")?
         return hh_redirect_lists()
     }

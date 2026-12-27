@@ -105,7 +105,7 @@ pub fn pair_deny(c: Ctx, request_id: i64) needs { Db } fails { artery.BindingErr
 /// Approves an open request and creates its device. The raw device token is generated here and
 /// only stored sealed; returns the device name on success, nothing if the request was taken or
 /// expired meanwhile (the created device is removed on losing the race).
-pub fn pair_approve(c: Ctx, request_id: i64, household_id: i64, account_id: i64, name: str) -> Option<str> needs { Db, artery.Crypto, artery.Vars } fails { artery.BindingError } {
+pub fn pair_approve(c: Ctx, request_id: i64, household_id: i64, account_id: i64, name: str) -> Option<str> needs { Db, artery.Crypto, artery.Vars, artery.Fetch } fails { artery.BindingError } {
     let trimmed = vsuite.trim(name)
     let capped: str = if trimmed.len() > 60 { trimmed[0..trimmed.floor_char_boundary(60)].clone() } else { trimmed.clone() }
     let clean: str = if capped.len() == 0 { "Kitchen screen" } else { capped.clone() }
@@ -119,20 +119,15 @@ pub fn pair_approve(c: Ctx, request_id: i64, household_id: i64, account_id: i64,
     let token_hash = pair_hash_secret(token.clone())?
     let key = signing_key()?
     let sealed = vsuite.b64(artery.seal(key, std.bytes.of_str(hash.clone()), std.bytes.of_str(token.clone()))?)
-    let made = Db.query(
-        "INSERT INTO devices_hubdevice (household_id, name, token_hash, approved_by_id, approved_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
-        [vsuite.int(household_id), vsuite.text(clean.clone()), vsuite.text(token_hash), vsuite.int(account_id), vsuite.text(vsuite.iso(c.now))],
-    )?
-    if made.len() != 1 { return .None }
-    let device_id = made[0].int("id")
-    let upd = Db.run(
-        "UPDATE devices_pairingrequest SET status = 'approved', device_id = ?, pending_token = ? WHERE id = ? AND status = 'pending' AND expires_at > ?",
-        [vsuite.int(device_id), vsuite.text(sealed), vsuite.int(request_id), vsuite.text(vsuite.iso(c.now))],
-    )?
-    if upd.changes != 1 {
-        let _ = Db.run("DELETE FROM devices_hubdevice WHERE id = ?", [vsuite.int(device_id)])?
-        return .None
-    }
+    let now_iso = vsuite.iso(c.now)
+    // Device creation, request approval and orphan removal are one atomic D1 batch.
+    let stmts: Vec<DbStmt> = [
+        DbStmt { sql: "INSERT INTO devices_hubdevice (household_id, name, token_hash, approved_by_id, approved_at) VALUES (?, ?, ?, ?, ?)", params: [vsuite.int(household_id), vsuite.text(clean.clone()), vsuite.text(token_hash.clone()), vsuite.int(account_id), vsuite.text(now_iso.clone())] },
+        DbStmt { sql: "UPDATE devices_pairingrequest SET status = 'approved', device_id = (SELECT id FROM devices_hubdevice WHERE token_hash = ?), pending_token = ? WHERE id = ? AND status = 'pending' AND expires_at > ?", params: [vsuite.text(token_hash.clone()), vsuite.text(sealed), vsuite.int(request_id), vsuite.text(now_iso)] },
+        DbStmt { sql: "DELETE FROM devices_hubdevice WHERE token_hash = ? AND NOT EXISTS (SELECT 1 FROM devices_pairingrequest WHERE device_id = devices_hubdevice.id)", params: [vsuite.text(token_hash)] },
+    ]
+    let res = db_batch(stmts)?
+    if res.len() < 3 || res[1].changes != 1 { return .None }
     .Some(clean)
 }
 
@@ -170,11 +165,16 @@ pub fn pair_revoke(c: Ctx, device_id: i64, household_id: i64) needs { Db } fails
 }
 
 /// Scheduled clean-up: expired pairing requests, expired failure windows.
-pub fn pair_tidy(c: Ctx) -> i64 needs { Db } fails { artery.BindingError } {
+pub fn pair_tidy(c: Ctx) -> i64 needs { Db, artery.Fetch } fails { artery.BindingError } {
     let now_iso = vsuite.iso(c.now)
-    let r1 = Db.run("DELETE FROM devices_pairingrequest WHERE expires_at <= ?", [vsuite.text(now_iso.clone())])?
-    let r2 = Db.run("DELETE FROM pair_failures WHERE expires_at <= ?", [vsuite.text(now_iso)])?
-    (r1.changes + r2.changes).to_i64()
+    let stmts: Vec<DbStmt> = [
+        DbStmt { sql: "DELETE FROM devices_pairingrequest WHERE expires_at <= ?", params: [vsuite.text(now_iso.clone())] },
+        DbStmt { sql: "DELETE FROM pair_failures WHERE expires_at <= ?", params: [vsuite.text(now_iso)] },
+    ]
+    let res = db_batch(stmts)?
+    let mut_n: i64 = 0
+    for r in res { mut_n += r.changes }
+    mut_n
 }
 
 pub fn pair_too_many_failures(c: Ctx, account_id: i64) -> bool needs { Db } fails { artery.BindingError } {

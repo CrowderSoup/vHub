@@ -19,6 +19,20 @@ installOutboundFetch({
 	before: async (input, init, realFetch) => {
 		let url;
 		try { url = new URL(typeof input === "string" || input instanceof URL ? input : input.url); } catch { return undefined; }
+		if (url.hostname === "d1batch.internal") {
+			// Atomic D1 batch for multi-statement writes (RULES "Storage").
+			const raw = init?.body ? await new Response(init.body).text() : "{}";
+			let payload = {};
+			try { payload = JSON.parse(raw || "{}"); } catch { return Response.json({ error: "bad batch body" }, { status: 400 }); }
+			try {
+				const stmts = (payload.statements || []).map((s) => envSingleton.DB.prepare(String(s.sql)).bind(...(s.params || [])));
+				const res = await envSingleton.DB.batch(stmts);
+				return Response.json({ results: res.map((r) => ({ changes: Number(r?.meta?.changes ?? r?.changes ?? 0), last_row_id: Number(r?.meta?.last_row_id ?? r?.last_row_id ?? 0) })) });
+			} catch (e) {
+				console.error("vhub: D1 batch failed:", e?.message ?? e);
+				return Response.json({ error: String(e?.message ?? e) }, { status: 500 });
+			}
+		}
 		if (url.hostname === "srcfetch.internal") {
 			// Bounded-concurrency batch for vTodo/vJournal: max six in flight, each with its own
 			// timeout, redirects never followed. Answers stay in input order.

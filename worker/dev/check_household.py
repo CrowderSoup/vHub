@@ -42,6 +42,11 @@ def rows(server, sql, params=()):
     finally: c.close()
 def db_one(server, sql, params=()):
     r = rows(server, sql, params); return list(r[0].values())[0] if r else None
+def dbexec(server, sql, params=()):
+    files = [f for f in glob.glob(os.path.join(server.state, "d1", "**", "*.sqlite"), recursive=True) if "metadata" not in f]
+    c = sqlite3.connect(files[0], timeout=20)
+    try: c.execute(sql, params); c.commit()
+    finally: c.close()
 class Dj:
     def __init__(self):
         self.port = DPORT; self.main = f"http://localhost:{DPORT}"; self.db = tempfile.mktemp(prefix="vhub-djhh-", suffix=".sqlite3", dir="/tmp/opencode")
@@ -253,6 +258,52 @@ try:
     myid = 7 if survivor is a1 else 8
     r = form_post(survivor, "/household/settings/", {"op": "remove_member", "member": str(myid)}, surv_c)
     ok("last admin cannot remove self (leave)", r.status == 302 and db_one(worker, "SELECT COUNT(*) FROM households_householdmember WHERE id = ?", (myid,)) == 1)
+    # --- FIX 1: multi-statement writes are one atomic D1 batch (injected failures) ----------
+    r = form_post(admin, "/household/", {"op": "invite", "name": "Old", "email": "replace@example.com", "role": "member"}, csrf)
+    old_id = db_one(worker, "SELECT id FROM households_householdinvite WHERE email = 'replace@example.com'")
+    old_tok = db_one(worker, "SELECT token FROM households_householdinvite WHERE id = ?", (old_id,))
+    dbexec(worker, "CREATE TRIGGER fail_inv_insert BEFORE INSERT ON households_householdinvite WHEN NEW.email = 'replace@example.com' BEGIN SELECT RAISE(ABORT, 'injected'); END")
+    r = form_post(admin, "/household/", {"op": "invite", "name": "New", "email": "replace@example.com", "role": "member"}, csrf)
+    ok("fix1: failed invite replace leaves the old invite intact (batch rollback)",
+       r.status == 302 and db_one(worker, "SELECT id FROM households_householdinvite WHERE email = 'replace@example.com'") == old_id
+       and db_one(worker, "SELECT token FROM households_householdinvite WHERE id = ?", (old_id,)) == old_tok,
+       (r.status, rows(worker, "SELECT id, token, accepted_at FROM households_householdinvite WHERE email = 'replace@example.com'")))
+    dbexec(worker, "DROP TRIGGER fail_inv_insert")
+    r = form_post(admin, "/household/", {"op": "invite", "name": "New", "email": "replace@example.com", "role": "member"}, csrf)
+    ok("fix1: retrying invite replace replaces old invite atomically",
+       r.status == 302 and db_one(worker, "SELECT COUNT(*) FROM households_householdinvite WHERE email = 'replace@example.com' AND accepted_at IS NULL") == 1
+       and db_one(worker, "SELECT id FROM households_householdinvite WHERE email = 'replace@example.com'") != old_id)
+    # Accept/invite atomic failure: trigger aborts the membership insert, invite must stay unused
+    r = form_post(admin, "/household/", {"op": "invite", "name": "Fail Person", "email": "failaccept@example.com", "role": "member"}, csrf)
+    fa_id = db_one(worker, "SELECT id FROM households_householdinvite WHERE email = 'failaccept@example.com'")
+    fa_tok = db_one(worker, "SELECT token FROM households_householdinvite WHERE id = ?", (fa_id,))
+    fu = Client(worker)
+    ok("fix1: fresh user signs in for invite failure test", login(worker, fu, {"sub": "sub-failaccept-user", "preferred_username": "failuser", "email": "failuser@example.com", "email_verified": True}, idp).status == 302)
+    dbexec(worker, "CREATE TRIGGER fail_member_insert BEFORE INSERT ON households_householdmember WHEN NEW.display_name = 'Fail Person' BEGIN SELECT RAISE(ABORT, 'injected'); END")
+    r = fu.get(f"/invite/{fa_tok}/")
+    ok("fix1: failed membership insert rolls back invite claim (invite still unused)",
+       r.status >= 500 and db_one(worker, "SELECT accepted_at FROM households_householdinvite WHERE id = ?", (fa_id,)) is None,
+       (r.status, db_one(worker, "SELECT accepted_at FROM households_householdinvite WHERE id = ?", (fa_id,))))
+    dbexec(worker, "DROP TRIGGER fail_member_insert")
+    r = fu.get(f"/invite/{fa_tok}/")
+    ok("fix1: retry after failure accepts the same invite and joins", r.status == 302 and db_one(worker, "SELECT accepted_at FROM households_householdinvite WHERE id = ?", (fa_id,)) is not None
+       and db_one(worker, "SELECT COUNT(*) FROM households_householdmember WHERE household_id = 1 AND display_name = 'Fail Person'") == 1, r.status)
+    # link_create is one batch: failing social link insert leaves no orphan account
+    dbexec(worker, "CREATE TRIGGER fail_social_insert BEFORE INSERT ON socialaccount_socialaccount WHEN NEW.uid = 'sub-batchfail' BEGIN SELECT RAISE(ABORT, 'injected'); END")
+    bf = Client(worker)
+    r = login(worker, bf, {"sub": "sub-batchfail", "preferred_username": "batchfail", "email": "batchfail@example.com", "email_verified": True}, idp)
+    ok("fix1: failed Antigen link creation rolls back the new user row",
+       db_one(worker, "SELECT COUNT(*) FROM users_user WHERE email = 'batchfail@example.com'") == 0 and r.status >= 500, (r.status, db_one(worker, "SELECT COUNT(*) FROM users_user WHERE email = 'batchfail@example.com'")))
+    dbexec(worker, "DROP TRIGGER fail_social_insert")
+    r = login(worker, bf, {"sub": "sub-batchfail", "preferred_username": "batchfail", "email": "batchfail@example.com", "email_verified": True}, idp)
+    ok("fix1: retry sign-in creates the account and Antigen link", r.status == 302 and db_one(worker, "SELECT COUNT(*) FROM users_user WHERE email = 'batchfail@example.com'") == 1)
+    # save_people batch rollback when one update fails
+    dbexec(worker, "CREATE TRIGGER fail_people_update BEFORE UPDATE OF display_name ON households_householdmember WHEN NEW.id = 4 BEGIN SELECT RAISE(ABORT, 'injected'); END")
+    r = form_post(admin, "/household/settings/", [("op", "save_people"), ("member", "4"), ("member", "1"), ("m4-name", "ShouldNotSave"), ("m1-name", "ShouldNotSaveEither")], csrf)
+    ok("fix1: save_people failure rolls back every member update",
+       db_one(worker, "SELECT display_name FROM households_householdmember WHERE id = 1") != "ShouldNotSaveEither" and db_one(worker, "SELECT display_name FROM households_householdmember WHERE id = 4") != "ShouldNotSave", r.status)
+    dbexec(worker, "DROP TRIGGER fail_people_update")
+
 finally:
     if worker: worker.stop()
     if worker2: worker2.stop()

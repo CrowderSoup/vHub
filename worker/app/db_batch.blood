@@ -1,0 +1,56 @@
+/// Atomic D1 batch through the Worker bridge: one call, statements in order in one transaction.
+/// Any failure rolls the whole batch back and fails the call, so multi-statement writes can be
+/// all-or-nothing (RULES "Storage": one action is one D1 batch).
+namespace vhub
+
+pub struct DbStmt {
+    pub sql: str = ""
+    pub params: Vec<artery.Value> = []
+}
+
+pub struct DbBatchResult {
+    pub changes: i64 = 0
+    pub last_row_id: i64 = 0
+}
+
+fn db_value_json(v: artery.Value) -> str {
+    match v {
+        artery.Value.Null => "null",
+        artery.Value.Int { value } => "$value",
+        artery.Value.Real { value } => "$value",
+        artery.Value.Text { value } => vsuite.quoted(value),
+        artery.Value.Blob { value } => {
+            let _ = value
+            "null"
+        }
+    }
+}
+
+pub fn db_batch(stmts: Vec<DbStmt>) -> Vec<DbBatchResult> needs { artery.Fetch } fails { artery.BindingError } {
+    let parts: Vec<str> = []
+    for s in stmts {
+        let pj: Vec<str> = []
+        for p in s.params { pj.push(db_value_json(p)) }
+        let o = vsuite.Obj.new()
+        o.text("sql", s.sql)
+        o.raw("params", "[${std.text.join(pj, ",")}]")
+        parts.push(o.done())
+    }
+    let body = "{\"statements\":[${std.text.join(parts, ",")}]}"
+    let req = artery.Request { method: "POST", url: "https://d1batch.internal/batch", body: std.bytes.of_str(body) }
+    req.headers.set("content-type", "application/json")
+    let res = artery.Fetch.send(req)?
+    if res.status != 200 {
+        let msg: str = vsuite.text_at(vsuite.parsed(res.text_body()) ?? std.json.Value.Null, "error") ?? "D1 batch failed"
+        fail artery.BindingError { binding: "DB", reason: msg }
+    }
+    let data = vsuite.parsed(res.text_body()) ?? std.json.Value.Null
+    let out: Vec<DbBatchResult> = []
+    for item in vsuite.list_at(data, "results") ?? [] {
+        out.push(DbBatchResult {
+            changes: vsuite.int_at(item.clone(), "changes") ?? 0,
+            last_row_id: vsuite.int_at(item, "last_row_id") ?? 0,
+        })
+    }
+    out
+}

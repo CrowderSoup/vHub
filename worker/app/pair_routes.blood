@@ -75,7 +75,7 @@ fn activate_page(c: Ctx, household_name: str, is_admin: bool, code: str, error: 
     html_response(status, html)
 }
 
-fn activate(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+fn activate(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
     let .Some(acct) = c.account.clone() else { return pair_login_redirect(c.clone()) }
     let .Some(m) = c.membership.clone() else { return html_response(403, no_household_html(c.clone(), acct)) }
     let .Some(h) = c.household.clone() else { return html_response(403, no_household_html(c.clone(), acct)) }

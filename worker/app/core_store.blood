@@ -115,18 +115,20 @@ pub fn account_for_session(req: artery.Request, origin: str, now: i64) -> Option
     b.account
 }
 
-pub fn begin_session(c: Ctx, account_id: i64) -> str needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+pub fn begin_session(c: Ctx, account_id: i64) -> str needs { Db, artery.Crypto, artery.Fetch, artery.RequestData } fails { artery.BindingError } {
     let token = vsuite.new_secret()?
     let h = vsuite.hash_secret(token.clone())?
     let o = vsuite.Obj.new()
     o.int("user_id", account_id)
     o.text("_auth_user_id", "$account_id")
     let name = vsuite.session_cookie_name(c.origin)
+    let mut_stmts: Vec<DbStmt> = []
     if c.req.cookie(name) is .Some(old) {
-        if old.len() == 43 { let _ = Db.run("DELETE FROM django_session WHERE session_key = ?", [vsuite.text(vsuite.hash_secret(old)?)])? }
+        if old.len() == 43 { mut_stmts.push(DbStmt { sql: "DELETE FROM django_session WHERE session_key = ?", params: [vsuite.text(vsuite.hash_secret(old)?)] }) }
     }
-    let _ = Db.run("INSERT INTO django_session (session_key, session_data, expire_date) VALUES (?, ?, ?)", [vsuite.text(h), vsuite.text(o.done()), vsuite.text(vsuite.iso(c.now + SESSION_SECONDS))])?
-    let _ = Db.run("UPDATE users_user SET last_login = ? WHERE id = ?", [vsuite.text(vsuite.iso(c.now)), vsuite.int(account_id)])?
+    mut_stmts.push(DbStmt { sql: "INSERT INTO django_session (session_key, session_data, expire_date) VALUES (?, ?, ?)", params: [vsuite.text(h), vsuite.text(o.done()), vsuite.text(vsuite.iso(c.now + SESSION_SECONDS))] })
+    mut_stmts.push(DbStmt { sql: "UPDATE users_user SET last_login = ? WHERE id = ?", params: [vsuite.text(vsuite.iso(c.now)), vsuite.int(account_id)] })
+    let _ = db_batch(mut_stmts)?
     token
 }
 
@@ -177,23 +179,18 @@ fn free_username(base: str, sub: str) -> str needs { Db, artery.Crypto } fails {
     "antigen-${sub}-${vsuite.hex(artery.random_bytes(4)?)}"
 }
 
-fn link_create(issuer: str, sub: str, email: str, username: str, first_name: str, last_name: str, now: i64) -> i64 needs { Db, artery.Crypto } fails { artery.BindingError } {
+fn link_create(issuer: str, sub: str, email: str, username: str, first_name: str, last_name: str, now: i64) -> i64 needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
     let uname = free_username(username, sub)?
-    // One conditional statement: no new account if this verified email is already known.
-    let rows = Db.query(
-        "INSERT INTO users_user (password, username, email, first_name, last_name, is_active, date_joined, is_superuser, is_staff) SELECT '', ?1, ?2, ?3, ?4, 1, ?5, 0, 0 WHERE ?2 = '' OR NOT EXISTS (SELECT 1 FROM users_user WHERE lower(email) = lower(?2)) RETURNING id",
-        [vsuite.text(uname.clone()), vsuite.text(email.clone()), vsuite.text(first_name.clone()), vsuite.text(last_name.clone()), vsuite.text(vsuite.iso(now))],
-    )?
-    if rows.len() != 1 { return 0 }
-    let id = rows[0].int("id")
-    if email.len() > 0 {
-        let _ = Db.run("INSERT OR IGNORE INTO account_emailaddress (email, verified, \"primary\", user_id) VALUES (?, 1, 1, ?)", [vsuite.text(email.clone()), vsuite.int(id)])?
-    }
-    if !link_claim(issuer.clone(), sub.clone(), id, now)? {
-        let _ = Db.run("DELETE FROM users_user WHERE id = ?", [vsuite.int(id)])?
-        return 0
-    }
-    id
+    let now_iso = vsuite.iso(now)
+    // Creating the account, its verified email row and the Antigen link is one D1 batch.
+    let stmts: Vec<DbStmt> = [
+        DbStmt { sql: "INSERT INTO users_user (password, username, email, first_name, last_name, is_active, date_joined, is_superuser, is_staff) SELECT '', ?1, ?2, ?3, ?4, 1, ?5, 0, 0 WHERE ?2 = '' OR NOT EXISTS (SELECT 1 FROM users_user WHERE lower(email) = lower(?2))", params: [vsuite.text(uname.clone()), vsuite.text(email.clone()), vsuite.text(first_name.clone()), vsuite.text(last_name.clone()), vsuite.text(now_iso.clone())] },
+        DbStmt { sql: "INSERT OR IGNORE INTO account_emailaddress (email, verified, \"primary\", user_id) SELECT ?1, 1, 1, id FROM users_user WHERE username = ?2 AND ?1 != ''", params: [vsuite.text(email.clone()), vsuite.text(uname.clone())] },
+        DbStmt { sql: "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) SELECT ?1, ?2, ?3, ?3, '{}', id FROM users_user WHERE username = ?4", params: [vsuite.text(issuer.clone()), vsuite.text(sub.clone()), vsuite.text(now_iso), vsuite.text(uname.clone())] },
+    ]
+    let res = db_batch(stmts)?
+    if res.len() < 3 || res[0].changes != 1 || res[2].changes != 1 { return 0 }
+    res[0].last_row_id
 }
 
 pub struct Resolved {
@@ -204,7 +201,7 @@ pub struct Resolved {
 
 /// Resolve a sign-in through vsuite.decide over what D1 found; retry when an atomic claim or
 /// create lost a race (two simultaneous first sign-ins).
-pub fn resolve_account(issuer: str, sub: str, verified_email: str, unverified_email: str, signup_open: bool, username: str, first_name: str, last_name: str, now: i64) -> Resolved needs { Db, artery.Crypto } fails { artery.BindingError } {
+pub fn resolve_account(issuer: str, sub: str, verified_email: str, unverified_email: str, signup_open: bool, username: str, first_name: str, last_name: str, now: i64) -> Resolved needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
     for _ in 0..4 {
         let matched = link_matched(issuer.clone(), sub.clone())?
         let email_for_owners = if verified_email.len() > 0 { verified_email.clone() } else { unverified_email.clone() }
