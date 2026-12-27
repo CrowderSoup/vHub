@@ -1,7 +1,316 @@
-/// Stub for S2 upstream sources; that slice replaces this file with its routes.
+/// S2 routes: the scheduled cache prune (`/__internal/src/refresh`) and dev-only source/cache
+/// probes under `/_dev/src/` when DEV=1 (used by dev/check_src.py; production returns none).
 namespace vhub
 
-pub fn src_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
-    let _ = c
+fn src_json_response(status: u16, body: str) -> artery.Response {
+    let res = artery.Response.text(status, body)
+    res.headers.set("content-type", "application/json")
+    res
+}
+
+fn src_dev_error(status: u16, message: str) -> artery.Response {
+    let o = vsuite.Obj.new()
+    o.text("error", message)
+    src_json_response(status, o.done())
+}
+
+fn src_query_i64(c: Ctx, name: str, fallback: i64) -> i64 {
+    let raw = c.req.query(name) ?? ""
+    if raw.len() == 0 { return fallback }
+    (try std.num.parse_i64(raw.trim())).ok() ?? fallback
+}
+
+fn src_query_bool(c: Ctx, name: str) -> bool {
+    let raw = c.req.query(name) ?? ""
+    raw == "1" || raw == "true"
+}
+
+fn src_form_param(c: Ctx, name: str) -> Option<str> needs { artery.RequestData } {
+    let fields = try { artery.form_fields(c.req.clone())? } catch { artery.BadInput { .. } => return .None }
+    for kv in fields { if kv.0 == name { return .Some(kv.1.clone()) } }
+    .None
+}
+
+fn src_param(c: Ctx, name: str) -> str needs { artery.RequestData } {
+    if src_form_param(c.clone(), name.clone()) is .Some(v) { return v }
+    c.req.query(name) ?? ""
+}
+
+fn opt_str_json(v: Option<str>) -> str {
+    if v is .Some(x) { vsuite.quoted(x) } else { "null" }
+}
+
+fn opt_int_json(v: Option<i64>) -> str {
+    if v is .Some(x) { "$x" } else { "null" }
+}
+
+fn chore_json(c: Chore, today: str) -> str {
+    let o = vsuite.Obj.new()
+    o.int("id", c.id)
+    o.text("title", c.title)
+    o.raw("assignee_id", opt_int_json(c.assignee_id))
+    o.raw("due_date", opt_str_json(c.due_date))
+    o.text("status", c.status)
+    o.bool("done", c.done)
+    o.raw("recurrence_days", opt_int_json(c.recurrence_days))
+    o.text("recurrence_from", c.recurrence_from)
+    o.text("subtitle", chore_subtitle(c, today))
+    o.done()
+}
+
+fn chores_array(items: Vec<Chore>, today: str) -> str {
+    let parts: Vec<str> = []
+    for c in items { parts.push(chore_json(c, today.clone())) }
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn item_json(i: ListItem) -> str {
+    let o = vsuite.Obj.new()
+    o.text("id", i.id)
+    o.text("text", i.text)
+    o.bool("checked", i.checked)
+    o.done()
+}
+
+fn list_json(l: HubList) -> str {
+    let parts: Vec<str> = []
+    for i in l.items { parts.push(item_json(i)) }
+    let o = vsuite.Obj.new()
+    o.text("id", l.id)
+    o.text("title", l.title)
+    o.raw("items", "[${std.text.join(parts, ",")}]")
+    o.done()
+}
+
+fn lists_array(items: Vec<HubList>) -> str {
+    let parts: Vec<str> = []
+    for l in items { parts.push(list_json(l)) }
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn entry_json(e: CacheEntry) -> str {
+    let o = vsuite.Obj.new()
+    o.text("key", e.key)
+    o.text("value", e.value)
+    o.bool("present", e.present)
+    o.int("fresh_until", e.fresh_until)
+    o.int("keep_until", e.keep_until)
+    o.int("failed_until", e.failed_until)
+    o.int("refresh_until", e.refresh_until)
+    o.int("expires_at", e.expires_at)
+    o.int("updated_at", e.updated_at)
+    o.done()
+}
+
+fn src_dev_access(c: Ctx) -> Option<artery.Response> {
+    let .Some(_) = c.account.clone() else {
+        return .Some(src_dev_error(401, "not signed in"))
+    }
+    if c.membership is .None || c.household is .None {
+        return .Some(src_dev_error(403, "no household"))
+    }
+    .None
+}
+
+fn src_dev_route(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let .Some(h) = c.household.clone() else { return .Some(src_dev_error(403, "no household")) }
+    let path = c.path.clone()
+    let now = src_query_i64(c.clone(), "now", c.now)
+    let today_q = c.req.query("today") ?? ""
+    let today: str = if today_q.len() > 0 { today_q } else { local_date_iso(now, h.timezone.clone()) }
+
+    if path == "/_dev/src/chores" {
+        let items = try { chores_for(h.clone(), today.clone(), now)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let o = vsuite.Obj.new()
+        o.raw("chores", chores_array(items, today))
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/upcoming" {
+        let until = c.req.query("until") ?? date_add_days(today.clone(), 7)
+        let items = try { upcoming_chores_for(h.clone(), today.clone(), until.clone(), now)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let o = vsuite.Obj.new()
+        o.raw("chores", chores_array(items, today))
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/complete" {
+        let raw = src_param(c.clone(), "task_id")
+        let .Some(task_id) = (try std.num.parse_i64(raw.trim())).ok() else { return .Some(src_dev_error(400, "task_id?")) }
+        try { complete_chore_for(h.clone(), task_id, now)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let o = vsuite.Obj.new()
+        o.bool("ok", true)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/workspaces" {
+        let items = try { workspaces()? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let parts: Vec<str> = []
+        for w in items {
+            let o = vsuite.Obj.new(); o.int("id", w.id); o.text("name", w.name); parts.push(o.done())
+        }
+        return .Some(src_json_response(200, "{\"workspaces\":[${std.text.join(parts, ",")}]}"))
+    }
+    if path == "/_dev/src/projects" {
+        let ws = src_query_i64(c.clone(), "ws", 0)
+        let items = try { projects(ws)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let parts: Vec<str> = []
+        for p in items {
+            let o = vsuite.Obj.new(); o.int("id", p.id); o.text("name", p.name); o.text("color", p.color); parts.push(o.done())
+        }
+        return .Some(src_json_response(200, "{\"projects\":[${std.text.join(parts, ",")}]}"))
+    }
+    if path == "/_dev/src/assignees" {
+        let ws = src_query_i64(c.clone(), "ws", 0)
+        let items = try { assignees(ws)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let parts: Vec<str> = []
+        for a in items {
+            let o = vsuite.Obj.new(); o.int("id", a.id); o.text("name", a.name); parts.push(o.done())
+        }
+        return .Some(src_json_response(200, "{\"assignees\":[${std.text.join(parts, ",")}]}"))
+    }
+    if path == "/_dev/src/list_index" {
+        let items = try { list_index_for(h.clone(), now)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let parts: Vec<str> = []
+        for e in items {
+            let o = vsuite.Obj.new(); o.text("id", e.id); o.text("title", e.title); o.text("owner", e.owner); parts.push(o.done())
+        }
+        return .Some(src_json_response(200, "{\"lists\":[${std.text.join(parts, ",")}]}"))
+    }
+    if path == "/_dev/src/lists" {
+        let ids_param = c.req.query("ids") ?? ""
+        let want: Option<Vec<str>> = if c.req.query("ids") is .Some(_) {
+            let ids: Vec<str> = []
+            for part in ids_param.split(",") { if part.trim().len() > 0 { ids.push(part.trim()) } }
+            .Some(ids)
+        } else { .None }
+        let items = try { lists_for(h.clone(), want, now)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let o = vsuite.Obj.new()
+        o.raw("lists", lists_array(items))
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/add" {
+        let list_id = src_param(c.clone(), "list")
+        let text = src_param(c.clone(), "text")
+        let item = try { add_to_list_for(h.clone(), list_id, text, now)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let o = vsuite.Obj.new()
+        o.raw("item", item_json(item))
+        return .Some(src_json_response(200, o.done()))
+    }
+    // --- read cache probes ---------------------------------------------------------------
+    if path == "/_dev/src/read_get" {
+        let name = c.req.query("name") ?? ""
+        let fresh = src_query_bool(c.clone(), "fresh")
+        let got = read_cache_get_fresh(h.id, name, fresh, now)?
+        let o = vsuite.Obj.new()
+        o.raw("value", opt_str_json(got))
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/read_put" {
+        let name = c.req.query("name") ?? ""
+        let value = c.req.query("value") ?? ""
+        read_cache_put(h.id, name, value, now)?
+        let o = vsuite.Obj.new(); o.bool("ok", true)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/forget" {
+        let gen = forget_reads(h.id, now)?
+        let o = vsuite.Obj.new(); o.int("generation", gen)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/cached_chores" {
+        let fresh = src_query_bool(c.clone(), "fresh")
+        let name = "chores:${h.vtodo_workspace_id ?? -1}:${h.vtodo_chore_project_ids}:${today}"
+        if read_cache_get_fresh(h.id, name.clone(), fresh, now)? is .Some(cached) {
+            return .Some(src_json_response(200, "{\"cached\":true,\"chores\":${cached}}"))
+        }
+        let items = try { chores_for(h.clone(), today.clone(), now)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
+        let encoded = chores_array(items, today)
+        read_cache_put(h.id, name, encoded.clone(), now)?
+        return .Some(src_json_response(200, "{\"cached\":false,\"chores\":${encoded}}"))
+    }
+    // --- generic TTL cache probes --------------------------------------------------------
+    if path == "/_dev/src/cache_get" {
+        let key = c.req.query("key") ?? ""
+        let got = src_cache_get(key, now)?
+        let o = vsuite.Obj.new(); o.raw("value", opt_str_json(got))
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/cache_set" {
+        let key = c.req.query("key") ?? ""
+        let value = c.req.query("value") ?? ""
+        let expires = src_query_i64(c.clone(), "expires", now + 60)
+        src_cache_set(key, value, expires, now)?
+        let o = vsuite.Obj.new(); o.bool("ok", true)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/cache_delete" {
+        let key = c.req.query("key") ?? ""
+        src_cache_delete(key)?
+        let o = vsuite.Obj.new(); o.bool("ok", true)
+        return .Some(src_json_response(200, o.done()))
+    }
+    // --- stale-while-revalidate / backoff / single-flight probes -------------------------
+    if path == "/_dev/src/stale_get" {
+        let key = c.req.query("key") ?? ""
+        let got = stale_get(key, now)?
+        let o = vsuite.Obj.new()
+        if got is .Some(e) { o.raw("entry", entry_json(e)) } else { o.raw("entry", "null") }
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/stale_put" {
+        let key = c.req.query("key") ?? ""
+        let present = src_query_bool(c.clone(), "present")
+        let value = c.req.query("value") ?? ""
+        let fresh_until = src_query_i64(c.clone(), "fresh_until", now)
+        let keep_until = src_query_i64(c.clone(), "keep_until", now)
+        let failed_until = src_query_i64(c.clone(), "failed_until", 0)
+        let expires_at = src_query_i64(c.clone(), "expires_at", now + 60)
+        stale_put(key, present, value, fresh_until, keep_until, failed_until, expires_at, now)?
+        let o = vsuite.Obj.new(); o.bool("ok", true)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/stale_failure" {
+        let key = c.req.query("key") ?? ""
+        let fail_until = src_query_i64(c.clone(), "fail_until", now + 120)
+        let old = stale_get(key.clone(), now)?
+        stale_put_failure(key, old, fail_until, now)?
+        let o = vsuite.Obj.new(); o.bool("ok", true)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/refresh_claim" {
+        let key = c.req.query("key") ?? ""
+        let lease = src_query_i64(c.clone(), "lease", CACHE_REFRESH_LEASE)
+        let claimed = refresh_claim(key, now, lease)?
+        let o = vsuite.Obj.new(); o.bool("claimed", claimed)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/refresh_release" {
+        let key = c.req.query("key") ?? ""
+        refresh_release(key, now)?
+        let o = vsuite.Obj.new(); o.bool("ok", true)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/refresh_claimed" {
+        let key = c.req.query("key") ?? ""
+        let claimed = refresh_claimed(key, now)?
+        let o = vsuite.Obj.new(); o.bool("claimed", claimed)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/cache_prune" {
+        let n = cache_prune(now)?
+        let o = vsuite.Obj.new(); o.int("pruned", n)
+        return .Some(src_json_response(200, o.done()))
+    }
+    .None
+}
+
+pub fn src_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if c.path == "/__internal/src/refresh" {
+        if (c.req.header("x-vhub-internal") ?? "") != "1" { return .None }
+        let _ = cache_prune(c.now)?
+        return .Some(artery.Response.text(204, ""))
+    }
+    if c.path.starts_with("/_dev/src/") && (artery.Vars.get("DEV") ?? "") == "1" {
+        if src_dev_access(c.clone()) is .Some(refused) { return .Some(refused.clone()) }
+        return src_dev_route(c.clone())?
+    }
     .None
 }

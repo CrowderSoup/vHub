@@ -14,9 +14,48 @@ const MAX_BODY = 31 * 1024 * 1024;
 let envSingleton = null;
 installOutboundFetch({
 	timeoutMs: 15_000,
-	before: async (input, init) => {
+	before: async (input, init, realFetch) => {
 		let url;
 		try { url = new URL(typeof input === "string" || input instanceof URL ? input : input.url); } catch { return undefined; }
+		if (url.hostname === "srcfetch.internal") {
+			// Bounded-concurrency batch for vTodo/vJournal: max six in flight, each with its own
+			// timeout, redirects never followed. Answers stay in input order.
+			const raw = init?.body ? await new Response(init.body).text() : "";
+			const payload = JSON.parse(raw || "{}");
+			const specs = Array.isArray(payload.specs) ? payload.specs : [];
+			const limit = Math.max(1, Math.min(6, Number(payload.limit) || 6));
+			const fallbackMs = Math.max(100, Math.min(30000, Number(payload.timeout_ms) || 5000));
+			const results = new Array(specs.length);
+			let next = 0;
+			async function runOne(i) {
+				const spec = specs[i] || {};
+				const ms = Math.max(100, Math.min(30000, Number(spec.timeout_ms) || fallbackMs));
+				try {
+					const headers = new Headers();
+					for (const pair of Array.isArray(spec.headers) ? spec.headers : []) headers.set(String(pair[0]), String(pair[1]));
+					const res = await realFetch(String(spec.url), {
+						method: String(spec.method || "GET"),
+						headers,
+						body: spec.body ? String(spec.body) : undefined,
+						redirect: "manual",
+						signal: AbortSignal.timeout(ms),
+					});
+					const body = await res.text();
+					results[i] = { status: res.status, body, error: "" };
+				} catch (e) {
+					results[i] = { status: 0, body: "", error: e?.name === "TimeoutError" ? "timed out" : String(e?.message ?? e) };
+				}
+			}
+			async function worker() {
+				while (true) {
+					const i = next++;
+					if (i >= specs.length) return;
+					await runOne(i);
+				}
+			}
+			await Promise.all(Array.from({ length: Math.min(limit, Math.max(1, specs.length)) }, () => worker()));
+			return new Response(JSON.stringify(results), { status: 200, headers: { "content-type": "application/json" } });
+		}
 		if (url.hostname === "qr.internal") {
 			// Inline SVG QR for /pair/: error correction M, scale 10, 2-module border, no size.
 			const text = url.searchParams.get("data") ?? "";

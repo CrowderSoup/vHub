@@ -1,0 +1,93 @@
+/// S2 outbound HTTP for vTodo/vJournal through one Worker-side batch bridge: each spec gets its
+/// own 5 s timeout and redirects are not followed; specs run with bounded concurrency (at most
+/// six in flight, Cloudflare Workers' per-request connection limit). Answers preserve input
+/// order, with `status == 0` and `error` text when the request never got an HTTP answer.
+namespace vhub
+
+pub struct SourceError { pub message: str }
+
+pub const SRC_TIMEOUT_MS: u64 = 5000
+pub const SRC_MAX_CONCURRENCY: u64 = 6
+
+pub struct FetchSpec {
+    pub method: str = "GET"
+    pub url: str = ""
+    pub headers: Vec<(str, str)> = []
+    pub body: str = ""
+    pub timeout_ms: u64 = SRC_TIMEOUT_MS
+}
+
+pub struct FetchAnswer {
+    pub status: u16 = 0
+    pub body: str = ""
+    pub error: str = ""
+}
+
+fn error_answers(n: u64, why: str) -> Vec<FetchAnswer> {
+    let out: Vec<FetchAnswer> = []
+    for _ in 0..n { out.push(FetchAnswer { status: 0, body: "", error: why.clone() }) }
+    out
+}
+
+fn headers_json(headers: Vec<(str, str)>) -> str {
+    let parts: Vec<str> = []
+    for kv in headers {
+        parts.push("[${vsuite.quoted(kv.0)},${vsuite.quoted(kv.1)}]")
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+/// Fetches all `specs`, preserving order. Never follows redirects and bounds concurrency to six.
+/// A network/timeout failure is an answer with status 0 and error text; the call itself fails
+/// only when the internal bridge cannot be reached at all.
+pub fn src_fetch_batch(specs: Vec<FetchSpec>) -> Vec<FetchAnswer> needs { artery.Fetch } fails { artery.BindingError } {
+    let n = specs.len()
+    if n == 0 { return [] }
+    let spec_parts: Vec<str> = []
+    let mut_timeout: u64 = SRC_TIMEOUT_MS
+    for s in specs {
+        if s.timeout_ms > mut_timeout { mut_timeout = s.timeout_ms }
+        let o = vsuite.Obj.new()
+        o.text("method", s.method)
+        o.text("url", s.url)
+        o.raw("headers", headers_json(s.headers))
+        o.text("body", s.body)
+        o.int("timeout_ms", s.timeout_ms.to_i64())
+        spec_parts.push(o.done())
+    }
+    let o = vsuite.Obj.new()
+    o.int("limit", SRC_MAX_CONCURRENCY.to_i64())
+    o.int("timeout_ms", mut_timeout.to_i64())
+    o.raw("specs", "[${std.text.join(spec_parts, ",")}]")
+    let req = artery.Request { method: "POST", url: "https://srcfetch.internal/batch", body: std.bytes.of_str(o.done()) }
+    req.headers.set("content-type", "application/json")
+    let res: artery.Response = try {
+        artery.Fetch.send(req)?
+    } catch {
+        artery.BindingError { reason } => return error_answers(n, "fetch bridge failed: $reason")
+    }
+    if res.status != 200 { return error_answers(n, "fetch bridge answered ${res.status}") }
+    let .Some(arr) = vsuite.parsed(res.text_body()) else { return error_answers(n, "fetch bridge gave invalid JSON") }
+    let .List { items } = arr else { return error_answers(n, "fetch bridge gave no list") }
+    let out: Vec<FetchAnswer> = []
+    for i in 0..items.len() {
+        let item = items[i].clone()
+        let status: i64 = vsuite.int_at(item.clone(), "status") ?? 0
+        let body: str = vsuite.text_at(item.clone(), "body") ?? ""
+        let error: str = vsuite.text_at(item, "error") ?? ""
+        out.push(FetchAnswer { status: if status < 0 || status > 65535 { 0 } else { status.to_u16() }, body, error })
+    }
+    if out.len() != n { return error_answers(n, "fetch bridge gave the wrong answer count") }
+    out
+}
+
+pub fn src_fetch_one(spec: FetchSpec) -> FetchAnswer needs { artery.Fetch } fails { artery.BindingError } {
+    let answers = src_fetch_batch([spec.clone()])?
+    if answers.len() == 1 { return answers[0].clone() }
+    FetchAnswer { status: 0, body: "", error: "fetch bridge gave no answer" }
+}
+
+/// Bounded-concurrency map helper for callers whose work is one HTTP call per item. Keeps order.
+pub fn src_fetch_all(specs: Vec<FetchSpec>) -> Vec<FetchAnswer> needs { artery.Fetch } fails { artery.BindingError } {
+    src_fetch_batch(specs)?
+}
