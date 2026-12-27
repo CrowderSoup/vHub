@@ -7,6 +7,7 @@ CREATE TABLE src_cache_entries (
   keep_until INTEGER NOT NULL DEFAULT 0,
   failed_until INTEGER NOT NULL DEFAULT 0,
   refresh_until INTEGER NOT NULL DEFAULT 0,
+  refresh_token TEXT NOT NULL DEFAULT '',
   expires_at INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );

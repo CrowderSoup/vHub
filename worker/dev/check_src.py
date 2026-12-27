@@ -96,12 +96,13 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.active += 1
                 STATE.max_active = max(STATE.max_active, STATE.active)
             try:
-                if STATE.delay_tasks: time.sleep(STATE.delay_tasks)
                 q = urllib.parse.parse_qs(e["query"]); proj = int(q["project"][0]) if "project" in q else 1
-                data = STATE.tasks.get(proj, [])
+                data = json.loads(json.dumps(STATE.tasks.get(proj, [])))
                 if proj in STATE.envelopes: resp = {"results": data}
                 else: resp = data
-                return self.answer(200, json.dumps(resp))
+                snapshot = json.dumps(resp)
+                if STATE.delay_tasks: time.sleep(STATE.delay_tasks)
+                return self.answer(200, snapshot)
             finally:
                 with STATE.lock: STATE.active -= 1
         if path == "/api/v1/workspaces/":
@@ -155,7 +156,15 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(n).decode() if n else ""
         e = self.record("PATCH", body)
-        if re.fullmatch(r"/api/v1/tasks/\d+/", e["path"]):
+        m = re.fullmatch(r"/api/v1/tasks/(\d+)/", e["path"])
+        if m:
+            tid = int(m.group(1))
+            payload = json.loads(body or "{}")
+            for tasks in STATE.tasks.values():
+                for t in tasks:
+                    if t.get("id") == tid:
+                        t["status"] = payload.get("status", t.get("status"))
+                        t["completed_at"] = "2026-11-25T12:00:00Z"
             return self.answer(200, "")
         self.answer(404, "{}")
 
@@ -458,6 +467,31 @@ try:
     r, c5 = jget(f"/_dev/src/cached_chores?today={TODAY}&now={NOW + 52}")
     ok("forget_reads invalidates cached chores immediately", c5.get("cached") is False and len([c for c in STATE.calls if c["path"] == "/api/v1/tasks/"]) == 2, c5.get("cached"))
 
+    # read-cache race: a slow read started before a write must not store under the new generation
+    STATE.reset_data(); STATE.delay_tasks = 0.6; clear_calls()
+    jget(f"/_dev/src/forget?now={NOW + 100}")
+    results = []
+    racer = Client(worker); racer.jar = dict(admin.jar)
+    def slow_read():
+        results.append(racer.get(f"/_dev/src/cached_chores?today={TODAY}&now={NOW + 100}"))
+    th = threading.Thread(target=slow_read); th.start()
+    time.sleep(0.18)
+    # The write lands while the read overlaps it: check off a chore and forget reads.
+    cr = form_post(admin, "/_dev/src/complete", {"task_id": "1"}, csrf)
+    fr = jget(f"/_dev/src/forget?now={NOW + 101}")[0]
+    th.join(10)
+    STATE.delay_tasks = 0.0
+    old_resp = results[0].json if results else {}
+    old_task = next((c for c in old_resp.get("chores", []) if c["id"] == 1), None)
+    r, new_resp = jget(f"/_dev/src/cached_chores?today={TODAY}&now={NOW + 102}")
+    new_task = next((c for c in new_resp.get("chores", []) if c["id"] == 1), None)
+    ok("slow read overlapping a write cannot put its old answer under the new generation",
+       cr.status == 200 and fr.status == 200 and old_resp.get("cached") is False and old_task and old_task["done"] is False
+       and new_resp.get("cached") is False and new_resp.get("generation", 0) > old_resp.get("generation", 0)
+       and new_task and new_task["done"] is True,
+       (old_resp.get("cached"), new_resp.get("cached"), old_resp.get("generation"), new_resp.get("generation"), old_task, new_task, cr.status, fr.status))
+    STATE.reset_data()
+
     # generic TTL cache
     jget(f"/_dev/src/cache_set?key=small&value=v&expires={NOW + 100}&now={NOW}")
     a = jget(f"/_dev/src/cache_get?key=small&now={NOW + 99}")[1].get("value")
@@ -482,16 +516,41 @@ try:
     ok("failure with no old value stores no value and expires after fail window",
        ne and ne["present"] is False and ne["fresh_until"] == NOW + 220 and ne["expires_at"] == NOW + 220, ne)
 
-    # single-flight refresh lease
-    clear = jget(f"/_dev/src/cache_delete?key=lease")
-    a = jget(f"/_dev/src/refresh_claim?key=lease&now={NOW}&lease=30")[1].get("claimed")
-    b = jget(f"/_dev/src/refresh_claim?key=lease&now={NOW + 5}&lease=30")[1].get("claimed")
+    # single-flight refresh lease with tokens
+    jget(f"/_dev/src/cache_delete?key=lease")
+    a1 = jget(f"/_dev/src/refresh_claim?key=lease&now={NOW}&lease=30")[1]
+    a2 = jget(f"/_dev/src/refresh_claim?key=lease&now={NOW + 5}&lease=30")[1]
     held = jget(f"/_dev/src/refresh_claimed?key=lease&now={NOW + 5}")[1].get("claimed")
-    c = jget(f"/_dev/src/refresh_claim?key=lease&now={NOW + 31}&lease=30")[1].get("claimed")
-    jget(f"/_dev/src/refresh_release?key=lease&now={NOW + 31}")
-    d = jget(f"/_dev/src/refresh_claim?key=lease&now={NOW + 31}&lease=30")[1].get("claimed")
-    ok("refresh lease is single-flight, expires, and releases cleanly",
-       a is True and b is False and held is True and c is True and d is True, (a, b, held, c, d))
+    a3 = jget(f"/_dev/src/refresh_claim?key=lease&now={NOW + 31}&lease=30")[1]
+    t1, t2 = a1.get("token"), a3.get("token")
+    ok("refresh lease is single-flight, expires, and gives each claim a new token",
+       a1.get("claimed") is True and a2.get("claimed") is False and a2.get("token") is None and held is True
+       and a3.get("claimed") is True and isinstance(t1, str) and isinstance(t2, str) and t1 != t2,
+       (a1, a2, held, a3))
+    # old token cannot release or write over the new lease/answer
+    rel_old = jget(f"/_dev/src/refresh_release?key=lease&token={t1}&now={NOW + 32}")[1].get("released")
+    still = jget(f"/_dev/src/refresh_claimed?key=lease&now={NOW + 32}")[1].get("claimed")
+    put_old = jget(f"/_dev/src/stale_put_owned?key=lease&token={t1}&present=1&value=old&fresh_until={NOW + 100}&keep_until={NOW + 200}&expires_at={NOW + 200}&now={NOW + 32}")[1].get("stored")
+    no_old = jget(f"/_dev/src/stale_get?key=lease&now={NOW + 32}")[1].get("entry")
+    put_new = jget(f"/_dev/src/stale_put_owned?key=lease&token={t2}&present=1&value=new&fresh_until={NOW + 100}&keep_until={NOW + 200}&expires_at={NOW + 200}&now={NOW + 33}")[1].get("stored")
+    got_new = jget(f"/_dev/src/stale_get?key=lease&now={NOW + 33}")[1].get("entry")
+    fail_old = jget(f"/_dev/src/stale_failure_owned?key=lease&token={t1}&fail_until={NOW + 150}&now={NOW + 34}")[1].get("stored")
+    got_after = jget(f"/_dev/src/stale_get?key=lease&now={NOW + 34}")[1].get("entry")
+    ok("expired lease token cannot release, write, or fail over a newer claim's answer",
+       rel_old is False and still is True and put_old is False and no_old is None and put_new is True
+       and got_new and got_new.get("value") == "new" and fail_old is False and got_after
+       and got_after.get("value") == "new" and got_after.get("present") is True and got_after.get("failed_until") == 0,
+       (rel_old, still, put_old, no_old, put_new, got_new, fail_old, got_after))
+    # current token failure keeps old value; release with current token works
+    t3 = jget(f"/_dev/src/refresh_claim?key=lease&now={NOW + 40}&lease=30")[1].get("token")
+    fail_new = jget(f"/_dev/src/stale_failure_owned?key=lease&token={t3}&fail_until={NOW + 160}&now={NOW + 40}")[1].get("stored")
+    backed = jget(f"/_dev/src/stale_get?key=lease&now={NOW + 41}")[1].get("entry")
+    t4 = jget(f"/_dev/src/refresh_claim?key=lease&now={NOW + 42}&lease=30")[1].get("token")
+    rel_new = jget(f"/_dev/src/refresh_release?key=lease&token={t4}&now={NOW + 42}")[1].get("released")
+    after_rel = jget(f"/_dev/src/refresh_claimed?key=lease&now={NOW + 42}")[1].get("claimed")
+    ok("current token failure backs off keeping old value; own token releases",
+       fail_new is True and backed and backed.get("value") == "new" and backed.get("failed_until") == NOW + 160
+       and rel_new is True and after_rel is False, (fail_new, backed, t4, rel_new, after_rel))
     # cache prune removes expired rows
     pr = jget(f"/_dev/src/cache_prune?now={NOW + 5000}")[1].get("pruned", 0)
     e4 = jget(f"/_dev/src/stale_get?key=feed&now={NOW + 5000}")[1].get("entry")

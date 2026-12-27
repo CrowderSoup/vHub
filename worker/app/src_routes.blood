@@ -198,16 +198,20 @@ fn src_dev_route(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, a
     if path == "/_dev/src/read_get" {
         let name = c.req.query("name") ?? ""
         let fresh = src_query_bool(c.clone(), "fresh")
-        let got = read_cache_get_fresh(h.id, name, fresh, now)?
+        let gen = read_generation(h.id)?
+        let got = read_cache_get_fresh(h.id, gen, name, fresh, now)?
         let o = vsuite.Obj.new()
         o.raw("value", opt_str_json(got))
+        o.int("generation", gen)
         return .Some(src_json_response(200, o.done()))
     }
     if path == "/_dev/src/read_put" {
         let name = c.req.query("name") ?? ""
         let value = c.req.query("value") ?? ""
-        read_cache_put(h.id, name, value, now)?
-        let o = vsuite.Obj.new(); o.bool("ok", true)
+        let gen = src_query_i64(c.clone(), "gen", -1)
+        let use_gen: i64 = if gen < 0 { read_generation(h.id)? } else { gen }
+        read_cache_put(h.id, use_gen, name, value, now)?
+        let o = vsuite.Obj.new(); o.bool("ok", true); o.int("generation", use_gen)
         return .Some(src_json_response(200, o.done()))
     }
     if path == "/_dev/src/forget" {
@@ -218,13 +222,16 @@ fn src_dev_route(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, a
     if path == "/_dev/src/cached_chores" {
         let fresh = src_query_bool(c.clone(), "fresh")
         let name = "chores:${h.vtodo_workspace_id ?? -1}:${h.vtodo_chore_project_ids}:${today}"
-        if read_cache_get_fresh(h.id, name.clone(), fresh, now)? is .Some(cached) {
-            return .Some(src_json_response(200, "{\"cached\":true,\"chores\":${cached}}"))
+        // Take the generation BEFORE upstream: a write that lands while this read is slow
+        // bumps it, so this answer is stored under the old generation and is unreachable.
+        let gen = read_generation(h.id)?
+        if read_cache_get_fresh(h.id, gen, name.clone(), fresh, now)? is .Some(cached) {
+            return .Some(src_json_response(200, "{\"cached\":true,\"generation\":${gen},\"chores\":${cached}}"))
         }
         let items = try { chores_for(h.clone(), today.clone(), now)? } catch { SourceError { message } => return .Some(src_dev_error(502, message)), _ => ? }
         let encoded = chores_array(items, today)
-        read_cache_put(h.id, name, encoded.clone(), now)?
-        return .Some(src_json_response(200, "{\"cached\":false,\"chores\":${encoded}}"))
+        read_cache_put(h.id, gen, name, encoded.clone(), now)?
+        return .Some(src_json_response(200, "{\"cached\":false,\"generation\":${gen},\"chores\":${encoded}}"))
     }
     // --- generic TTL cache probes --------------------------------------------------------
     if path == "/_dev/src/cache_get" {
@@ -263,29 +270,52 @@ fn src_dev_route(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, a
         let keep_until = src_query_i64(c.clone(), "keep_until", now)
         let failed_until = src_query_i64(c.clone(), "failed_until", 0)
         let expires_at = src_query_i64(c.clone(), "expires_at", now + 60)
-        stale_put(key, present, value, fresh_until, keep_until, failed_until, expires_at, now)?
+        stale_seed(key, present, value, fresh_until, keep_until, failed_until, expires_at, now)?
         let o = vsuite.Obj.new(); o.bool("ok", true)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/stale_put_owned" {
+        let key = c.req.query("key") ?? ""
+        let token = c.req.query("token") ?? ""
+        let present = src_query_bool(c.clone(), "present")
+        let value = c.req.query("value") ?? ""
+        let fresh_until = src_query_i64(c.clone(), "fresh_until", now)
+        let keep_until = src_query_i64(c.clone(), "keep_until", now)
+        let failed_until = src_query_i64(c.clone(), "failed_until", 0)
+        let expires_at = src_query_i64(c.clone(), "expires_at", now + 60)
+        let stored = stale_put(key, token, present, value, fresh_until, keep_until, failed_until, expires_at, now)?
+        let o = vsuite.Obj.new(); o.bool("stored", stored)
         return .Some(src_json_response(200, o.done()))
     }
     if path == "/_dev/src/stale_failure" {
         let key = c.req.query("key") ?? ""
         let fail_until = src_query_i64(c.clone(), "fail_until", now + 120)
-        let old = stale_get(key.clone(), now)?
-        stale_put_failure(key, old, fail_until, now)?
+        stale_fail_seed(key, fail_until, now)?
         let o = vsuite.Obj.new(); o.bool("ok", true)
+        return .Some(src_json_response(200, o.done()))
+    }
+    if path == "/_dev/src/stale_failure_owned" {
+        let key = c.req.query("key") ?? ""
+        let token = c.req.query("token") ?? ""
+        let fail_until = src_query_i64(c.clone(), "fail_until", now + 120)
+        let stored = stale_fail(key, token, fail_until, now)?
+        let o = vsuite.Obj.new(); o.bool("stored", stored)
         return .Some(src_json_response(200, o.done()))
     }
     if path == "/_dev/src/refresh_claim" {
         let key = c.req.query("key") ?? ""
         let lease = src_query_i64(c.clone(), "lease", CACHE_REFRESH_LEASE)
-        let claimed = refresh_claim(key, now, lease)?
-        let o = vsuite.Obj.new(); o.bool("claimed", claimed)
+        let token = refresh_claim(key, now, lease)?
+        let o = vsuite.Obj.new()
+        if token is .Some(t) { o.raw("token", vsuite.quoted(t)); o.bool("claimed", true) }
+        else { o.raw("token", "null"); o.bool("claimed", false) }
         return .Some(src_json_response(200, o.done()))
     }
     if path == "/_dev/src/refresh_release" {
         let key = c.req.query("key") ?? ""
-        refresh_release(key, now)?
-        let o = vsuite.Obj.new(); o.bool("ok", true)
+        let token = c.req.query("token") ?? ""
+        let released = refresh_release(key, token, now)?
+        let o = vsuite.Obj.new(); o.bool("released", released)
         return .Some(src_json_response(200, o.done()))
     }
     if path == "/_dev/src/refresh_claimed" {
