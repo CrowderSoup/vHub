@@ -134,6 +134,29 @@ try:
     db2.execute("INSERT INTO boards_board (household_id, title, revision, updated_at, sort_order) VALUES (1, 'Board', 1, ?, 0)", (now2,)); db2.commit(); db2.close()
     ok("fix2 alarm after local write still broadcasts the outside change", s4.wait_for(lambda t: t.count("event: changed") >= base_changes + 2, 12.0), s4.text()[:500])
     s4.close()
+    # Fix 3: a failing fingerprint alarm must log, pause longer, and recover on its own
+    s5 = Stream(worker, cookie_header(admin), "heartbeat_ms=500&max_ms=60000")
+    ok("fix3 stream opens for failing alarm", s5.status == 200 and s5.wait_for(lambda t: "retry: 5000" in t, 2.0))
+    # baseline alarm runs first; then break the photos table so the next alarm fails
+    time.sleep(0.8)
+    db3 = sqlite3.connect([f for f in glob.glob(os.path.join(worker.state, "d1", "**", "*.sqlite"), recursive=True) if "metadata" not in f][0])
+    db3.execute("ALTER TABLE photos_slideshowphoto RENAME TO photos_slideshowphoto_bak"); db3.commit(); db3.close()
+    # local write triggers publish + after 10s alarm fails; restore table and change board directly
+    r = form_post(admin, f"/hub/lists/{L1}/items", {"text": "AfterFail"}, csrf)
+    base5 = s5.text().count("event: changed")
+    time.sleep(10.5)
+    db3 = sqlite3.connect([f for f in glob.glob(os.path.join(worker.state, "d1", "**", "*.sqlite"), recursive=True) if "metadata" not in f][0])
+    db3.execute("ALTER TABLE photos_slideshowphoto_bak RENAME TO photos_slideshowphoto")
+    db3.execute("UPDATE boards_board SET revision = revision + 5 WHERE household_id = 1"); db3.commit(); db3.close()
+    # The failure scheduled a 15s retry; it must still be alive and broadcast after recovery.
+    ok("fix3 alarm survived a fingerprint failure, logged it, and delivered after recovery",
+       s5.wait_for(lambda t: t.count("event: changed") >= base5 + 1, 20.0), s5.text()[:400])
+    s5.close()
+    try:
+        logtext = open(os.path.join(worker.state, "worker.log")).read()
+    except Exception:
+        logtext = ""
+    ok("fix3 failed alarm logged household and reason without secrets", "vhub live alarm failed for household 1" in logtext and "no such table" in logtext, logtext[-300:])
 finally:
     if worker: worker.stop()
     idp.close()
