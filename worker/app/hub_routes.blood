@@ -1,7 +1,266 @@
-/// Stub for S6 hub screens; that slice replaces this file with its routes.
+/// S6 hub screens and actions: /hub/, /hub/week/, /hub/day/..., /hub/lists/..., POST items and
+/// done. Read cache with generation taken before upstream; BUGS #1/#2 fixed.
 namespace vhub
 
-pub fn hub_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
-    let _ = c
+fn hub_405(allow: str) -> artery.Response {
+    let res = artery.Response.text(405, "")
+    res.headers.set("allow", allow)
+    res
+}
+
+fn hub_no_content() -> artery.Response {
+    artery.Response { status: 204, headers: artery.Headers.new(), body: std.bytes.Bytes.new() }
+}
+
+fn hub_form_param(c: Ctx, name: str) -> Option<str> needs { artery.RequestData } {
+    let fields = try { artery.form_fields(c.req.clone())? } catch { artery.BadInput { .. } => return .None }
+    for kv in fields { if kv.0 == name { return .Some(kv.1.clone()) } }
+    .None
+}
+
+fn hub_path_id(path: str, prefix: str, suffix: str) -> Option<str> {
+    if !path.starts_with(prefix.clone()) || !path.ends_with(suffix.clone()) { return .None }
+    let end = path.len() - suffix.len()
+    if end <= prefix.len() { return .None }
+    .Some(path[prefix.len()..end].clone())
+}
+
+fn hub_parse_digits(s: str) -> Option<i64> {
+    if s.len() == 0 { return .None }
+    let v: i64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        v = v * 10 + (c - '0').to_i64()
+        if v > 1000000000000 { return .None }
+    }
+    .Some(v)
+}
+
+fn hub_agenda_for(household: Household, now: i64, days: i64) -> Agenda needs { Db, artery.Fetch, artery.Crypto } fails { artery.BindingError } {
+    agenda_for(household.id, household.timezone.clone(), now, days, false)?
+}
+
+fn hub_weather_for(household: Household, now: i64) -> Option<Weather> needs { Db, Files, artery.Fetch } fails { artery.BindingError } {
+    weather_for_household(household, now)?
+}
+
+fn hub_screen_ctx(c: Ctx, a: HubAccess, body: str, theme: str, light: str, weather: Option<Weather>, idle_after: i64, undo_seconds: i64, error: str, screen: str, title: str, hub_title: str) -> artery.Response {
+    let html = hub_shell_html(c, a, screen, title, hub_title, body, theme, light, weather, idle_after, undo_seconds, error)
+    html_response(200, html)
+}
+
+fn hub_settings_common(c: Ctx, a: HubAccess) -> (i64, i64, str, str, Option<Weather>) needs { Db, Files, artery.Fetch } fails { artery.BindingError } {
+    let cfg = slideshow_config(a.household.id)?
+    let idle_after = hub_safe_idle(c.req.query("idle") ?? "", cfg.idle_after_seconds)
+    let (theme, light) = theme_for(a.household.clone(), c.now)?
+    let weather = hub_weather_for(a.household.clone(), c.now)?
+    (idle_after, hub_undo_seconds(), theme, light, weather)
+}
+
+fn hub_home(c: Ctx, a: HubAccess) -> artery.Response needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let h = a.household.clone()
+    let today = hub_today_for(h.clone(), c.now)
+    let mut_error: str = ""
+    let chores: Vec<Chore> = try {
+        hub_chores_cached(h.clone(), today.clone(), c.now, false)?
+    } catch {
+        SourceError { message } => { mut_error = "Couldn't reach vTodo. Chores will be back shortly.".clone(); [] }
+        _ => ?
+    }
+    let lists: Vec<HubList> = try {
+        hub_visible_lists(h.clone(), c.now, false)?
+    } catch {
+        SourceError { message } => []
+        _ => ?
+    }
+    let tiles = hub_tiles_for(h.id, chores)?
+    let board = board_for(h.id, c.now)?
+    let strokes = visible_strokes(board.id)?
+    let agenda = hub_agenda_for(h.clone(), c.now, 2)?
+    let (idle_after, undo_seconds, theme, light, weather) = hub_settings_common(c.clone(), a.clone())?
+    let main = home_main(h.clone(), tiles, lists, agenda, board, strokes, h.timezone.clone())
+    hub_screen_ctx(c, a, main, theme, light, weather, idle_after, undo_seconds, mut_error, "home", "${h.name} · vHub", p_esc(h.name))
+}
+
+fn hub_week(c: Ctx, a: HubAccess) -> artery.Response needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let raw = c.req.query("w") ?? ""
+    let mut_offset: i64 = 0
+    if raw.len() > 0 {
+        if (try std.num.parse_i64(vsuite.trim(raw))).ok() is .Some(n) {
+            if n < 0 { mut_offset = 0 } else if n > 4 { mut_offset = 4 } else { mut_offset = n }
+        }
+    }
+    let week = week_for_state(a.household.clone(), c.now, mut_offset)?
+    let (idle_after, undo_seconds, theme, light, weather) = hub_settings_common(c.clone(), a.clone())?
+    let main = week_main(week.clone(), a.household.timezone.clone())
+    let title = week_hub_title(week.clone())
+    hub_screen_ctx(c, a, main, theme, light, weather, idle_after, undo_seconds, "", "week", "Week · vHub", title)
+}
+
+fn hub_day(c: Ctx, a: HubAccess, member_id: Option<i64>) -> artery.Response needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let h = a.household.clone()
+    let today = hub_today_for(h.clone(), c.now)
+    let mut_error: str = ""
+    let chores: Vec<Chore> = try { hub_chores_cached(h.clone(), today.clone(), c.now, false)? } catch {
+        SourceError { message } => { mut_error = "Couldn't reach vTodo. Chores will be back shortly.".clone(); [] }
+        _ => ?
+    }
+    let tiles = hub_tiles_for(h.id, chores)?
+    let key: str = if member_id is .Some(id) { "$id" } else { "everyone".clone() }
+    let mut_tile: Option<HubTile> = .None
+    for t in tiles.clone() {
+        if t.key == key { mut_tile = .Some(t.clone()); break }
+    }
+    if mut_tile is .None {
+        if member_id is .Some(id) {
+            let mut_member: Option<Membership> = .None
+            for m in hub_members(h.id)? { if m.id == id { mut_member = .Some(m.clone()); break } }
+            let .Some(m) = mut_member else { return artery.Response.not_found() }
+            mut_tile = .Some(HubTile { key: "${m.id}", name: m.display_name.clone(), initial: hub_initial(m.display_name.clone()), color: m.color.clone(), chores: [], member: .Some(m) })
+        } else {
+            mut_tile = .Some(HubTile { key: "everyone", name: "Everyone", initial: "★", color: "#6E7A86", chores: [], member: .None })
+        }
+    }
+    let .Some(tile) = mut_tile else { return artery.Response.not_found() }
+    let (idle_after, undo_seconds, theme, light, weather) = hub_settings_common(c.clone(), a.clone())?
+    let main = day_main(tile.clone(), today.clone())
+    let title = day_hub_title(tile.clone())
+    hub_screen_ctx(c, a, main, theme, light, weather, idle_after, undo_seconds, mut_error, "day", "${tile.name} · vHub", title)
+}
+
+fn hub_list_detail(c: Ctx, a: HubAccess, list_id: str) -> artery.Response needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let h = a.household.clone()
+    let lists: Vec<HubList> = try { hub_visible_lists(h.clone(), c.now, false)? } catch {
+        SourceError { message } => return artery.Response.not_found(),
+        _ => ?
+    }
+    let mut_current: Option<HubList> = .None
+    for l in lists.clone() { if l.id == list_id { mut_current = .Some(l.clone()); break } }
+    let .Some(current) = mut_current else { return artery.Response.not_found() }
+    let (idle_after, undo_seconds, theme, light, weather) = hub_settings_common(c.clone(), a.clone())?
+    let main = list_main(lists, current.clone(), "")
+    hub_screen_ctx(c, a, main, theme, light, weather, idle_after, undo_seconds, "", "list", "${current.title} · vHub", "Lists")
+}
+
+fn hub_add_item(c: Ctx, a: HubAccess, list_id: str) -> artery.Response needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if c.method != "POST" { return hub_405("POST") }
+    let h = a.household.clone()
+    let raw_text = hub_form_param(c.clone(), "text") ?? ""
+    let trimmed = vsuite.trim(raw_text)
+    let cut: u64 = if trimmed.len() > 200 { trimmed.floor_char_boundary(200) } else { trimmed.len() }
+    let text = trimmed[0..cut].clone()
+    let mut_error: str = ""
+    let mut_lists: Vec<HubList> = []
+    let mut_current: Option<HubList> = .None
+    let first_lists: Option<Vec<HubList>> = try { .Some(hub_visible_lists(h.clone(), c.now, false)?) } catch {
+        SourceError { message } => { mut_error = "That didn't save. Try again.".clone(); .None }
+        _ => ?
+    }
+    if first_lists is .Some(ls) {
+        mut_lists = ls.clone()
+        for l in mut_lists.clone() { if l.id == list_id { mut_current = .Some(l.clone()); break } }
+        if mut_current is .None { return artery.Response.not_found() }
+    } else {
+        mut_current = .Some(HubList { id: list_id.clone(), title: "".clone(), items: [] })
+    }
+    if text.len() > 0 {
+        let did_try: bool = true
+        if did_try {
+            let add_res: Option<ListItem> = try { .Some(add_to_list_for(h.clone(), list_id.clone(), text.clone(), c.now)?) } catch {
+                SourceError { message } => { mut_error = "That didn't save. Try again.".clone(); .None }
+                _ => ?
+            }
+            let _ = add_res
+            let _ = forget_reads(h.id, c.now)?
+            let fresh_opt: Option<Vec<HubList>> = try { .Some(hub_visible_lists(h.clone(), c.now, true)?) } catch {
+                SourceError { message } => .None
+                _ => ?
+            }
+            if fresh_opt is .Some(fresh) {
+                mut_lists = fresh.clone()
+                let mut_seen: bool = false
+                for l in mut_lists.clone() { if l.id == list_id { mut_current = .Some(l.clone()); mut_seen = true; break } }
+                if !mut_seen && mut_error.len() == 0 { mut_error = "That didn't save. Try again.".clone() }
+            } else if mut_error.len() == 0 {
+                mut_error = "That didn't save. Try again.".clone()
+            }
+        }
+    }
+    let current: HubList = mut_current ?? HubList { id: list_id.clone(), title: "".clone(), items: [] }
+    let html = list_body_html(current, mut_error)
+    html_response(200, html)
+}
+
+fn hub_complete_chore(c: Ctx, a: HubAccess, task_id: i64) -> artery.Response needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if c.method != "POST" { return hub_405("POST") }
+    let h = a.household.clone()
+    let today = hub_today_for(h.clone(), c.now)
+    let mut_found: bool = false
+    let chores1: Vec<Chore> = try { hub_chores_cached(h.clone(), today.clone(), c.now, false)? } catch {
+        SourceError { message } => []
+        _ => ?
+    }
+    for ch in chores1 { if ch.id == task_id { mut_found = true } }
+    if !mut_found {
+        let chores2: Vec<Chore> = try { hub_chores_cached(h.clone(), today.clone(), c.now, true)? } catch {
+            SourceError { message } => []
+            _ => ?
+        }
+        for ch in chores2 { if ch.id == task_id { mut_found = true } }
+    }
+    if !mut_found { return artery.Response.not_found() }
+    let mut_failed: bool = false
+    let done_opt: Option<i64> = try { .Some({ complete_chore_for(h.clone(), task_id, c.now)?; 0 }) } catch {
+        SourceError { message } => { mut_failed = true; .None }
+        _ => ?
+    }
+    let _ = done_opt
+    let _ = forget_reads(h.id, c.now)?
+    if mut_failed {
+        let res = artery.Response.text(502, "vTodo didn't take it. Try again.")
+        res.headers.set("content-type", "text/html; charset=utf-8")
+        return res
+    }
+    hub_no_content()
+}
+
+pub fn hub_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let path = c.path.clone()
+    let is_home = path == "/hub/"
+    let is_week = path == "/hub/week/"
+    let is_everyone = path == "/hub/day/everyone/"
+    let day_id_raw = hub_path_id(path.clone(), "/hub/day/", "/")
+    let is_day = is_everyone || (day_id_raw is .Some(raw_id) && hub_parse_digits(raw_id) is .Some(_))
+    let list_id_raw = hub_path_id(path.clone(), "/hub/lists/", "/")
+    let is_list_detail = list_id_raw is .Some(raw_id) && vsuite.as_id(raw_id) is .Some(_)
+    let is_add_item = hub_path_id(path.clone(), "/hub/lists/", "/items") is .Some(raw_id) && vsuite.as_id(raw_id) is .Some(_)
+    let is_complete = hub_path_id(path.clone(), "/hub/chores/", "/done") is .Some(raw_id) && hub_parse_digits(raw_id) is .Some(_)
+    if !(is_home || is_week || is_day || is_list_detail || is_add_item || is_complete) { return .None }
+    let a = match require_hub(c.clone())? {
+        .Ok(x) => x,
+        .Err(res) => return .Some(res),
+    }
+    if is_home { return .Some(hub_home(c.clone(), a)?) }
+    if is_week { return .Some(hub_week(c.clone(), a)?) }
+    if is_day {
+        let id: Option<i64> = if is_everyone { .None } else { hub_parse_digits(day_id_raw ?? "") }
+        return .Some(hub_day(c.clone(), a, id)?)
+    }
+    if is_list_detail {
+        let .Some(raw_id) = list_id_raw else { return .Some(artery.Response.not_found()) }
+        let .Some(id) = vsuite.as_id(raw_id) else { return .Some(artery.Response.not_found()) }
+        return .Some(hub_list_detail(c.clone(), a, id)?)
+    }
+    if is_add_item {
+        let .Some(raw_id) = hub_path_id(path.clone(), "/hub/lists/", "/items") else { return .Some(artery.Response.not_found()) }
+        let .Some(id) = vsuite.as_id(raw_id) else { return .Some(artery.Response.not_found()) }
+        return .Some(hub_add_item(c.clone(), a, id)?)
+    }
+    if is_complete {
+        let .Some(raw_id) = hub_path_id(path.clone(), "/hub/chores/", "/done") else { return .Some(artery.Response.not_found()) }
+        let .Some(id) = hub_parse_digits(raw_id) else { return .Some(artery.Response.not_found()) }
+        return .Some(hub_complete_chore(c.clone(), a, id)?)
+    }
     .None
 }
