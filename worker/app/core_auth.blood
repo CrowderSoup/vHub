@@ -59,7 +59,7 @@ pub fn finish_login(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery
     let state = c.req.query("state") ?? ""
     let key = signing_key()?
     let .Some(trip) = vsuite.open_trip(key, "vhub-trip", raw_cookie, state, c.now)? else {
-        let res = error_response(c, 400, "That sign-in is over", "It took too long, or it was started in another window.")
+        let res = error_response(c, 401, "That sign-in is over", "It took too long, or it was started in another window.")
         res.headers.add("set-cookie", clear_trip)
         return res
     }

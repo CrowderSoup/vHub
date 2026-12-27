@@ -3,7 +3,7 @@
 namespace vhub
 
 fn hub_405(allow: str) -> artery.Response {
-    let res = artery.Response.text(405, "")
+    let res = html_response(405, "")
     res.headers.set("allow", allow)
     res
 }
@@ -243,6 +243,7 @@ pub fn hub_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, HubLive,
     let is_add_item = hub_path_id(path.clone(), "/hub/lists/", "/items") is .Some(raw_id) && vsuite.as_id(raw_id) is .Some(_)
     let is_complete = hub_path_id(path.clone(), "/hub/chores/", "/done") is .Some(raw_id) && hub_parse_digits(raw_id) is .Some(_)
     if !(is_home || is_week || is_day || is_list_detail || is_add_item || is_complete) { return .None }
+    if (is_add_item || is_complete) && c.method != "POST" { return .Some(hub_405("POST")) }
     let a = match require_hub(c.clone())? {
         .Ok(x) => x,
         .Err(res) => return .Some(res),

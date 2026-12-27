@@ -300,12 +300,12 @@ pub fn hh_settings_html(c: Ctx, a: HubAccess, user: Account, msgs: Vec<Flash>, w
 
 pub fn hh_invite_gone_html(c: Ctx) -> str {
     let card: str = "<h1>This invite has ended</h1>\n  <p class=\"muted\">It was used already, cancelled, or it's more than two weeks old. Ask for a new one, or sign in if you've already joined.</p>\n  <a class=\"button primary wide\" href=\"/login/\">Sign in</a>"
-    auth_page_html(c, "Invite expired · vHub", card)
+    auth_page_html(c, "Invite expired", card)
 }
 
 pub fn hh_invite_login_html(c: Ctx, inv: InviteRow) -> str {
     let next = "/invite/${inv.token}/"
     let start = "/accounts/oidc/pocketid/login/?next=${vsuite.url_encode(next)}"
     let card: str = "<h1>Join ${hh_esc(inv.household_name.clone())}</h1>\n  <p class=\"muted\">${hh_esc(inv.inviter_name.clone())} invited you to ${hh_esc(inv.household_name.clone())} on vHub: chores, lists and photos for the family screen. Sign in to join.</p>\n  <form method=\"post\" action=\"${start}\">${csrf_hidden(c.clone())}\n    <button class=\"button primary wide\" type=\"submit\">Sign in with Antigen</button>\n  </form>"
-    auth_page_html(c, "Sign in · vHub", card)
+    auth_page_html(c, "Sign in", card)
 }

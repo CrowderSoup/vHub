@@ -315,7 +315,7 @@ async function handle(request, env, ctx) {
 	// Strip internal headers from incoming requests; only the scheduled hook sets them itself.
 	const headers = cleanHeaders(request.headers);
 	// The Worker's clock for this request; incoming x-vhub-* headers were stripped above.
-	headers.set("x-vhub-now", String(Math.floor(Date.now() / 1000)));
+	headers.set("x-vhub-now", env.DEV === "1" && env.FIXED_NOW ? String(env.FIXED_NOW) : String(Math.floor(Date.now() / 1000)));
 	let response;
 	try {
 		if (!response && request.method === "GET" && url.pathname === "/hub/events") {
@@ -341,6 +341,7 @@ async function handle(request, env, ctx) {
 					const sse = await openSse(request, stub, { name: objName, channel: objName, sseEvent: "changed",
 						heartbeatMs: devBeat > 0 ? devBeat : 10000, maxMs: devMax > 0 ? devMax : 30 * 60 * 1000, retryMs: 5000 });
 					const oh = new Headers(sse.headers);
+					if (oh.has("content-type")) oh.set("content-type", "text/event-stream");
 					oh.set("cache-control", "no-cache");
 					oh.set("x-accel-buffering", "no");
 					response = new Response(sse.body, { status: sse.status, headers: oh });
@@ -375,11 +376,13 @@ async function handle(request, env, ctx) {
 	}
 	let out = new Headers(response.headers);
 	const ct = out.get("content-type") ?? "";
-	if (/^text\/html/i.test(ct)) out.set("cache-control", [out.get("cache-control"), "no-transform"].filter(Boolean).join(", "));
-	if (!out.has("x-content-type-options")) out.set("x-content-type-options", "nosniff");
-	if (!out.has("referrer-policy")) out.set("referrer-policy", "strict-origin-when-cross-origin");
-	if (!out.has("x-frame-options")) out.set("x-frame-options", "DENY");
-	if (env.MAIN_ORIGIN.startsWith("https://")) out.set("strict-transport-security", "max-age=31536000");
+	if (url.pathname !== "/healthz") {
+		if (/^text\/html/i.test(ct)) out.set("cache-control", [out.get("cache-control"), "no-transform"].filter(Boolean).join(", "));
+		if (!out.has("x-content-type-options")) out.set("x-content-type-options", "nosniff");
+		if (!out.has("referrer-policy")) out.set("referrer-policy", "strict-origin-when-cross-origin");
+		if (!out.has("x-frame-options")) out.set("x-frame-options", "DENY");
+		if (env.MAIN_ORIGIN.startsWith("https://")) out.set("strict-transport-security", "max-age=31536000");
+	}
 	if (response.status === 500) {
 		await reportRequest(env, { message: `HTTP 500 for ${request.method} ${url.pathname}`, method: request.method, path: url.pathname });
 		const body = await response.text();

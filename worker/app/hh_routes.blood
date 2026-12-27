@@ -28,7 +28,7 @@ pub fn hh_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, a
         .Err(res) => return .Some(res),
     }
     if is_settings {
-        if !(a.membership is .Some(m) && m.role == "admin") { return .Some(artery.Response.not_found()) }
+        if !(a.membership is .Some(m) && m.role == "admin") { return .Some(html_response(404, "")) }
         if c.method == "POST" { return .Some(hh_settings_post(c.clone(), a)?) }
         return .Some(hh_settings_get(c.clone(), a)?)
     }

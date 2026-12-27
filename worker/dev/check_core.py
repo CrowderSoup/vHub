@@ -58,7 +58,7 @@ class DjangoServer:
                         HUB_SOURCE="fixture", ALLOWED_HOSTS="localhost,127.0.0.1", DEBUG="1")
         subprocess.run([os.path.join(APP, ".venv/bin/python"), "manage.py", "migrate", "--noinput"],
                        cwd=APP, env=self.env, check=True, stdout=subprocess.DEVNULL)
-        self.proc = subprocess.Popen([os.path.join(APP, ".venv/bin/python"), "manage.py", "runserver", f"localhost:{port}", "--noreload"],
+        self.proc = subprocess.Popen([os.path.join(APP, ".venv/bin/uvicorn"), "config.asgi:application", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
                                      cwd=APP, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         for _ in range(160):
             try:

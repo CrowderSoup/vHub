@@ -97,7 +97,17 @@ pub fn finish_response(c: Ctx, res: artery.Response) -> artery.Response {
     out.headers.set("referrer-policy", "strict-origin-when-cross-origin")
     out.headers.set("x-frame-options", "DENY")
     if c.secure { out.headers.set("strict-transport-security", "max-age=31536000") }
-    if c.csrf_new { out.headers.add("set-cookie", vsuite.csrf_cookie(c.origin, c.csrf)) }
+    let ctype = out.headers.get("content-type") ?? ""
+    if c.csrf_new && ctype.starts_with("text/html") {
+        let body_text = artery.Response.text_body(out.clone())
+        if body_text.contains(c.csrf.clone()) {
+            let cookie = vsuite.csrf_cookie(c.origin, c.csrf)
+            out.headers.add("set-cookie", "${cookie}; Expires=Thu, 31 Dec 2037 23:59:59 GMT")
+        }
+    }
+    if out.status == 404 && ctype.starts_with("text/plain") && artery.Response.text_body(out.clone()) == "Not Found\n" {
+        out.headers.set("content-type", "text/html; charset=utf-8")
+    }
     out
 }
 
@@ -141,8 +151,7 @@ pub fn core_dispatch(c: Ctx) -> artery.Response needs { Db, Files, HubLive, arte
     if idle_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
     if live_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
     if end_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
-    let res = core_route(c.clone())?
-    finish_response(c, res)
+    core_route(c.clone())?
 }
 
 fn core_route(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto, artery.Fetch, artery.RequestData } fails { artery.BindingError } {
@@ -152,11 +161,11 @@ fn core_route(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto,
             let _ = pair_tidy(c.clone())?
             return finish_response(c, artery.Response.text(204, ""))
         }
-        let res = artery.Response.text(204, "")
-        return res
+        return finish_response(c, artery.Response.text(204, ""))
     }
     if c.path == "/healthz" {
-        return finish_response(c, text_with_type(200, "ok", "text/plain"))
+        let res = text_with_type(200, "ok", "text/plain")
+        return res
     }
     if c.path == "/" {
         let device_cookie = c.req.cookie("vhub_device") is .Some(v) && v.len() > 0
@@ -190,13 +199,11 @@ fn core_route(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto,
     }
     if c.path == "/accounts/oidc/pocketid/login/" {
         if c.method == "POST" {
-            if c.account is .Some(_) { return finish_response(c, vsuite.go("/")) }
             let raw_next = c.req.query("next") ?? ""
             let res = start_login(c.clone(), raw_next)?
             return finish_response(c, res)
         }
         if c.method == "GET" || c.method == "HEAD" {
-            if c.account is .Some(_) { return finish_response(c, vsuite.go("/")) }
             let raw_next = c.req.query("next") ?? ""
             let next_url = vsuite.safe_next(raw_next, "")
             let res = html_response(200, login_html(c.clone(), next_url, configuration_ready()))

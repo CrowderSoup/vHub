@@ -16,13 +16,10 @@ fn pair_post_or_query(c: Ctx, name: str) -> str needs { artery.RequestData } {
     c.req.query(name) ?? ""
 }
 
-fn pair_login_redirect(c: Ctx) -> artery.Response {
-    let full: str = if c.query.len() > 0 { "${c.path}?${c.query}" } else { c.path.clone() }
-    vsuite.go("/login/?next=${vsuite.url_encode(full)}")
-}
+fn pair_login_redirect(c: Ctx) -> artery.Response { login_redirect(c) }
 
 fn pair_method_405(allow: str) -> artery.Response {
-    let res = artery.Response.text(405, "")
+    let res = html_response(405, "")
     res.headers.set("allow", allow)
     res
 }

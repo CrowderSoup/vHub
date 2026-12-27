@@ -53,6 +53,7 @@ export default defineConfig({
 				SENTRY_DSN: bindings.text(process.env.SENTRY_DSN || ""),
 				LOADER_TOKEN: bindings.text(process.env.LOADER_TOKEN || ""),
 				EXPORT_TOKEN: bindings.text(process.env.EXPORT_TOKEN || ""),
+				FIXED_NOW: bindings.text(process.env.FIXED_NOW || ""),
 				VTODO_API_TOKEN: bindings.text(process.env.VTODO_API_TOKEN || ""),
 				VJOURNAL_API_TOKEN: bindings.text(process.env.VJOURNAL_API_TOKEN || ""),
 			} : {}),
