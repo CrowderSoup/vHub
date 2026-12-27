@@ -219,6 +219,7 @@ const { createHash } = await import("node:crypto");
 const vupKeyHash = createHash("sha256").update(CFG.vupKey).digest("hex");
 await db.prepare("INSERT OR IGNORE INTO apps (name, key_hash, max_file_bytes, max_owner_bytes, allowed_types, created_at, key_rotated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
   .bind("vhub", vupKeyHash, 10_000_000, 100_000_000, JSON.stringify(["image/webp"]), "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z").run();
+await db.prepare("INSERT OR IGNORE INTO move_guard (id, opened_at) VALUES (1, '2026-01-01T00:00:00.000000Z')").run();
 fs.writeFileSync(path.join(state, "ready"), "1");
 let stopping = false;
 const stop = async () => { if (stopping) return; stopping = true; try { await mf.dispose(); } catch {} process.exit(0); };
