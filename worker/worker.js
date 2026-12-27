@@ -208,8 +208,15 @@ function staticFile(request, path) {
 	if (!hit) return new Response("Not Found\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
 	const [type, b64] = hit;
 	const bytes = Uint8Array.fromBase64(b64);
+	const ctype = type === "text/css" ? 'text/css; charset="utf-8"' : type === "text/javascript" ? 'text/javascript; charset="utf-8"' : type;
 	return new Response(request.method === "HEAD" ? null : bytes, {
-		headers: { "content-type": type, "content-length": String(bytes.length) },
+		headers: {
+			"content-type": ctype,
+			"content-length": String(bytes.length),
+			"cache-control": "max-age=0, public",
+			"x-content-type-options": "nosniff",
+			"referrer-policy": "strict-origin-when-cross-origin",
+		},
 	});
 }
 
