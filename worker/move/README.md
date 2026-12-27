@@ -54,16 +54,16 @@ with `unmapped: [ids]` and the app stays closed. Linked entries create one Antig
 
 ```sh
 cd vHub-blood
-DATABASE_URL=postgresql://... .venv/bin/python worker/move/export.py --out /tmp/vhub-dump
+DATABASE_URL=postgresql://... .venv/bin/python worker/move/export.py --out ~/vhub-move/export
 cd worker
-DATABASE_URL=postgresql://... ../.venv/bin/python move/load.py --url http://127.0.0.1:8790 --dump /tmp/vhub-dump \
+DATABASE_URL=postgresql://... ../.venv/bin/python move/load.py --url http://127.0.0.1:8790 --dump ~/vhub-move/export \
   --mapping /tmp/mapping.json --run move-YYYY-MM-DD --token-file ~/.vhub-loader-token
-DATABASE_URL=postgresql://... ../.venv/bin/python move/verify.py --url http://127.0.0.1:8790 --dump /tmp/vhub-dump \
+DATABASE_URL=postgresql://... ../.venv/bin/python move/verify.py --url http://127.0.0.1:8790 --dump ~/vhub-move/export \
   --run move-YYYY-MM-DD --token-file ~/.vhub-loader-token --no-open
 
 BACKUP_S3_ENDPOINT=... BACKUP_S3_ACCESS_KEY_ID=... BACKUP_S3_SECRET_ACCESS_KEY=... \
-  python3 move/nightly.py --bucket vhub-files --out /backups/vhub-$(date +%F)
-python3 move/restore.py --dump /backups/vhub-$(date +%F) --check-empty-db /tmp/vhub-restore.sqlite
+  python3 move/nightly.py --bucket vhub-files --out ~/vhub-move/nightly
+python3 move/restore.py --dump ~/vhub-move/nightly --check-empty-db ~/vhub-move/restore.sqlite
 # The home server fetches the same latest verified export via vSuite-blood/common/backup/backup.py
 # (`vhub` enabled in apps.json); restore.py uses the same FORMAT.md export root.
 ```

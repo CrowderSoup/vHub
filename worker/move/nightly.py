@@ -13,7 +13,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 COMMON = HERE.parents[2] / "vSuite-blood" / "common" / "backup"
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(COMMON))
+from common import write_private
 try:
     import backup as common_backup
     import check_export
@@ -43,14 +45,10 @@ def main():
     except Exception as e:
         raise SystemExit(f"nightly export fetch failed: {e}")
     out = Path(args.out).resolve()
-    for key, meta in fetched["files"].items():
+    for key in fetched["files"]:
         if not check_export.safe_key(key, args.prefix):
             raise SystemExit(f"nightly export refused unsafe key {key!r}")
-        dest = out / key
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(f".{dest.name}.tmp-{os.getpid()}")
-        tmp.write_bytes(meta["bytes"])
-        os.replace(tmp, dest)
+    write_private(out, {k: m["bytes"] for k, m in sorted(fetched["files"].items(), key=lambda f: f[0].endswith("latest.json"))})
     try:
         info = check_export.check_export_dir(out, args.prefix, "vhub")
     except Exception as e:

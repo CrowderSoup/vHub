@@ -141,6 +141,7 @@ def main():
         raise SystemExit(1)
     print(f"opened: linked={op.get('linked', 0)}")
     print("load complete and opened")
+    print(f"the export is no longer needed (going back doesn't use it): rm -r {dump}")
 
 
 if __name__ == "__main__":

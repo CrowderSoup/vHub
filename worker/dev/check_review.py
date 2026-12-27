@@ -1,8 +1,8 @@
 """Faults from vSuite-blood/reviews/2026-12-27.md, shown through the real app: throwaway Postgres ->
 export -> load -> open -> people using the pages -> close -> back. The Worker runs with
 development OFF, as in production. No row is written by hand into the new app's tables.
-Covers S4, M5, M10, M13, M15 and M18."""
-import ast, glob, http.client, json, os, re, shutil, sqlite3, subprocess, sys, tempfile, urllib.parse, uuid
+Covers S4, M5, M10, M13, M15, M18 and M19."""
+import ast, glob, http.client, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time, urllib.parse, uuid
 from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); APP = os.path.dirname(ROOT)
 sys.path.insert(0, HERE)
@@ -109,9 +109,59 @@ try:
     ok("M13: reset refuses another run's name", r.returncode != 0 and "run does not match" in r.stderr, r.stderr[-300:])
     r = tool("reset", "--run", "first")
     ok("M13: reset gives up the started load, app stays closed", r.returncode == 0 and worker.get("/login/").status == 503, r.stdout + r.stderr[-300:])
-    r = tool("load", "--dump", second, "--mapping", mapping, "--run", "second")
-    ok("M13: the newer export loads, verifies and opens", r.returncode == 0 and "load complete and opened" in r.stdout and d1("SELECT name FROM households_household") == [{"name": "Newer Name"}], r.stdout[-300:] + r.stderr[-500:])
+    # --- M19: the old database in plain text: only in a private folder, never left behind ---
+    def written(folder):
+        return sorted(os.path.join(b, f) for b, _d, fs in os.walk(folder) for f in fs) if os.path.isdir(folder) else []
+    def modes(folder):
+        return {oct(stat.S_IMODE(os.stat(x).st_mode)) for x in [folder, *(os.path.join(b, y) for b, d, fs in os.walk(folder) for y in d + fs)]}
+    def shared():
+        """Everything of ours in the shared temp folders."""
+        return {x for d in {"/tmp", "/tmp/opencode", tempfile.gettempdir()} for x in glob.glob(f"{d}/vhub-*") + glob.glob(f"{d}/.vhub-*") if x != work}
+    def stopped(cmd, how):
+        """Start a tool, hold it halfway through reading the old database, then stop it."""
+        lock = subprocess.Popen([f"{pb}/psql", dburl, "-X", "-q", "-c", "BEGIN; LOCK TABLE photos_slideshowphoto IN ACCESS EXCLUSIVE MODE; SELECT pg_sleep(60)"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = None
+        waits = lambda: pg("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'") != "0"
+        try:
+            for _ in range(100):
+                if pg("SELECT count(*) FROM pg_locks WHERE mode = 'AccessExclusiveLock' AND granted AND relation = 'photos_slideshowphoto'::regclass") != "0": break
+                time.sleep(0.05)
+            proc = subprocess.Popen(cmd, env={**os.environ, **tok}, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            for _ in range(400):
+                if waits() or proc.poll() is not None: break
+                time.sleep(0.05)
+            held = waits() and proc.poll() is None
+            if how == signal.SIGINT: os.killpg(proc.pid, how)  # Ctrl-C reaches the whole group
+            else: proc.send_signal(how)
+            if how != signal.SIGKILL:
+                time.sleep(0.3)  # a tool may only notice once the database answers
+            return held
+        finally:
+            lock.kill(); lock.wait()
+            pg("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND query LIKE '%pg_sleep%'")
+            if proc:
+                proc.wait(timeout=60)
+                time.sleep(1)  # a child that outlives a killed tool finishes its writing here
+    ok("M19: the export is readable by its owner only", modes(second) <= {"0o700", "0o600"}, modes(second))
+    for how in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
+        half = f"{work}/half-{how.name}"
+        held = stopped([PYTHON, "move/export.py", "--out", half], how)
+        ok(f"M19: an export stopped halfway by {how.name} leaves no rows behind", held and written(half) == [] and not glob.glob(f"{work}/.half-*"), (held, written(half), glob.glob(f"{work}/.half-*")))
+    r = subprocess.run([PYTHON, "move/export.py", "--out", f"{work}/full-disk"], env={**os.environ, **tok}, cwd=ROOT, capture_output=True, text=True, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (900, 900)))
+    ok("M19: an export that fails while writing leaves no rows behind", r.returncode != 0 and written(f"{work}/full-disk") == [] and not glob.glob(f"{work}/.full-disk*"), (r.returncode, written(f"{work}/full-disk"), glob.glob(f"{work}/.full-disk*"), r.stderr[-200:]))
+    r = tool("load", "--dump", second, "--mapping", mapping, "--run", "second", "--no-open")
+    before = shared()
+    for how in (signal.SIGTERM, signal.SIGINT, signal.SIGKILL):
+        held = stopped([PYTHON, "move/verify.py", "--url", worker.main, "--dump", second, "--run", "second"], how)
+        ok(f"M19: the check before opening, stopped by {how.name}, leaves nothing in a temp folder", held and shared() == before, (held, shared() - before))
+    pg("UPDATE households_household SET name = 'Changed after the export' WHERE id = 200")
+    r = tool("verify", "--dump", second, "--run", "second")
+    ok("M19: a refused opening leaves nothing in a temp folder", r.returncode != 0 and "changed since the dump" in r.stderr and shared() == before, (r.stderr[-300:], shared() - before))
+    pg("UPDATE households_household SET name = 'Newer Name' WHERE id = 200")
+    r = tool("verify", "--dump", second, "--run", "second")
+    ok("M13: the newer export loads, verifies and opens", r.returncode == 0 and "opened: linked=" in r.stdout and d1("SELECT name FROM households_household") == [{"name": "Newer Name"}], r.stdout[-300:] + r.stderr[-500:])
     ok("M15: the title arrived unchanged", d1("SELECT title_override FROM households_householdlist WHERE id = 320") == [{"title_override": ODD}])
+    ok("M19: a successful opening leaves nothing in a temp folder", shared() == before, shared() - before)
     r = tool("reset", "--run", "second")
     ok("M13: reset is refused once the app is open", r.returncode != 0 and "opened" in r.stderr and d1("SELECT status FROM vhub_move_state") == [{"status": "open"}], r.stderr[-300:])
 

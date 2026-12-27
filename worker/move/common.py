@@ -142,19 +142,53 @@ def compare_manifests(initial, fresh):
     return problems
 
 
+def private_files():
+    """Files with people's data are for their owner only, and a stopped tool still tidies up:
+    `kill` and a closed terminal end it like Ctrl-C does, through `except`/`finally`."""
+    import os, signal
+    os.umask(0o077)
+    def stop(sig, _frame):
+        raise SystemExit(128 + sig)
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+
+
+def write_private(out, files):
+    """Write {relative path: bytes} into `out` (0700), the last file last. Everything is written next to it
+    first, so an error or a stopped tool leaves nothing; what a `kill -9` leaves goes at the next run."""
+    import os, shutil
+    from pathlib import Path
+    private_files()
+    out = Path(out).resolve()
+    part = out.with_name(f".{out.name}.partial")
+    if part.exists():
+        shutil.rmtree(part)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        for name, data in files.items():
+            (part / name).parent.mkdir(parents=True, exist_ok=True)
+            (part / name).write_bytes(data)
+        out.mkdir(exist_ok=True)
+        out.chmod(0o700)
+        for name in files:
+            (out / name).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(part / name, out / name)
+    finally:
+        shutil.rmtree(part, ignore_errors=True)
+
+
 def fresh_export_check(dump_dir, database_url):
-    """Export the frozen Postgres again in a new REPEATABLE READ snapshot and require the
-    same table hashes and sequences as the dump that was loaded into D1."""
-    import subprocess, tempfile, os
+    """Read the frozen Postgres again in a new REPEATABLE READ snapshot and require the same table
+    hashes and sequences as the dump that was loaded into D1. In memory only: nothing on disk."""
+    from pathlib import Path
+    from export import read_source
     if not database_url:
         raise SystemExit("refusing to open: DATABASE_URL/--database-url for the frozen old Postgres is required")
-    initial = json.loads((__import__("pathlib").Path(dump_dir) / "manifest.json").read_text(encoding="utf-8"))
-    tmp = tempfile.mkdtemp(prefix="vhub-fresh-export-", dir="/tmp/opencode" if os.path.isdir("/tmp/opencode") else None)
-    export_py = __import__("pathlib").Path(__file__).with_name("export.py")
-    r = subprocess.run([sys.executable, str(export_py), "--out", tmp, "--database-url", database_url], capture_output=True, text=True, timeout=300)
-    if r.returncode != 0:
-        raise SystemExit("refusing to open: fresh old-Postgres export failed: " + (r.stderr or r.stdout or "").strip()[-800:])
-    fresh = json.loads((__import__("pathlib").Path(tmp) / "manifest.json").read_text(encoding="utf-8"))
+    initial = json.loads((Path(dump_dir) / "manifest.json").read_text(encoding="utf-8"))
+    try:
+        fresh, _files, _isolation = read_source(database_url)
+    except (Exception, SystemExit) as e:
+        raise SystemExit(f"refusing to open: fresh old-Postgres export failed: {str(e)[-800:]}")
     problems = compare_manifests(initial, fresh)
     if initial.get("sha256") != fresh.get("sha256"):
         problems.insert(0, "manifest data sha256 differs between initial dump and fresh export")

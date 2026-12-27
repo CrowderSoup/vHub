@@ -22,6 +22,7 @@ try:
 except ImportError as e:
     raise SystemExit(f"cannot import vSuite common check_export.py from {COMMON}: {e}")
 from spec import BACKUP_ORDER, BACKUP_SPECS, MIGRATIONS
+from common import private_files
 
 
 def die(msg):
@@ -118,6 +119,7 @@ def main():
         if db_path.stat().st_size != 0:
             die(f"refusing to overwrite non-empty database {db_path}")
         db_path.unlink()
+    private_files()
     info, tables = load_export(dump)
     auto_tables = [t for t in BACKUP_ORDER if BACKUP_SPECS[t].get("auto")]
     sequences = parse_sequences(tables["sequences"], auto_tables)
@@ -182,6 +184,9 @@ def main():
                 problems.append(f"{table}: sqlite_sequence {got}, expected {seq['floor']}")
         if problems:
             die("; ".join(problems[:20]))
+    except BaseException:
+        db_path.unlink(missing_ok=True)
+        raise
     finally:
         conn.close()
     print(f"restore ok: {info['run']}: {len(BACKUP_ORDER)} tables, {total} rows, {len(auto_tables)} sequences verified in {db_path}")
