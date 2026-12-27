@@ -646,11 +646,12 @@ async function moveRefusal(env, pathname) {
 	if (pathname === "/healthz" || pathname === "/_dev/scheduled" || pathname.startsWith("/static/") || pathname.startsWith("/_load/") || pathname.startsWith("/_export/") || pathname.startsWith("/_ops/") || pathname.startsWith("/__internal/")) return null;
 	try {
 		const row = await env.DB.prepare("SELECT status FROM vhub_move_state WHERE id = 1").first();
-		if (!row) {
+		if (!row && env.DEV === "1") {
+			// Only local development starts without a load. Anywhere else no row means: not loaded yet.
 			await env.DB.prepare("INSERT OR IGNORE INTO vhub_move_state (id, status, run, manifest_hash, tables_json, detail, updated_at) VALUES (1, 'open', '', '', '[]', '', ?)").bind(new Date().toISOString()).run();
 			const again = await env.DB.prepare("SELECT status FROM vhub_move_state WHERE id = 1").first();
 			if (again && again.status === "open") return null;
-		} else if (row.status === "open") {
+		} else if (row?.status === "open") {
 			return null;
 		}
 	} catch (e) {
