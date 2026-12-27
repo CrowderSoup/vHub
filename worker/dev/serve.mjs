@@ -13,6 +13,7 @@ const issuer = opt("--issuer", "http://127.0.0.1:8791");
 const mainOrigin = opt("--main-origin", `http://127.0.0.1:${port}`);
 const oldOrigin = opt("--old-origin", "http://hub.crowdersoup.com");
 const fakeResend = opt("--resend", "");
+const resendKey = opt("--resend-key", process.env.RESEND_KEY ?? "re_test");
 const dev = opt("--dev", "1") === "1";
 const clientId = opt("--client-id", "vhub");
 const clientSecret = opt("--client-secret", "dev-secret");
@@ -48,7 +49,7 @@ const env = {
 	OIDC_CLIENT_ID: { type: "text", value: clientId },
 	OIDC_CLIENT_SECRET: { type: "text", value: clientSecret },
 	SIGNING_KEY: { type: "text", value: signingKey },
-	RESEND_KEY: { type: "text", value: "re_test" },
+	RESEND_KEY: { type: "text", value: resendKey },
 	MAIL_FROM: { type: "text", value: "vHub <hub@email.crowder.cloud>" },
 	SIGNUP_OPEN: { type: "text", value: signupOpen },
 	DEV: { type: "text", value: dev ? "1" : "0" },

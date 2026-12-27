@@ -1,7 +1,6 @@
-/// Stub for S5: after sign-in, accept open invites matching the account's email. S5 replaces it.
+/// S5 replaces the S0 stub: accept open invites matching the signed-in account's email.
 namespace vhub
 
-pub fn hh_invite_hook(c: Ctx, account: i64) fails { artery.BindingError } {
-    let _ = c
-    let _ = account
+pub fn hh_invite_hook(c: Ctx, account: i64) needs { Db } fails { artery.BindingError } {
+    try { hh_join_by_email(account, c.now)? } catch { artery.BindingError { .. } => () }
 }

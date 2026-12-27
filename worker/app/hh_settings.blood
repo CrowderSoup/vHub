@@ -1,0 +1,480 @@
+/// S5 Hub settings (admin): todo/vJournal catalog choices, people edits, list visibility and
+/// order, weather place lookup and session place_results; D1 writes with validation.
+namespace vhub
+
+pub const HH_PALETTE: [str; 9] = ["#0F766E", "#C3722C", "#7C5CC4", "#D0507A", "#2F6FB5", "#5E8C31", "#B8892B", "#8A5A44", "#4B5563"]
+
+pub struct SettingsProject { pub id: i64 = 0, pub name: str = "", pub color: str = "", pub checked: bool = false }
+pub struct SettingsListRow {
+    pub id: str = "", pub title: str = "", pub owner: str = "", pub shown: bool = false,
+    pub name: str = "", pub order: i64 = 99, pub missing: bool = false,
+}
+
+fn hh_valid_color(s: str) -> bool {
+    if s.len() != 7 || s.byte(0) != '#' { return false }
+    for i in 1..7 {
+        let c = s.byte(i)
+        let hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+        if !hex { return false }
+    }
+    true
+}
+
+fn hh_upper_str(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 'a' && c <= 'z' { out.push_scalar((c - 32).to_u32()) } else { out.push_scalar(c.to_u32()) }
+    }
+    out
+}
+
+fn hh_session_key(c: Ctx) -> Option<str> needs { artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let token = c.req.cookie(vsuite.session_cookie_name(c.origin)) ?? ""
+    if token.len() != 43 { return .None }
+    .Some(vsuite.hash_secret(token.clone())?)
+}
+
+fn hh_session_read(c: Ctx) -> Option<str> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let .Some(key) = hh_session_key(c.clone())? else { return .None }
+    let rows = Db.query("SELECT session_data FROM django_session WHERE session_key = ?", [vsuite.text(key)])?
+    if rows.len() == 1 { .Some(rows[0].text("session_data")) } else { .None }
+}
+
+fn hh_session_write(c: Ctx, data: str) needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let .Some(key) = hh_session_key(c.clone())? else { return }
+    let _ = Db.run("UPDATE django_session SET session_data = ? WHERE session_key = ?", [vsuite.text(data), vsuite.text(key)])?;
+}
+
+fn session_replace_field(text: str, key: str, value_json: str) -> str {
+    let old = vsuite.parsed(text) ?? std.json.Value.Null
+    let val = vsuite.parsed(value_json) ?? std.json.Value.Null
+    let out: std.json.ObjectBuilder = std.json.object()
+    let found: bool = false
+    if old is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys[i].clone()
+            if k == key { out.push(k, val.clone()); found = true }
+            else if i < values.len() { out.push(k, values[i].clone()) }
+        }
+    }
+    if !found { out.push(key, val) }
+    std.json.encode<std.json.Value>(out.finish())
+}
+
+fn session_remove_field(text: str, key: str) -> str {
+    let old = vsuite.parsed(text) ?? std.json.Value.Null
+    let out: std.json.ObjectBuilder = std.json.object()
+    if old is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys[i].clone()
+            if k != key && i < values.len() { out.push(k, values[i].clone()) }
+        }
+    }
+    std.json.encode<std.json.Value>(out.finish())
+}
+
+fn hh_places_from_text(text: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    if vsuite.parsed(text) is .Some(v) {
+        for item in vsuite.list_at(v, "0") ?? [] { let _ = item }
+        match v {
+            .List { items } => {
+                for i in 0..items.len() {
+                    let p = items[i].clone()
+                    let lat = num_from_value(vsuite.value_at(p.clone(), "latitude"))
+                    let lon = num_from_value(vsuite.value_at(p.clone(), "longitude"))
+                    if lat is .Some(la) && lon is .Some(lo) {
+                        out.push(Place {
+                            name: vsuite.text_at(p.clone(), "name") ?? "",
+                            label: vsuite.text_at(p.clone(), "label") ?? "",
+                            latitude: la, longitude: lo,
+                            timezone: vsuite.text_at(p, "timezone") ?? "",
+                        })
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn num_from_value(v: Option<std.json.Value>) -> Option<f64> {
+    match v {
+        .Some(.Number { value }) => (try std.num.parse_f64(value.text)).ok(),
+        .Some(.Str { value }) => (try std.num.parse_f64(value)).ok(),
+        _ => .None,
+    }
+}
+
+fn hh_session_take_places(c: Ctx) -> Vec<Place> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let .Some(text) = hh_session_read(c.clone())? else { return [] }
+    let raw = vsuite.value_at(vsuite.parsed(text.clone()) ?? std.json.Value.Null, "place_results")
+    if raw is .None { return [] }
+    let places: Vec<Place> = []
+    if raw is .Some(rv) {
+        if rv is .List { items } {
+            for i in 0..items.len() {
+                let p = items[i].clone()
+                let lat = num_from_value(vsuite.value_at(p.clone(), "latitude"))
+                let lon = num_from_value(vsuite.value_at(p.clone(), "longitude"))
+                if lat is .Some(la) && lon is .Some(lo) {
+                    places.push(Place {
+                        name: vsuite.text_at(p.clone(), "name") ?? "",
+                        label: vsuite.text_at(p.clone(), "label") ?? "",
+                        latitude: la, longitude: lo,
+                        timezone: vsuite.text_at(p, "timezone") ?? "",
+                    })
+                }
+            }
+        }
+    }
+    // Pop it (Django request.session.pop).
+    let cleared = session_remove_field(text, "place_results")
+    hh_session_write(c, cleared)?
+    places
+}
+
+fn hh_session_put_places(c: Ctx, places: Vec<Place>) needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let parts: Vec<str> = []
+    for p in places {
+        let o = vsuite.Obj.new()
+        o.text("name", p.name); o.text("label", p.label)
+        o.raw("latitude", "${p.latitude}"); o.raw("longitude", "${p.longitude}")
+        o.text("timezone", p.timezone)
+        parts.push(o.done())
+    }
+    let arr = "[${std.text.join(parts, ",")}]"
+    let .Some(text) = hh_session_read(c.clone())? else { return }
+    let updated = session_replace_field(text, "place_results", arr)
+    hh_session_write(c, updated)?
+}
+
+pub struct SettingsCatalog {
+    pub workspaces: Vec<Workspace> = []
+    pub projects: Vec<Project> = []
+    pub people: Vec<Assignee> = []
+    pub error: str = ""
+}
+
+fn hh_catalog(workspace_id: Option<i64>) -> SettingsCatalog needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let workspaces: Vec<Workspace> = try { workspaces()? } catch { SourceError { message } => return SettingsCatalog { error: "Couldn't reach vTodo just now, so its workspaces and projects aren't listed.".clone() }, _ => ? }
+    let mut_projects: Vec<Project> = []
+    let mut_people: Vec<Assignee> = []
+    if workspace_id is .Some(ws) {
+        let p: Option<Vec<Project>> = try { .Some(projects(ws)?) } catch { SourceError { message } => { return SettingsCatalog { workspaces, error: "Couldn't reach vTodo just now, so its workspaces and projects aren't listed.".clone() } }, _ => ? }
+        if p is .Some(ps) { mut_projects = ps }
+        let a: Option<Vec<Assignee>> = try { .Some(assignees(ws)?) } catch { SourceError { message } => { return SettingsCatalog { workspaces, error: "Couldn't reach vTodo just now, so its workspaces and projects aren't listed.".clone() } }, _ => ? }
+        if a is .Some(pe) { mut_people = pe }
+    }
+    SettingsCatalog { workspaces, projects: mut_projects, people: mut_people, error: "" }
+}
+
+fn hh_settings_lists(household_id: i64, now: i64) -> (Vec<SettingsListRow>, str) needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let rows_map = hub_list_rows(household_id)?
+    let mut_index: Vec<ListIndexEntry> = []
+    let mut_err: str = ""
+    let got_idx: Option<Vec<ListIndexEntry>> = try { .Some(list_index_for(Household { id: household_id, timezone: "America/Denver".clone() }, now)?) } catch {
+        SourceError { message } => { mut_err = "Couldn't reach vJournal just now, so only the lists already on the hub are shown.".clone(); .None }
+        _ => ?
+    }
+    if got_idx is .Some(idx) { mut_index = idx }
+    let out: Vec<SettingsListRow> = []
+    let seen: Vec<str> = []
+    for e in mut_index.clone() {
+        seen.push(e.id.clone())
+        let mut_row: Option<ListRow> = .None
+        for r in rows_map.clone() { if r.id == e.id { mut_row = .Some(r.clone()); break } }
+        let shown: bool = if mut_row is .Some(r) { !r.is_hidden } else { false }
+        let name: str = if mut_row is .Some(r) { r.title_override.clone() } else { "".clone() }
+        let order: i64 = if mut_row is .Some(r) { r.sort_order } else { 99 }
+        out.push(SettingsListRow { id: e.id.clone(), title: e.title.clone(), owner: e.owner.clone(), shown, name: name.clone(), order, missing: false })
+    }
+    for r in rows_map.clone() {
+        if !seen.contains(r.id.clone()) {
+            let title: str = if r.title_override.len() > 0 { r.title_override.clone() } else { "A list vHub can't open".clone() }
+            out.push(SettingsListRow { id: r.id.clone(), title, owner: "", shown: !r.is_hidden, name: r.title_override.clone(), order: r.sort_order, missing: true })
+        }
+    }
+    // sort (not shown, order, lower title)
+    let n = out.len()
+    for i in 1..n {
+        let key = out[i].clone()
+        let mut_j: i64 = i.to_i64() - 1
+        while mut_j >= 0 {
+            let cur = out[mut_j.to_u64()].clone()
+            let ka: i64 = if key.shown { 0 } else { 1 }
+            let ca: i64 = if cur.shown { 0 } else { 1 }
+            let before: bool = if ka != ca { ka < ca }
+                else if key.order != cur.order { key.order < cur.order }
+                else { vsuite.lower(key.title.clone()) < vsuite.lower(cur.title.clone()) }
+            if !before { break }
+            out[mut_j.to_u64() + 1] = cur
+            mut_j -= 1
+        }
+        out[(mut_j + 1).to_u64()] = key
+    }
+    (out, mut_err)
+}
+
+pub fn hh_settings_get(c: Ctx, a: HubAccess) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let h = a.household.clone()
+    let user = c.account.clone() ?? Account {}
+    let msgs = take_messages(c.clone())?
+    let mut_ws: Option<i64> = .None
+    if c.req.query("workspace") is .Some(raw) { mut_ws = (try std.num.parse_i64(vsuite.trim(raw))).ok() }
+    let preview_ws: Option<i64> = if mut_ws is .Some(x) && x > 0 { mut_ws } else { h.vtodo_workspace_id }
+    let cat = hh_catalog(preview_ws)?
+    let mut_projects: Vec<SettingsProject> = []
+    let chosen_ids: Vec<i64> = if preview_ws == h.vtodo_workspace_id { parse_project_ids(h.vtodo_chore_project_ids.clone()) } else { [] }
+    for p in cat.projects.clone() {
+        let checked = chosen_ids.contains(p.id)
+        mut_projects.push(SettingsProject { id: p.id, name: p.name.clone(), color: p.color.clone(), checked })
+    }
+    let (lists, lists_error) = hh_settings_lists(h.id, c.now)?
+    let places = hh_session_take_places(c.clone())?
+    let members = hh_member_rows(h.id, c.now)?
+    let html = hh_settings_html(c.clone(), a, user, msgs, cat.workspaces, preview_ws, preview_ws != h.vtodo_workspace_id,
+        mut_projects, cat.people, members, lists, lists_error, cat.error, places)
+    html_response(200, html)
+}
+
+fn parse_project_ids(text: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if vsuite.parsed(text) is .Some(v) {
+        match v {
+            .List { items } => {
+                for i in 0..items.len() {
+                    match items[i].clone() {
+                        .Number { value } => {
+                            if (try std.num.parse_i64(value.text)).ok() is .Some(n) { out.push(n) }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn ids_json(ids: Vec<i64>) -> str {
+    let sorted: Vec<i64> = []
+    for id in ids { if !sorted.contains(id) { sorted.push(id) } }
+    sorted.sort_by { a, b => a.cmp(b) }
+    let parts: Vec<str> = []
+    for id in sorted { parts.push("$id") }
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn hh_redirect_people() -> artery.Response { vsuite.go("/household/settings/#people") }
+fn hh_redirect_lists() -> artery.Response { vsuite.go("/household/settings/#lists") }
+fn hh_redirect_weather() -> artery.Response { vsuite.go("/household/settings/#weather") }
+
+pub fn hh_settings_post(c: Ctx, a: HubAccess) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let h = a.household.clone()
+    if !(a.membership is .Some(m) && m.role == "admin") { return artery.Response.not_found() }
+    let acct = c.account.clone() ?? Account {}
+    let fields = hh_form_fields(c.clone())?
+    let op = hh_field(fields.clone(), "op")
+    if op == "save_chores" {
+        let ws = hh_i64_opt(hh_field(fields.clone(), "workspace")) ?? 0
+        let mut_projects: Vec<i64> = []
+        for raw in hh_fields_all(fields.clone(), "projects") { if hh_i64_opt(raw) is .Some(n) && n > 0 { mut_projects.push(n) } }
+        if ws <= 0 {
+            hh_flash(c.clone(), "error", "Pick a vTodo workspace.")?
+            return vsuite.go("/household/settings/")
+        }
+        if mut_projects.len() == 0 {
+            hh_flash(c.clone(), "error", "Pick at least one project, or every task in the workspace would show as a chore.")?
+            return vsuite.go("/household/settings/?workspace=${ws}#chores")
+        }
+        let offered_ws: Vec<Workspace> = try { workspaces()? } catch { SourceError { message } => {
+            hh_flash(c.clone(), "error", "Couldn't reach vTodo to check that. Try again.")?
+            return vsuite.go("/household/settings/")
+        }, _ => ? }
+        let offered_projs: Vec<Project> = try { projects(ws)? } catch { SourceError { message } => {
+            hh_flash(c.clone(), "error", "Couldn't reach vTodo to check that. Try again.")?
+            return vsuite.go("/household/settings/")
+        }, _ => ? }
+        let mut_ws_ok: bool = false
+        for w in offered_ws { if w.id == ws { mut_ws_ok = true } }
+        let mut_projs_ok: bool = mut_projects.len() > 0
+        for n in mut_projects.clone() {
+            let mut_hit: bool = false
+            for p in offered_projs.clone() { if p.id == n { mut_hit = true } }
+            if !mut_hit { mut_projs_ok = false }
+        }
+        if !mut_ws_ok || !mut_projs_ok {
+            hh_flash(c.clone(), "error", "vHub can't see that workspace or project in vTodo.")?
+            return vsuite.go("/household/settings/")
+        }
+        let moved: bool = h.vtodo_workspace_id != .Some(ws)
+        let js = ids_json(mut_projects.clone())
+        let _ = Db.run("UPDATE households_household SET vtodo_workspace_id = ?, vtodo_chore_project_ids = ? WHERE id = ?", [vsuite.int(ws), vsuite.text(js), vsuite.int(h.id)])?
+        let count = parse_project_ids("${ids_json(mut_projects.clone())}").len()
+        let plural: str = if count != 1 { "s" } else { "" }
+        let note: str = if moved { " Check who's who under People: vTodo people differ between workspaces.".clone() } else { "".clone() }
+        hh_flash(c.clone(), "success", "Saved. The hub shows chores from ${count} project${plural}.${note}")?
+        return vsuite.go("/household/settings/")
+    }
+    if op == "save_people" {
+        let member_ids = hh_fields_all(fields.clone(), "member")
+        let members = hh_member_rows(h.id, c.now)?
+        let mut_order: i64 = 0
+        for raw_id in member_ids {
+            let .Some(mid) = hh_i64_opt(raw_id) else { continue }
+            let mut_row: Option<HHMemberRow> = .None
+            for m in members.clone() { if m.id == mid { mut_row = .Some(m.clone()) } }
+            let .Some(m) = mut_row else { continue }
+            let name_raw = vsuite.collapse_ws(hh_field(fields.clone(), "m${mid}-name"))
+            let mut_name: str = if name_raw.len() > 40 { name_raw[0..name_raw.floor_char_boundary(40)].clone() } else { name_raw }
+            let name_final: str = if mut_name.len() > 0 { mut_name } else { m.display_name.clone() }
+            let color_raw = hh_field(fields.clone(), "m${mid}-color")
+            let color_final: str = if hh_valid_color(color_raw.clone()) { hh_upper_str(color_raw) } else { m.color.clone() }
+            let assignee_raw = hh_field(fields.clone(), "m${mid}-assignee")
+            let assignee: Option<i64> = hh_i64_opt(assignee_raw)
+            let _ = Db.run("UPDATE households_householdmember SET display_name = ?, color = ?, vtodo_assignee_id = ?, sort_order = ? WHERE id = ? AND household_id = ?", [
+                vsuite.text(name_final), vsuite.text(color_final),
+                if assignee is .Some(a2) { vsuite.int(a2) } else { artery.Value.Null },
+                vsuite.int(mut_order), vsuite.int(mid), vsuite.int(h.id),
+            ])?
+            mut_order += 1
+        }
+        hh_flash(c.clone(), "success", "People saved.")?
+        return hh_redirect_people()
+    }
+    if op == "add_member" {
+        let raw_name = vsuite.collapse_ws(hh_field(fields.clone(), "name"))
+        let mut_name: str = if raw_name.len() > 40 { raw_name[0..raw_name.floor_char_boundary(40)].clone() } else { raw_name }
+        if mut_name.len() == 0 {
+            hh_flash(c.clone(), "error", "Give them a name.")?
+            return hh_redirect_people()
+        }
+        let mut_role = hh_field(fields.clone(), "role")
+        if mut_role != "admin" && mut_role != "member" && mut_role != "kid" { mut_role = "kid".clone() }
+        let color_raw = hh_field(fields.clone(), "color")
+        let count_rows = Db.query("SELECT COUNT(*) AS n FROM households_householdmember WHERE household_id = ?", [vsuite.int(h.id)])?
+        let count: i64 = if count_rows.len() == 1 { count_rows[0].int("n") } else { 0 }
+        let color_pick = if hh_valid_color(color_raw.clone()) { hh_upper_str(color_raw) } else { HH_PALETTE[(count % 9).to_u64()].clone() }
+        let assignee: Option<i64> = hh_i64_opt(hh_field(fields.clone(), "assignee"))
+        let last = Db.query("SELECT COALESCE(MAX(sort_order), -1) + 1 AS n FROM households_householdmember WHERE household_id = ?", [vsuite.int(h.id)])?
+        let order: i64 = if last.len() == 1 { last[0].int("n") } else { 0 }
+        let _ = Db.run("INSERT INTO households_householdmember (household_id, user_id, display_name, color, role, vtodo_assignee_id, sort_order) VALUES (?, NULL, ?, ?, ?, ?, ?)", [
+            vsuite.int(h.id), vsuite.text(mut_name.clone()), vsuite.text(color_pick), vsuite.text(mut_role.clone()),
+            if assignee is .Some(a2) { vsuite.int(a2) } else { artery.Value.Null }, vsuite.int(order),
+        ])?
+        let hint: str = if mut_role != "kid" { " Invite them from the Household page so they can sign in.".clone() } else { "".clone() }
+        hh_flash(c.clone(), "success", "Added ${mut_name}.${hint}")?
+        return hh_redirect_people()
+    }
+    if op == "remove_member" {
+        let mid = hh_i64_opt(hh_field(fields.clone(), "member")) ?? 0
+        let rows = Db.query("SELECT id, display_name, role, user_id FROM households_householdmember WHERE id = ? AND household_id = ?", [vsuite.int(mid), vsuite.int(h.id)])?
+        if rows.len() != 1 { return hh_redirect_people() }
+        let row = rows[0].clone()
+        let row_user: Option<i64> = if row.is_null("user_id") { .None } else { .Some(row.int("user_id")) }
+        let row_role = row.text("role")
+        let row_name = row.text("display_name")
+        if row_user is .Some(row_user) && row_user == acct.id {
+            hh_flash(c.clone(), "error", "You can't remove yourself.")?
+            return hh_redirect_people()
+        }
+        // Atomic conditional delete protects the last admin under parallel requests.
+        let del = Db.run("DELETE FROM households_householdmember WHERE id = ? AND household_id = ? AND NOT (role = 'admin' AND (SELECT COUNT(*) FROM households_householdmember WHERE household_id = ? AND role = 'admin' AND id != ?) = 0)", [vsuite.int(mid), vsuite.int(h.id), vsuite.int(h.id), vsuite.int(mid)])?
+        if del.changes == 1 {
+            let _ = Db.run("DELETE FROM households_householdinvite WHERE member_id = ? AND accepted_at IS NULL", [vsuite.int(mid)])?
+            hh_flash(c.clone(), "success", "Removed ${row_name}. Their chores show on Everyone now.")?
+        } else if row_role == "admin" {
+            hh_flash(c.clone(), "error", "The household needs another admin first.")?
+        }
+        return hh_redirect_people()
+    }
+    if op == "save_lists" {
+        let mut_offered: Option<Vec<str>> = .None
+        let got_off: Option<Vec<ListIndexEntry>> = try { .Some(list_index_for(h.clone(), c.now)?) } catch {
+            SourceError { message } => .None
+            _ => ?
+        }
+        if got_off is .Some(idx) {
+            let ids: Vec<str> = []
+            for e in idx { ids.push(e.id.clone()) }
+            mut_offered = .Some(ids)
+        }
+        let offered = mut_offered
+        let existing = hub_list_rows(h.id)?
+        let shown = hh_fields_all(fields.clone(), "shown")
+        let list_ids = hh_fields_all(fields.clone(), "list")
+        let mut_order: i64 = 0
+        for id in list_ids {
+            let mut_is_existing = false
+            for r in existing.clone() { if r.id == id { mut_is_existing = true } }
+            let name_raw = vsuite.collapse_ws(hh_field(fields.clone(), "l${id}-name"))
+            let mut_name: str = if name_raw.len() > 80 { name_raw[0..name_raw.floor_char_boundary(80)].clone() } else { name_raw }
+            let is_shown = shown.contains(id.clone())
+            if mut_is_existing {
+                let _ = Db.run("UPDATE households_householdlist SET title_override = ?, is_hidden = ?, sort_order = ? WHERE household_id = ? AND vjournal_list_id = ?", [
+                    vsuite.text(mut_name), vsuite.int(if is_shown { 0 } else { 1 }), vsuite.int(mut_order), vsuite.int(h.id), vsuite.text(id.clone()),
+                ])?
+            } else if is_shown {
+                // only create for a list vJournal currently offers
+                let mut_off = false
+                if offered is .Some(off) { for o in off { if o == id { mut_off = true } } }
+                if mut_off {
+                    let _ = Db.run("INSERT INTO households_householdlist (household_id, vjournal_list_id, title_override, sort_order, is_hidden) VALUES (?, ?, ?, ?, 0)", [vsuite.int(h.id), vsuite.text(id.clone()), vsuite.text(mut_name), vsuite.int(mut_order)])?
+                }
+            }
+            mut_order += 1
+        }
+        hh_flash(c.clone(), "success", "Lists saved.")?
+        return hh_redirect_lists()
+    }
+    if op == "find_place" {
+        let query = hh_field(fields.clone(), "place")
+        let found: Vec<Place> = try {
+            find_places(query.clone())?
+        } catch {
+            artery.BindingError { .. } => {
+                hh_flash(c.clone(), "error", "Couldn't look that up just now. Try again.")?
+                return hh_redirect_weather()
+            }
+        }
+        if found.len() == 0 {
+            let q = vsuite.trim(query)
+            hh_flash(c.clone(), "error", "No town called “${q}” found.")?
+        }
+        hh_session_put_places(c.clone(), found)?
+        return hh_redirect_weather()
+    }
+    if op == "set_place" {
+        let lat_raw = hh_field(fields.clone(), "latitude")
+        let lon_raw = hh_field(fields.clone(), "longitude")
+        let lat: Option<f64> = (try std.num.parse_f64(lat_raw)).ok()
+        let lon: Option<f64> = (try std.num.parse_f64(lon_raw)).ok()
+        if lat is .None || lon is .None { return hh_redirect_weather() }
+        let la = lat ?? 0.0
+        let lo = lon ?? 0.0
+        if !(la >= -90.0 && la <= 90.0 && lo >= -180.0 && lo <= 180.0) { return hh_redirect_weather() }
+        let label_raw = hh_field(fields.clone(), "label")
+        let mut_label: str = if label_raw.len() > 120 { label_raw[0..label_raw.floor_char_boundary(120)].clone() } else { label_raw }
+        let _ = Db.run("UPDATE households_household SET latitude = ?, longitude = ?, place_name = ? WHERE id = ?", [artery.Value.Real { value: la }, artery.Value.Real { value: lo }, vsuite.text(mut_label.clone()), vsuite.int(h.id)])?
+        let place_shown: str = if mut_label.len() > 0 { mut_label.clone() } else { "there".clone() }
+        hh_flash(c.clone(), "success", "Weather is for ${place_shown} now.")?
+        return hh_redirect_weather()
+    }
+    if op == "save_weather" {
+        if hh_field_opt(fields.clone(), "clear") is .Some(_) {
+            let _ = Db.run("UPDATE households_household SET latitude = NULL, longitude = NULL, place_name = '' WHERE id = ?", [vsuite.int(h.id)])?
+            hh_flash(c.clone(), "success", "Weather is off.")?
+        } else {
+            let fahr = hh_field(fields.clone(), "unit") != "C"
+            let _ = Db.run("UPDATE households_household SET fahrenheit = ? WHERE id = ?", [vsuite.int(if fahr { 1 } else { 0 }), vsuite.int(h.id)])?
+            let unit = if fahr { "F" } else { "C" }
+            hh_flash(c.clone(), "success", "Temperatures in °${unit}.")?
+        }
+        return hh_redirect_weather()
+    }
+    vsuite.go("/household/settings/")
+}

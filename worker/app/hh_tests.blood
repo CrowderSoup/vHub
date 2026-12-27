@@ -1,0 +1,12 @@
+namespace vhub
+
+test "household helpers: role labels, expiry formatting, colour validation, ids JSON" {
+    assert hh_role_label("admin") == "Admin" && hh_role_label("member") == "Member" && hh_role_label("kid") == "Kid"
+    assert hh_format_expiry("2026-12-09T12:00:00+00:00") == "December 9"
+    assert hh_format_expiry("2027-01-01T00:00:00+00:00") == "January 1"
+    assert hh_valid_color("#2f6fb5") && hh_valid_color("#ABCDEF")
+    assert !hh_valid_color("2f6fb5") && !hh_valid_color("#12345") && !hh_valid_color("#GGGGGG")
+    assert hh_upper_str("#2f6fb5") == "#2F6FB5"
+    assert ids_json([2, 1, 2]) == "[1,2]" && ids_json([]) == "[]"
+    assert hh_timesince("2026-11-25T11:00:00+00:00", 1795586400) == "0 minutes"
+}

@@ -1,0 +1,41 @@
+/// S5 invite email through Resend's HTTP API (common vsuite.send_mail): exact Django subject,
+/// body, newlines and expiry date; emailed_at is set only after a 2xx answer; no link is logged.
+namespace vhub
+
+pub fn hh_email_enabled() -> bool needs { artery.Vars } {
+    let key = artery.Vars.get("RESEND_KEY") ?? ""
+    key.len() > 0
+}
+
+fn month_name(m: i64) -> str {
+    if m == 1 { "January" } else if m == 2 { "February" } else if m == 3 { "March" } else if m == 4 { "April" }
+    else if m == 5 { "May" } else if m == 6 { "June" } else if m == 7 { "July" } else if m == 8 { "August" }
+    else if m == 9 { "September" } else if m == 10 { "October" } else if m == 11 { "November" } else { "December" }
+}
+
+pub fn hh_format_expiry(expires_iso: str) -> str {
+    let .Some(dd) = date_days(expires_iso) else { return "" }
+    let d = std.time.civil_from_days(dd)
+    "${month_name(d.month.to_i64())} ${d.day.to_u64()}"
+}
+
+pub fn hh_invite_url(c: Ctx, token: str) -> str {
+    "${c.origin}/invite/${token}/"
+}
+
+/// Sends the invite email; returns true and records emailed_at only on success.
+pub fn hh_send_invite(c: Ctx, invite_id: i64, display_name: str, email: str, household_name: str,
+                      role: str, token: str, inviter_name: str, expires_at: str) -> bool needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let _ = role
+    if !hh_email_enabled() { return false }
+    let api_key = artery.Vars.get("RESEND_KEY") ?? ""
+    let from = artery.Vars.get("MAIL_FROM") ?? "vHub <hub@email.crowder.cloud>"
+    let url = hh_invite_url(c.clone(), token)
+    let body = "Hi ${display_name},\n\n${inviter_name} invited you to ${household_name} on vHub, the family hub: chores, the grocery lists and photos for the screen downstairs.\n\nJoin here (sign in with Pocket ID, as ${email}):\n${url}\n\nThe link works until ${hh_format_expiry(expires_at)}.\n"
+    let subject = "${inviter_name} invited you to ${household_name} on vHub"
+    let letter = vsuite.Letter { to: email.clone(), from, subject, body, idempotency_key: "" }
+    let why = vsuite.send_mail(api_key, letter)
+    if why.len() > 0 { return false }
+    let _ = Db.run("UPDATE households_householdinvite SET emailed_at = ? WHERE id = ?", [vsuite.text(vsuite.iso(c.now)), vsuite.int(invite_id)])?
+    true
+}

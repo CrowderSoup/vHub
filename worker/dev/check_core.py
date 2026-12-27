@@ -281,9 +281,10 @@ INSERT INTO households_householdinvite (id, household_id, display_name, email, r
         ci = Client(winv)
         ri, _ = login_worker(winv, ci, {"sub": "inv-sub", "preferred_username": "invited", "name": "Invited Person", "given_name": "Invited", "family_name": "Person", "email": "invited@example.com", "email_verified": True}, idp)
         inv_row = db_rows(winv, "SELECT id, email FROM users_user WHERE email = 'invited@example.com'")
-        ok("SIGNUP_OPEN on by default: invited new person signs in and gets an account (S0 leaves acceptance to S5)",
-           ri.status == 302 and len(inv_row) == 1 and db_one(winv, "SELECT accepted_at FROM households_householdinvite WHERE token = 'invite-token-1'") is None,
-           (ri.status, inv_row, ri.body[:120]))
+        ok("SIGNUP_OPEN on by default: invited new person signs in and S5 hook accepts their invite",
+           ri.status == 302 and len(inv_row) == 1 and db_one(winv, "SELECT accepted_at FROM households_householdinvite WHERE token = 'invite-token-1'") is not None
+           and db_one(winv, "SELECT COUNT(*) FROM households_householdmember WHERE user_id = ? AND household_id = 1", (inv_row[0]["id"],)) == 1,
+           (ri.status, inv_row, db_one(winv, "SELECT accepted_at FROM households_householdinvite WHERE token = 'invite-token-1'")))
     finally: winv.stop()
 
     # --- production-shaped old links (pocketid/google), household lat/lon, time from Worker -----------------
