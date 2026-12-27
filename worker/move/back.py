@@ -53,6 +53,8 @@ def d1_snapshot(caller, token):
             vals = json.loads(item["row"])
             if not isinstance(vals, list) or len(vals) != len(cols):
                 die(f"D1 row shape bad for {t} {item.get('pk')}")
+            # The same form as the old rows and the opening hashes: the app writes JSON as "[1, 2]".
+            vals = [normalize(TABLE_SPECS[t]["types"][cols[i]], v) for i, v in enumerate(vals)]
             pk = str(vals[pki])
             m[pk] = {"vals": vals, "hash": row_hash(canonical_row(vals))}
         current[t] = m
