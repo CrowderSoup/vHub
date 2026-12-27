@@ -29,7 +29,9 @@ def db_rows(server, sql, params=()):
 def db_exec(server, sql, params=()):
     c = sqlite3.connect(db_files(server.state)[0], timeout=20)
     try:
-        c.execute(sql, params); c.commit()
+        if params: c.execute(sql, params)
+        else: c.executescript(sql)
+        c.commit()
     finally:
         c.close()
 
@@ -100,6 +102,7 @@ const manifest = {
     "build/app.wasm": { type: "wasm", contents: fs.readFileSync(path.join(root, "build/app.wasm")) },
     "vendor/vsuite/js/sse.mjs": { type: "esm", contents: read("vendor/vsuite/js/sse.mjs") },
     "vendor/vsuite/js/fetch.mjs": { type: "esm", contents: read("vendor/vsuite/js/fetch.mjs") },
+    "vendor/qrcode.mjs": { type: "esm", contents: read("vendor/qrcode.mjs") },
   },
 };
 const env = {
@@ -155,12 +158,24 @@ const mf = new Miniflare({
   ...(state ? { resourcePersistencePath: state } : {}),
 });
 const db = await mf.getD1Database("DB");
-async function applySql(sql) {
+function splitSql(sql) {
   const clean = sql.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n");
-  for (const raw of clean.split(";")) {
-    const stmt = raw.trim();
-    if (stmt.length) await db.prepare(stmt).run();
+  const out = []; let buf = "", quote = null;
+  for (let i = 0; i < clean.length; i++) {
+    const c = clean[i];
+    if (quote) { buf += c; if (c === quote) { if (clean[i + 1] === quote) { buf += c; i++; } else quote = null; } continue; }
+    if (c === "'" || c === '"') { quote = c; buf += c; continue; }
+    if (c === ";") {
+      const t = buf.trim();
+      if (/^CREATE\s+TRIGGER\b/i.test(t) && !/\bEND\s*$/i.test(t)) { buf += c; continue; }
+      if (t.length) out.push(t); buf = "";
+    } else buf += c;
   }
+  if (buf.trim().length) out.push(buf.trim());
+  return out;
+}
+async function applySql(sql) {
+  for (const stmt of splitSql(sql)) await db.prepare(stmt).run();
 }
 const has = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users_user'").first();
 if (!has) {

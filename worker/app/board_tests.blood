@@ -1,0 +1,64 @@
+namespace vhub
+
+test "board svg path and thinning match Django's template tag" {
+    let dot = BoardStroke { client_id: "x", points: [10, 10], color: "ink", width: "pen", rev: 1 }
+    assert board_path_d(dot.points, 0) == "M10 10l0 0"
+    let line = BoardStroke { client_id: "y", points: [0, 0, 5, 5, 100, 100, 400, 400], color: "danger", width: "marker", rev: 2 }
+    // Thinned for the small picture: (5, 5) is too close to (0, 0) to keep.
+    assert board_path_d(line.points, 10) == "M0 0Q100 100 250 250L400 400"
+    let svg = board_svg([line], 10, "The board")
+    assert svg.contains("<svg class=\"board-svg\" viewBox=\"0 0 1600 1000\" preserveAspectRatio=\"xMidYMid meet\" role=\"img\" aria-label=\"The board\">")
+    assert svg.contains("<path class=\"bc-danger bw-marker\" d=\"M0 0Q100 100 250 250L400 400\"/>")
+}
+
+test "stroke parsing rounds and clamps points, validates uuid/colour/width/point count" {
+    let s = parse_stroke("{\"id\":\"11111111-1111-4111-8111-111111111111\",\"p\":[-50,10.6,99999,2000]}")
+    assert s is .Some(x)
+    if s is .Some(x) {
+        assert x.points == [0, 11, 1600, 1000]
+        assert x.color == "ink" && x.width == "pen"
+    }
+    assert parse_stroke("{\"id\":\"not-a-uuid\",\"p\":[1,2]}") is .None
+    assert parse_stroke("{\"id\":\"11111111-1111-4111-8111-111111111111\",\"p\":[1,2,3]}") is .None
+    assert parse_stroke("{\"id\":\"11111111-1111-4111-8111-111111111111\",\"p\":[]}") is .None
+    assert parse_stroke("{\"id\":\"11111111-1111-4111-8111-111111111111\",\"p\":[\"a\",1]}") is .None
+    assert parse_stroke("{\"id\":\"11111111-1111-4111-8111-111111111111\",\"p\":[true,1]}") is .None
+    assert parse_stroke("{\"id\":\"11111111-1111-4111-8111-111111111111\",\"p\":[1,2],\"c\":\"chartreuse\"}") is .None
+    assert parse_stroke("{\"id\":\"11111111-1111-4111-8111-111111111111\",\"p\":[1,2],\"w\":\"crayon\"}") is .None
+    // 4000 values ok; 4002 refused.
+    let many: Vec<i64> = []
+    for _ in 0..4000 { many.push(5) }
+    let parts: Vec<str> = []
+    for v in many { parts.push("$v") }
+    let ok_raw = "{\"id\":\"11111111-1111-4111-8111-111111111111\",\"p\":[${std.text.join(parts, ",")}]}"
+    assert parse_stroke(ok_raw) is .Some(_)
+    let parts2: Vec<str> = []
+    for v in many { parts2.push("$v") }
+    parts2.push("5"); parts2.push("5")
+    let too_raw = "{\"id\":\"11111111-1111-4111-8111-111111111111\",\"p\":[${std.text.join(parts2, ",")}]}"
+    assert parse_stroke(too_raw) is .None
+}
+
+test "uud ids parse, dedupe, skip invalid, cap at 500" {
+    let ids = parse_ids("11111111-1111-4111-8111-111111111111, nonsense, {22222222-2222-4222-8222-222222222222}, 11111111-1111-4111-8111-111111111111")
+    assert ids is .Some(v)
+    if ids is .Some(v) {
+        assert v.len() == 2
+        assert v[0] == "11111111-1111-4111-8111-111111111111"
+        assert v[1] == "22222222-2222-4222-8222-222222222222"
+    }
+    assert parse_ids("nonsense") is .None
+    assert parse_ids("") is .None
+    let big: Vec<str> = []
+    for i in 0..501 { big.push("10000000-1000-4000-8000-${if i < 10 { "00000000000" } else if i < 100 { "0000000000" } else { "000000000" }}${i}") }
+    assert parse_ids(std.text.join(big, ",")) is .None
+}
+
+test "board data and stroke JSON match Django's json spacing" {
+    let s = BoardStroke { client_id: "11111111-1111-4111-8111-111111111111", points: [10, 11, 1600, 1000], color: "ink", width: "pen", rev: 2 }
+    assert stroke_json(s) == "{\"id\": \"11111111-1111-4111-8111-111111111111\", \"p\": [10, 11, 1600, 1000], \"c\": \"ink\", \"w\": \"pen\", \"r\": 2}"
+    let s2 = BoardStroke { client_id: "22222222-2222-4222-8222-222222222222", points: [1, 2], color: "teal", width: "marker", rev: 3 }
+    let d = board_data_json(3, [s, s2], true)
+    assert d.starts_with("{\"revision\": 3, \"strokes\": [")
+    assert d.ends_with("], \"restorable\": true}")
+}

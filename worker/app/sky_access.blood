@@ -98,8 +98,10 @@ pub struct SlideshowConfig {
 }
 
 pub fn slideshow_config(household_id: i64) -> SlideshowConfig needs { Db } fails { artery.BindingError } {
-    let _ = Db.run("INSERT OR IGNORE INTO photos_slideshowconfig (household_id) VALUES (?)", [vsuite.int(household_id)])?
-    let rows = Db.query("SELECT idle_after_seconds, photo_interval_seconds, night_start, night_end FROM photos_slideshowconfig WHERE household_id = ?", [vsuite.int(household_id)])?
+    // S8's table may not exist in an S7-only checkout; fall back to the model defaults.
+    let created: bool = try { let _ = Db.run("INSERT OR IGNORE INTO photos_slideshowconfig (household_id) VALUES (?)", [vsuite.int(household_id)])?; true } catch { artery.BindingError { .. } => false }
+    let _ = created
+    let rows = try { Db.query("SELECT idle_after_seconds, photo_interval_seconds, night_start, night_end FROM photos_slideshowconfig WHERE household_id = ?", [vsuite.int(household_id)])? } catch { artery.BindingError { .. } => return SlideshowConfig {} }
     if rows.len() != 1 { return SlideshowConfig {} }
     let r = rows[0].clone()
     SlideshowConfig {

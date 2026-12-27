@@ -1,0 +1,58 @@
+/// Inline board SVG for the Home card and idle slide, matching the Django template tag's
+/// thinning and midpoint path exactly.
+namespace vhub
+
+fn thin_points(points: Vec<i64>, step: i64) -> Vec<(i64, i64)> {
+    let pairs: Vec<(i64, i64)> = []
+    let i: u64 = 0
+    while i + 1 < points.len() { pairs.push((points[i], points[i + 1])); i += 2 }
+    if pairs.len() <= 2 || step <= 0 { return pairs }
+    let kept: Vec<(i64, i64)> = [pairs[0]]
+    for j in 1..pairs.len() - 1 {
+        let p = pairs[j]
+        let last = kept[kept.len() - 1]
+        let dx: i64 = p.0 - last.0
+        let dy: i64 = p.1 - last.1
+        if dx * dx + dy * dy >= step * step { kept.push(p) }
+    }
+    kept.push(pairs[pairs.len() - 1])
+    kept
+}
+
+fn midpoint(a: i64, b: i64) -> str {
+    let sum: i64 = a + b
+    if sum % 2 == 0 { "${sum / 2}" }
+    else if sum < 0 { "${sum / 2 - 1}.5" }
+    else { "${sum / 2}.5" }
+}
+
+pub fn board_path_d(points: Vec<i64>, step: i64) -> str {
+    let pairs = thin_points(points, step)
+    if pairs.len() == 0 { return "" }
+    let (x0, y0) = pairs[0]
+    if pairs.len() == 1 { return "M${x0} ${y0}l0 0" }
+    let rest: Vec<(i64, i64)> = []
+    for j in 1..pairs.len() { rest.push(pairs[j]) }
+    let d: str = "M${x0} ${y0}"
+    for j in 0..rest.len() - 1 {
+        let p = rest[j]
+        let n = rest[j + 1]
+        d.push("Q${p.0} ${p.1} ${midpoint(p.0, n.0)} ${midpoint(p.1, n.1)}")
+    }
+    let last = rest[rest.len() - 1]
+    d.push("L${last.0} ${last.1}")
+    d
+}
+
+pub fn board_svg(strokes: Vec<BoardStroke>, step: i64, label: str) -> str {
+    let paths: str = ""
+    for s in strokes {
+        let color: str = if valid_color(s.color.clone()) { s.color.clone() } else { "ink" }
+        let width: str = if valid_width(s.width.clone()) { s.width.clone() } else { "pen" }
+        let d = board_path_d(s.points, step)
+        if d.len() > 0 {
+            paths.push("<path class=\"bc-${color} bw-${width}\" d=\"${d}\"/>")
+        }
+    }
+    "<svg class=\"board-svg\" viewBox=\"0 0 1600 1000\" preserveAspectRatio=\"xMidYMid meet\" role=\"img\" aria-label=\"${vsuite.html_escape(label)}\">${paths}</svg>"
+}

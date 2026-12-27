@@ -1,7 +1,143 @@
-/// Stub for S7 board; that slice replaces this file with its routes.
+/// S7 board routes: /hub/board/, strokes add/delete/restore, clear/restore-cleared, changes.
 namespace vhub
 
-pub fn board_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
-    let _ = c
+const BOARD_FULL_TEXT: str = "The board is full. Clear it or rub some out to keep drawing."
+
+pub fn html_text_response(status: u16, body: str) -> artery.Response {
+    let res = artery.Response.text(status, body)
+    res.headers.set("content-type", "text/html; charset=utf-8")
+    res
+}
+
+fn no_content() -> artery.Response {
+    artery.Response { status: 204, headers: artery.Headers.new(), body: std.bytes.Bytes.new() }
+}
+
+fn method_405(allow: str) -> artery.Response {
+    let res = html_text_response(405, "")
+    res.headers.set("allow", allow)
+    res
+}
+
+fn board_form_param(c: Ctx, name: str) -> Option<str> needs { artery.RequestData } {
+    let fields = try { artery.form_fields(c.req.clone())? } catch { artery.BadInput { .. } => return .None }
+    for kv in fields { if kv.0 == name { return .Some(kv.1.clone()) } }
+    .None
+}
+
+fn safe_idle(c: Ctx, fallback: i64) -> i64 {
+    let raw = c.req.query("idle") ?? ""
+    let t = vsuite.trim(raw)
+    if t.len() == 0 { return fallback }
+    let n: i64 = int_opt(t) ?? 0
+    if n <= 0 { fallback } else if n > 86400 { 86400 } else { n }
+}
+
+fn check_access(c: Ctx) -> Result<HubAccess, artery.Response> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    require_hub(c)?
+}
+
+pub fn board_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let path = c.path.clone()
+    let is_board = path == "/hub/board/"
+    let is_add = path == "/hub/board/strokes"
+    let is_delete = path == "/hub/board/strokes/delete"
+    let is_restore = path == "/hub/board/strokes/restore"
+    let is_clear = path == "/hub/board/clear"
+    let is_restore_cleared = path == "/hub/board/restore-cleared"
+    let is_changes = path == "/hub/board/changes"
+    if !(is_board || is_add || is_delete || is_restore || is_clear || is_restore_cleared || is_changes) { return .None }
+
+    let post_only = is_add || is_delete || is_restore || is_clear || is_restore_cleared
+    if post_only && c.method != "POST" { return .Some(method_405("POST")) }
+    if is_changes && c.method != "GET" { return .Some(method_405("GET")) }
+
+    let access = match check_access(c.clone())? {
+        .Ok(a) => a,
+        .Err(res) => return .Some(res),
+    }
+
+    if is_board {
+        let cfg = slideshow_config(access.household.id)?
+        let weather = weather_for_household(access.household.clone(), c.now)?
+        let (theme, light) = theme_for(access.household.clone(), c.now)?
+        purge_old(c.now)?
+        let board = board_for(access.household.id, c.now)?
+        let strokes = visible_strokes(board.id)?
+        let restorable: bool = last_cleared(board.id, c.now)? is .Some(_)
+        let data = board_data_json(board.revision, strokes, restorable)
+        let idle_after = safe_idle(c.clone(), cfg.idle_after_seconds)
+        let html = board_page_html(c.clone(), access, board, data, theme, light, weather, idle_after, 10)
+        return .Some(html_response(200, html))
+    }
+
+    purge_old(c.now)?
+
+    if is_add {
+        let raw = board_form_param(c.clone(), "stroke") ?? ""
+        let .Some(parsed) = parse_stroke(raw) else { return .Some(html_text_response(400, "Not a stroke.")) }
+        let board = board_for(access.household.id, c.now)?
+        let member_id: Option<i64> = if access.membership is .Some(m) { .Some(m.id) } else { .None }
+        let device_id: Option<i64> = if access.device is .Some(d) { .Some(d.id) } else { .None }
+        match add_stroke(board.id, parsed.client_id, parsed.points, parsed.color, parsed.width, member_id, device_id, c.now)? {
+            .Added { rev } => {
+                let res = artery.Response.json(200, "{\"rev\": ${rev}}")
+                return .Some(res)
+            }
+            .Full => return .Some(html_text_response(409, BOARD_FULL_TEXT)),
+        }
+    }
+
+    if is_delete {
+        let board = board_for(access.household.id, c.now)?
+        let raw = board_form_param(c.clone(), "ids") ?? ""
+        let .Some(ids) = parse_ids(raw) else { return .Some(artery.Response.not_found()) }
+        let _ = delete_strokes(board.id, ids, c.now)?
+        return .Some(no_content())
+    }
+
+    if is_restore {
+        let board = board_for(access.household.id, c.now)?
+        let raw = board_form_param(c.clone(), "ids") ?? ""
+        let .Some(ids) = parse_ids(raw) else { return .Some(artery.Response.not_found()) }
+        match restore_strokes(board.id, ids, c.now)? {
+            .Done => return .Some(no_content()),
+            .Full => return .Some(html_text_response(409, BOARD_FULL_TEXT)),
+        }
+    }
+
+    if is_clear {
+        let q = c.req.query("upto") ?? ""
+        let raw: str = if vsuite.trim(q).len() > 0 { q } else { board_form_param(c.clone(), "upto") ?? "" }
+        let t = vsuite.trim(raw)
+        let .Some(upto) = int_opt(t) else { return .Some(html_text_response(400, "Which revision?")) }
+        let board = board_for(access.household.id, c.now)?
+        let batch = vsuite.new_id()?
+        let _ = clear_board(board.id, upto, batch, c.now)?
+        purge_old(c.now)?
+        return .Some(no_content())
+    }
+
+    if is_restore_cleared {
+        let board = board_for(access.household.id, c.now)?
+        if last_cleared(board.id, c.now)? is .Some(batch) {
+            match restore_cleared(board.id, batch, c.now)? {
+                .Restored | .None => return .Some(no_content()),
+                .Full => return .Some(html_text_response(409, BOARD_FULL_TEXT)),
+            }
+        }
+        return .Some(no_content())
+    }
+
+    if is_changes {
+        let board = board_for(access.household.id, c.now)?
+        let raw = c.req.query("since") ?? ""
+        let since: i64 = int_opt(vsuite.trim(raw)) ?? 0
+        if since == board.revision { return .Some(no_content()) }
+        let full: bool = since > board.revision
+        let json = changes_json(board.id, board.revision, since, full, c.now)?
+        return .Some(artery.Response.json(200, json))
+    }
+
     .None
 }
