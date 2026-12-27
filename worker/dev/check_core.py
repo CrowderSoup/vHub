@@ -344,7 +344,7 @@ INSERT INTO devices_hubdevice (id, household_id, name, token_hash, approved_by_i
     r = old_get("/healthz"); ok("old /healthz answered", r.status == 200 and r.body == "ok", r)
     r = old_get("/static/hub/hub.css"); ok("old /static answered", r.status == 200 and len(r.raw) == os.path.getsize(os.path.join(ROOT, "static/hub/hub.css")), r.status)
     r = old_get("/pair/"); ok("old /pair/ answered (not redirected)", r.status != 302, r)
-    r = old_get("/hub/events"); ok("old /hub/events answered (not redirected)", r.status != 302, r)
+    r = old_get("/hub/events"); ok("old /hub/events answered at old address (auth redirect stays relative)", r.status != 302 or (r.header("location") or "").startswith("/login/"), r)
     r = old_get("/.well-known/assetlinks.json"); ok("old assetlinks answered (not redirected)", r.status != 302, r)
     r = old_get("/pair/poll", method="POST", body=""); ok("old POST /pair/poll answered with CSRF 403, not redirect", r.status == 403, r)
     r = old_get("/accounts/oidc/pocketid/login/callback/?state=x")
