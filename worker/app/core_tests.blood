@@ -1,0 +1,51 @@
+namespace vhub
+
+fn hub_policy() -> vsuite.AddressPolicy { address_policy("https://hub.crowder.cloud", "https://hub.crowdersoup.com") }
+
+test "vHub old address: browser pages redirect, paired/shell and program routes answer" {
+    let p = hub_policy()
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/", "GET", p, false) == "send_on"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/household/settings/", "GET", p, false) == "send_on"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/photos/", "GET", p, false) == "send_on"
+    // A paired screen or kitchen shell at the old address is never redirected.
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/", "GET", p, true) == "answer"
+    // Answered at both addresses.
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/healthz", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/pair/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/pair/poll", "POST", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/activate/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/events", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/board/changes", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/accounts/oidc/pocketid/login/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/accounts/oidc/pocketid/login/callback/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/invite/token/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/.well-known/assetlinks.json", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/list/items", "POST", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowder.cloud/hub/", "GET", p, false) == "answer"
+}
+
+test "vHub old redirects keep path and query and stay on the main origin" {
+    let p = hub_policy()
+    let res = vsuite.redirect_response(p.app.main.clone(), "https://hub.crowdersoup.com/hub/week/?w=2", false)
+    assert res.status == 302 && res.headers.get("location") == .Some("https://hub.crowder.cloud/hub/week/?w=2")
+    let evil = vsuite.redirect_response(p.app.main.clone(), "https://hub.crowdersoup.com//evil.example/x", false)
+    assert evil.headers.get("location") == .Some("https://hub.crowder.cloud/")
+    let perm = vsuite.redirect_response(p.app.main.clone(), "https://hub.crowdersoup.com/", true)
+    assert perm.status == 301 && perm.headers.get("location") == .Some("https://hub.crowder.cloud/")
+}
+
+test "vHub 500 page reloads itself and login says Antigen" {
+    let page = page_500_html()
+    assert page.contains("http-equiv=\"refresh\" content=\"30\"")
+    assert page.contains("vHub hit a problem.")
+    let c = Ctx { req: artery.Request.of("GET", "/login/"), origin: "http://localhost", main_origin: "http://localhost", old_origin: "http://old", csrf: "token" }
+    let html = login_html(c, "", true)
+    assert html.contains("Sign in with Antigen") && html.contains("csrfmiddlewaretoken")
+    assert !html.contains("Pocket ID")
+}
+
+test "vHub next is relative only" {
+    assert vsuite.safe_next("/hub/?x=1", "/") == "/hub/?x=1"
+    assert vsuite.safe_next("https://hub.crowder.cloud/hub/", "/") == "/"
+    assert vsuite.safe_next("//evil.example/hub/", "/") == "/"
+}

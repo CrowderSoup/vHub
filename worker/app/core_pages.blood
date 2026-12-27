@@ -1,0 +1,99 @@
+/// S0 HTML: the same base/auth layout and pages as the Django templates, with the login button
+/// saying Antigen now (RULES: Pocket ID buttons go).
+namespace vhub
+
+priv fn esc(s: str) -> str { vsuite.html_escape(s) }
+
+pub fn page_base_head(title: str, extra: str, html_attrs: str) -> str {
+    let s: str = ""
+    s.push("<!doctype html>\n<html lang=\"en\"${html_attrs}>\n<head>\n")
+    s.push("  <meta charset=\"utf-8\">\n")
+    s.push("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\n")
+    s.push("  <title>${esc(title)}</title>\n")
+    s.push("  <link rel=\"icon\" href=\"/static/hub/favicon.svg\" type=\"image/svg+xml\">\n")
+    s.push("  <link rel=\"manifest\" href=\"/static/hub/manifest.webmanifest\">\n")
+    s.push("  <link rel=\"apple-touch-icon\" href=\"/static/hub/apple-touch-icon.png\">\n")
+    s.push("  <meta name=\"apple-mobile-web-app-title\" content=\"vHub\">\n")
+    s.push("  <meta name=\"theme-color\" content=\"#0F766E\">\n")
+    s.push("  <link rel=\"stylesheet\" href=\"/static/vendor/vsuite-theme/fonts.css\">\n")
+    s.push("  <link rel=\"stylesheet\" href=\"/static/vendor/vsuite-theme/tokens.css\">\n")
+    s.push("  <link rel=\"stylesheet\" href=\"/static/hub/hub.css\">\n")
+    s.push("  <meta name=\"htmx-config\" content='{\"allowEval\": false, \"includeIndicatorStyles\": false, \"historyCacheSize\": 0}'>\n")
+    s.push("  <script src=\"/static/vendor/htmx-2.0.4.min.js\" defer></script>\n")
+    s.push("  <script src=\"/static/hub/busy.js\" defer></script>\n")
+    s.push("${extra}")
+    s.push("</head>\n")
+    s
+}
+
+pub fn auth_page_html(c: Ctx, title: str, card: str) -> str {
+    let s: str = page_base_head("${title} · vHub", "", "")
+    s.push("<body class=\"auth\" hx-headers='{\"X-CSRFToken\": \"${esc(c.csrf)}\"}'>\n")
+    s.push("<main class=\"auth-wrap\">\n")
+    s.push("  <div class=\"auth-card\">\n")
+    s.push("    <div class=\"auth-mark\"><img src=\"/static/hub/favicon.svg\" alt=\"\" width=\"56\" height=\"56\"><span>vHub</span></div>\n")
+    s.push("${card}")
+    s.push("  </div>\n")
+    s.push("  <p class=\"auth-foot muted\">The family hub, part of vSuite.</p>\n")
+    s.push("</main>\n")
+    s.push("</body>\n</html>")
+    s
+}
+
+fn csrf_input(token: str) -> str {
+    "<input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"${esc(token)}\">"
+}
+
+/// GET /login/ and the GET form of the OIDC start route.
+pub fn login_html(c: Ctx, next_url: str, configured: bool) -> str {
+    let start = "/accounts/oidc/pocketid/login/"
+    if next_url.len() > 0 { start = "${start}?next=${vsuite.url_encode(next_url)}" }
+    let card: str = ""
+    card.push("    <h1>Sign in</h1>\n")
+    card.push("    <p class=\"muted\">Chores, lists and photos for the family screen.</p>\n")
+    if configured {
+        card.push("    <form method=\"post\" action=\"${esc(start)}\">${csrf_input(c.csrf)}\n")
+        card.push("      <button class=\"button primary wide\" type=\"submit\">Sign in with Antigen</button>\n")
+        card.push("    </form>\n")
+    } else {
+        card.push("    <p>Sign-in isn't set up here (ISSUER / OIDC_CLIENT_ID).</p>\n")
+    }
+    auth_page_html(c, "Sign in", card)
+}
+
+pub fn no_household_html(c: Ctx, account: Account) -> str {
+    let full = vsuite.trim("${account.first_name} ${account.last_name}")
+    let name: str = if full.len() > 0 { full } else { account.username.clone() }
+    let card: str = ""
+    card.push("    <h1>No household yet</h1>\n")
+    card.push("    <p class=\"muted\">You're signed in as ${esc(name)}, but you're not in a household. Ask whoever runs yours to invite you, at the email address you use for Antigen.</p>\n")
+    card.push("    <form method=\"post\" action=\"/logout/\">${csrf_input(c.csrf)}<button class=\"button wide\" type=\"submit\">Sign out</button></form>\n")
+    auth_page_html(c, "No household", card)
+}
+
+/// The 500 page: dark, inline styles, reloads itself every 30 seconds (templates/500.html).
+pub fn page_500_html() -> str {
+    let s: str = ""
+    s.push("<!doctype html>\n<html lang=\"en\">\n<head>\n")
+    s.push("  <meta charset=\"utf-8\">\n")
+    s.push("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+    s.push("  <meta http-equiv=\"refresh\" content=\"30\">\n")
+    s.push("  <title>vHub: something went wrong</title>\n")
+    s.push("  <style>\n")
+    s.push("    html, body { margin: 0; height: 100%; background: #11161D; color: #93A0AE; }\n")
+    s.push("    body {\n      min-height: 100vh; display: flex; align-items: center; justify-content: center;\n      text-align: center; padding: 24px; box-sizing: border-box;\n      font: 600 28px system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif;\n    }\n")
+    s.push("    small { display: block; margin-top: 12px; font-size: 20px; font-weight: 500; }\n")
+    s.push("  </style>\n</head>\n<body>\n  <div>\n    vHub hit a problem.\n    <small>Trying again in a moment…</small>\n  </div>\n</body>\n</html>\n")
+    s
+}
+
+pub fn error_page_html(c: Ctx, title: str, message: str) -> str {
+    let card: str = ""
+    card.push("    <h1>${esc(title)}</h1>\n")
+    card.push("    <p class=\"muted\">${esc(message)}</p>\n")
+    auth_page_html(c, title.clone(), card)
+}
+
+pub fn html_response(status: u16, html: str) -> artery.Response {
+    artery.Response.html(status, artery.SafeHtml.trusted(html.clone()))
+}

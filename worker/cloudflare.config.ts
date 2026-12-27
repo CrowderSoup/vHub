@@ -1,0 +1,42 @@
+import { bindings, defineConfig, exports } from "cf/config";
+
+// Addresses are settings, never code: vHub moves to hub.crowder.cloud with hub.crowdersoup.com kept as the old address.
+const dev = process.env.VHUB_DEV === "1";
+const main = process.env.VHUB_MAIN_ORIGIN || (dev ? "http://localhost:8790" : "https://hub.crowder.cloud");
+const old = process.env.VHUB_OLD_ORIGIN || (dev ? "http://localhost:8790" : "https://hub.crowdersoup.com");
+const issuer = process.env.VHUB_ISSUER || (dev ? "http://localhost:8791" : "https://id.crowder.cloud");
+
+export default defineConfig({
+	worker: {
+		name: process.env.VHUB_WORKER || "vhub",
+		compatibilityDate: "2026-12-22",
+		entrypoint: "./worker.js",
+		// One Durable Object per household for live fingerprints/SSE; exported class name Live.
+		exports: { HubLive: exports.durableObject({ storage: "sqlite" }) },
+		triggers: [{ type: "scheduled", schedule: "* * * * *" }],
+		workersDev: false,
+		previewUrls: false,
+		env: {
+			DB: bindings.d1({ name: process.env.VHUB_D1_NAME || "vhub", id: process.env.VHUB_D1_ID ?? "00000000-0000-4000-8000-000000000000" }),
+			FILES: bindings.r2({ name: process.env.VHUB_BUCKET || "vhub-files" }),
+			VUPLOAD: bindings.worker({ worker: process.env.VHUB_VUPLOAD_WORKER || "vupload" }),
+			IMAGES: bindings.images({}),
+			MAIN_ORIGIN: bindings.text(main),
+			OLD_ORIGIN: bindings.text(old),
+			ISSUER: bindings.text(issuer),
+			OIDC_CLIENT_ID: bindings.text(process.env.VHUB_CLIENT_ID || "vhub"),
+			OIDC_CLIENT_SECRET: bindings.secret(),
+			SIGNING_KEY: bindings.secret(),
+			RESEND_KEY: bindings.secret(),
+			MAIL_FROM: bindings.text(process.env.VHUB_MAIL_FROM || "vHub <hub@email.crowder.cloud>"),
+			SIGNUP_OPEN: bindings.text(process.env.VHUB_SIGNUP_OPEN || "0"),
+			...(dev ? {
+				DEV: bindings.text("1"),
+				VHUB_MAIL_KEPT: bindings.text("1"),
+				SIGNING_KEY: bindings.text("ZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYnl0ZXMhISE="),
+				OIDC_CLIENT_SECRET: bindings.text("dev-secret"),
+				RESEND_KEY: bindings.text("re_dev"),
+			} : {}),
+		},
+	},
+});

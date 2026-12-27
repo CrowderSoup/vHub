@@ -1,0 +1,7 @@
+/// Stub for S5: after sign-in, accept open invites matching the account's email. S5 replaces it.
+namespace vhub
+
+pub fn hh_invite_hook(c: Ctx, account: i64) fails { artery.BindingError } {
+    let _ = c
+    let _ = account
+}

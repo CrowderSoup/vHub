@@ -1,0 +1,55 @@
+/// vHub's Worker entry: every method and path goes to S0's frozen dispatcher, which chains the
+/// prefixed slice route files (stubbed `.None` in S0) and then S0's own routes.
+namespace vhub
+
+@derive(artery.Routes)
+pub service Site {
+    @artery.get("/{*path}")
+    fn get(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError };
+
+    @artery.post("/{*path}")
+    fn post(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError };
+
+    @artery.put("/{*path}")
+    fn put(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError };
+
+    @artery.patch("/{*path}")
+    fn patch(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError };
+
+    @artery.delete("/{*path}")
+    fn delete(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError };
+}
+
+pub layer Site.Live: Site needs { Db, Files, HubLive, artery.Vars, artery.Crypto, artery.Fetch, artery.RequestData } {
+    fn get(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError } {
+        let _ = path
+        dispatch(req)?
+    }
+    fn post(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError } {
+        let _ = path
+        dispatch(req)?
+    }
+    fn put(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError } {
+        let _ = path
+        dispatch(req)?
+    }
+    fn patch(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError } {
+        let _ = path
+        dispatch(req)?
+    }
+    fn delete(req: artery.Request, path: str) -> artery.Response fails { artery.BindingError } {
+        let _ = path
+        dispatch(req)?
+    }
+}
+
+fn dispatch(req: artery.Request) -> artery.Response needs { Db, Files, HubLive, artery.Vars, artery.Crypto, artery.Fetch, artery.RequestData } fails { artery.BindingError } {
+    let found = open_ctx(req)?
+    if found is .Some(c) { return core_dispatch(c)? }
+    // Unknown Host/address: never trusted for issuer/origins or redirect targets.
+    let res = artery.Response.not_found()
+    res.headers.set("x-content-type-options", "nosniff")
+    res.headers.set("referrer-policy", "strict-origin-when-cross-origin")
+    res.headers.set("x-frame-options", "DENY")
+    res
+}

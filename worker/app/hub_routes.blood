@@ -1,0 +1,7 @@
+/// Stub for S6 hub screens; that slice replaces this file with its routes.
+namespace vhub
+
+pub fn hub_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
+    let _ = c
+    .None
+}

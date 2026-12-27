@@ -1,0 +1,174 @@
+/// S0 storage helpers: accounts, sessions, memberships and the D1 account-link adapter using
+/// vsuite.decide (the same pure function tested in vSuite-blood/common).
+namespace vhub
+
+pub const SESSION_SECONDS: i64 = 31536000
+
+pub fn account_of(r: artery.Row) -> Account {
+    Account {
+        id: r.int("id"), username: r.text("username"), email: r.text("email"),
+        first_name: r.text("first_name"), last_name: r.text("last_name"),
+        is_staff: r.int("is_staff") == 1, is_superuser: r.int("is_superuser") == 1,
+        is_active: r.int("is_active") == 1,
+    }
+}
+
+pub fn account_by_id(id: i64) -> Option<Account> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, username, email, first_name, last_name, is_staff, is_superuser, is_active FROM users_user WHERE id = ?", [vsuite.int(id)])?
+    if rows.len() == 1 { .Some(account_of(rows[0])) } else { .None }
+}
+
+pub fn membership_for(account: i64) -> Option<Membership> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, household_id, user_id, display_name, color, role, vtodo_assignee_id, sort_order FROM households_householdmember WHERE user_id = ? AND role IN ('admin','member') ORDER BY household_id, id LIMIT 1", [vsuite.int(account)])?
+    if rows.len() != 1 { return .None }
+    let r = rows[0].clone()
+    let assignee: Option<i64> = if r.is_null("vtodo_assignee_id") { .None } else { .Some(r.int("vtodo_assignee_id")) }
+    .Some(Membership {
+        id: r.int("id"), household_id: r.int("household_id"), user_id: r.int("user_id"),
+        display_name: r.text("display_name"), color: r.text("color"), role: r.text("role"),
+        vtodo_assignee_id: assignee, sort_order: r.int("sort_order"),
+    })
+}
+
+pub fn household_by_id(id: i64) -> Option<Household> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, name, slug, timezone, vtodo_workspace_id, vtodo_chore_project_ids, fahrenheit, latitude, longitude, place_name FROM households_household WHERE id = ?", [vsuite.int(id)])?
+    if rows.len() != 1 { return .None }
+    let r = rows[0].clone()
+    let ws: Option<i64> = if r.is_null("vtodo_workspace_id") { .None } else { .Some(r.int("vtodo_workspace_id")) }
+    .Some(Household {
+        id: r.int("id"), name: r.text("name"), slug: r.text("slug"), timezone: r.text("timezone"),
+        vtodo_workspace_id: ws, vtodo_chore_project_ids: r.text("vtodo_chore_project_ids"),
+        fahrenheit: r.int("fahrenheit") == 1, latitude: .None, longitude: .None, place_name: r.text("place_name"),
+    })
+}
+
+/// The account a valid session cookie names, or nothing. Sessions are hashed tokens in
+/// django_session; the expensive Django-compatible JSON/base64 payload is not needed for new
+/// website sign-ins (RULES: signed-in websites sign in once more after the move).
+pub fn account_for_session(req: artery.Request, origin: str, now: i64) -> Option<Account> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let token = req.cookie(vsuite.session_cookie_name(origin)) ?? ""
+    if token.len() != 43 { return .None }
+    let h = vsuite.hash_secret(token.clone())?
+    let rows = Db.query("SELECT session_key, session_data FROM django_session WHERE session_key = ? AND expire_date > ?", [vsuite.text(h.clone()), vsuite.text(vsuite.iso(now))])?
+    if rows.len() != 1 { return .None }
+    if !vsuite.token_matches(token.clone(), rows[0].text("session_key"))? { return .None }
+    let data = vsuite.parsed(rows[0].text("session_data")) ?? std.json.Value.Null
+    let uid = vsuite.int_at(data, "user_id") ?? 0
+    if uid <= 0 { return .None }
+    let found = account_by_id(uid)?
+    if found is .Some(a) { if !a.is_active { return .None } }
+    found
+}
+
+pub fn begin_session(c: Ctx, account_id: i64) -> str needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let token = vsuite.new_secret()?
+    let h = vsuite.hash_secret(token.clone())?
+    let o = vsuite.Obj.new()
+    o.int("user_id", account_id)
+    o.text("_auth_user_id", "$account_id")
+    let name = vsuite.session_cookie_name(c.origin)
+    if c.req.cookie(name) is .Some(old) {
+        if old.len() == 43 { let _ = Db.run("DELETE FROM django_session WHERE session_key = ?", [vsuite.text(vsuite.hash_secret(old)?)])? }
+    }
+    let _ = Db.run("INSERT INTO django_session (session_key, session_data, expire_date) VALUES (?, ?, ?)", [vsuite.text(h), vsuite.text(o.done()), vsuite.text(vsuite.iso(c.now + SESSION_SECONDS))])?
+    let _ = Db.run("UPDATE users_user SET last_login = ? WHERE id = ?", [vsuite.text(vsuite.iso(c.now)), vsuite.int(account_id)])?
+    token
+}
+
+pub fn clear_session(c: Ctx) needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let name = vsuite.session_cookie_name(c.origin)
+    if c.req.cookie(name) is .Some(old) {
+        if old.len() == 43 { let _ = Db.run("DELETE FROM django_session WHERE session_key = ?", [vsuite.text(vsuite.hash_secret(old)?)])? }
+    }
+}
+
+// --- D1 account-link adapter (pure decision in vsuite.decide) ---------------------------------
+
+fn link_owners(email: str) -> Vec<vsuite.AccountFact> needs { Db } fails { artery.BindingError } {
+    let out: Vec<vsuite.AccountFact> = []
+    if email.len() == 0 { return out }
+    let rows = Db.query(
+        "SELECT u.id, u.is_active, COALESCE((SELECT s.provider FROM socialaccount_socialaccount s WHERE s.user_id = u.id ORDER BY s.id LIMIT 1), '') AS issuer, COALESCE((SELECT s.uid FROM socialaccount_socialaccount s WHERE s.user_id = u.id ORDER BY s.id LIMIT 1), '') AS sub FROM users_user u WHERE (lower(u.email) = ?1 AND u.email != '') OR u.id IN (SELECT user_id FROM account_emailaddress WHERE lower(email) = ?1) GROUP BY u.id ORDER BY u.id",
+        [vsuite.text(email.clone())],
+    )?
+    for r in rows {
+        out.push(vsuite.AccountFact { id: r.int("id"), off: r.int("is_active") != 1, issuer: r.text("issuer"), sub: r.text("sub") })
+    }
+    out
+}
+
+fn link_matched(issuer: str, sub: str) -> Option<vsuite.AccountFact> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT u.id, u.is_active FROM socialaccount_socialaccount s JOIN users_user u ON u.id = s.user_id WHERE s.provider = ? AND s.uid = ?", [vsuite.text(issuer.clone()), vsuite.text(sub.clone())])?
+    if rows.len() == 1 { .Some(vsuite.AccountFact { id: rows[0].int("id"), off: rows[0].int("is_active") != 1, issuer: issuer.clone(), sub: sub.clone() }) } else { .None }
+}
+
+fn link_claim(issuer: str, sub: str, account: i64, now: i64) -> bool needs { Db } fails { artery.BindingError } {
+    let r = Db.run(
+        "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) SELECT ?1, ?2, ?3, ?3, '{}', ?4 WHERE NOT EXISTS (SELECT 1 FROM socialaccount_socialaccount WHERE provider = ?1 AND uid = ?2) AND NOT EXISTS (SELECT 1 FROM socialaccount_socialaccount WHERE user_id = ?4)",
+        [vsuite.text(issuer.clone()), vsuite.text(sub.clone()), vsuite.text(vsuite.iso(now)), vsuite.int(account)],
+    )?
+    r.changes == 1
+}
+
+fn free_username(base: str, sub: str) -> str needs { Db, artery.Crypto } fails { artery.BindingError } {
+    let b = vsuite.trim(base.clone())
+    let mut_name = if b.len() > 0 && b.len() <= 150 { b.clone() } else { "antigen-${sub}" }
+    let rows = Db.query("SELECT 1 AS y FROM users_user WHERE username = ?", [vsuite.text(mut_name.clone())])?
+    if rows.len() == 0 { return mut_name }
+    let fallback = "antigen-${sub}"
+    let short: str = if fallback.len() > 150 { fallback[0..150].clone() } else { fallback }
+    let rows2 = Db.query("SELECT 1 AS y FROM users_user WHERE username = ?", [vsuite.text(short.clone())])?
+    if rows2.len() == 0 { return short }
+    "antigen-${sub}-${vsuite.hex(artery.random_bytes(4)?)}"
+}
+
+fn link_create(issuer: str, sub: str, email: str, username: str, first_name: str, last_name: str, now: i64) -> i64 needs { Db, artery.Crypto } fails { artery.BindingError } {
+    let uname = free_username(username, sub)?
+    // One conditional statement: no new account if this verified email is already known.
+    let rows = Db.query(
+        "INSERT INTO users_user (password, username, email, first_name, last_name, is_active, date_joined, is_superuser, is_staff) SELECT '', ?1, ?2, ?3, ?4, 1, ?5, 0, 0 WHERE ?2 = '' OR NOT EXISTS (SELECT 1 FROM users_user WHERE lower(email) = lower(?2)) RETURNING id",
+        [vsuite.text(uname.clone()), vsuite.text(email.clone()), vsuite.text(first_name.clone()), vsuite.text(last_name.clone()), vsuite.text(vsuite.iso(now))],
+    )?
+    if rows.len() != 1 { return 0 }
+    let id = rows[0].int("id")
+    if email.len() > 0 {
+        let _ = Db.run("INSERT OR IGNORE INTO account_emailaddress (email, verified, \"primary\", user_id) VALUES (?, 1, 1, ?)", [vsuite.text(email.clone()), vsuite.int(id)])?
+    }
+    if !link_claim(issuer.clone(), sub.clone(), id, now)? {
+        let _ = Db.run("DELETE FROM users_user WHERE id = ?", [vsuite.int(id)])?
+        return 0
+    }
+    id
+}
+
+pub struct Resolved {
+    pub account: i64 = 0
+    pub created: bool = false,
+    pub reason: str = "",
+}
+
+/// Resolve a sign-in through vsuite.decide over what D1 found; retry when an atomic claim or
+/// create lost a race (two simultaneous first sign-ins).
+pub fn resolve_account(issuer: str, sub: str, verified_email: str, unverified_email: str, signup_open: bool, username: str, first_name: str, last_name: str, now: i64) -> Resolved needs { Db, artery.Crypto } fails { artery.BindingError } {
+    for _ in 0..4 {
+        let matched = link_matched(issuer.clone(), sub.clone())?
+        let email_for_owners = if verified_email.len() > 0 { verified_email.clone() } else { unverified_email.clone() }
+        let owners = link_owners(email_for_owners)?
+        let facts = vsuite.LinkFacts {
+            issuer: issuer.clone(), sub: sub.clone(), matched: matched, verified_email: verified_email.clone(),
+            unverified_email: unverified_email.clone(), owners: owners, signup_open: signup_open,
+        }
+        match vsuite.decide(facts) {
+            .Use { account } => return Resolved { account, created: false, reason: "" },
+            .Link { account } => {
+                if link_claim(issuer.clone(), sub.clone(), account, now)? { return Resolved { account, created: false, reason: "" } }
+            }
+            .Create => {
+                let id = link_create(issuer.clone(), sub.clone(), verified_email.clone(), username.clone(), first_name.clone(), last_name.clone(), now)?
+                if id > 0 { return Resolved { account: id, created: true, reason: "" } }
+            }
+            .Refuse { kind } => return Resolved { account: 0, created: false, reason: kind },
+        }
+    }
+    Resolved { account: 0, created: false, reason: "sign_in_race" }
+}

@@ -1,0 +1,7 @@
+/// Stub for S5 household and invites; that slice replaces this file with its routes.
+namespace vhub
+
+pub fn hh_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
+    let _ = c
+    .None
+}

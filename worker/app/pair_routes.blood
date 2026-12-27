@@ -1,0 +1,7 @@
+/// Stub for S1 device pairing; that slice replaces this file with its routes.
+namespace vhub
+
+pub fn pair_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
+    let _ = c
+    .None
+}

@@ -1,0 +1,7 @@
+/// Stub for S4 weather and daylight; that slice replaces this file with its routes.
+namespace vhub
+
+pub fn sky_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
+    let _ = c
+    .None
+}

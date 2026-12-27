@@ -1,0 +1,163 @@
+// vHub's Worker entry: Artery's app plus static files, body caps, the vUpload/Images binding
+// bridges, scheduled dispatch and the styled 500 page. S0 owns this file.
+import app from "./build/worker.js";
+import { files } from "./build/static.js";
+export { HubLive } from "./build/worker.js";
+
+const realFetch = globalThis.fetch.bind(globalThis);
+const FLY_TIMEOUT_MS = 15_000;
+const MAX_BODY = 31 * 1024 * 1024;
+
+// Outbound fetch: bounded time, and two internal addresses Blood's artery.Fetch can call:
+//   https://vupload.internal/<path>  -> env.VUPLOAD service binding (vUpload Worker)
+//   https://images.internal/v1/transform?... -> env.IMAGES binding output (format/quality)
+// Incoming requests can't use these; only outgoing fetch from the app does.
+globalThis.fetch = async (input, init = {}) => {
+	let url;
+	try { url = new URL(typeof input === "string" || input instanceof URL ? input : input.url); } catch { return realFetch(input, init); }
+	if (url.hostname === "vupload.internal") {
+		const req = typeof input === "string" || input instanceof URL ? new Request(`http://vupload${url.pathname}${url.search}`, init) : new Request(input, init);
+		return envSingleton.VUPLOAD.fetch(req);
+	}
+	if (url.hostname === "images.internal") {
+		const body = init.body ? await new Response(init.body).arrayBuffer() : (typeof input === "string" || input instanceof URL ? new ArrayBuffer(0) : await input.arrayBuffer());
+		const q = url.searchParams;
+		let img = envSingleton.IMAGES.input(body);
+		img = img.transform({
+			width: Number(q.get("width") ?? 1920),
+			height: Number(q.get("height") ?? 1920),
+			fit: q.get("fit") ?? "scale-down",
+		});
+		const out = img.output({ format: q.get("format") ?? "image/webp", quality: Number(q.get("quality") ?? 82) });
+		const buf = await out.response().then((r) => r.arrayBuffer());
+		return new Response(buf, { status: 200, headers: { "content-type": q.get("format") ?? "image/webp" } });
+	}
+	const signal = init.signal ?? AbortSignal.timeout(FLY_TIMEOUT_MS);
+	return realFetch(input, { ...init, signal });
+};
+let envSingleton = null;
+
+const PAGE_500 = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="refresh" content="30">
+  <title>vHub: something went wrong</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #11161D; color: #93A0AE; }
+    body {
+      min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      text-align: center; padding: 24px; box-sizing: border-box;
+      font: 600 28px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    small { display: block; margin-top: 12px; font-size: 20px; font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div>
+    vHub hit a problem.
+    <small>Trying again in a moment…</small>
+  </div>
+</body>
+</html>
+`;
+
+function page500() {
+	return new Response(PAGE_500, {
+		status: 500,
+		headers: {
+			"content-type": "text/html; charset=utf-8",
+			"x-content-type-options": "nosniff",
+			"referrer-policy": "strict-origin-when-cross-origin",
+			"x-frame-options": "DENY",
+			"cache-control": "no-store",
+		},
+	});
+}
+
+function staticFile(request, path) {
+	if (request.method !== "GET" && request.method !== "HEAD") {
+		return new Response("Method Not Allowed\n", { status: 405, headers: { allow: "GET, HEAD", "content-type": "text/plain; charset=utf-8" } });
+	}
+	let name;
+	try { name = decodeURIComponent(path); } catch { return new Response("Not Found\n", { status: 404 }); }
+	const hit = Object.hasOwn(files, name) ? files[name] : null;
+	if (!hit) return new Response("Not Found\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+	const [type, b64] = hit;
+	const bytes = Uint8Array.fromBase64(b64);
+	return new Response(request.method === "HEAD" ? null : bytes, {
+		headers: { "content-type": type, "content-length": String(bytes.length) },
+	});
+}
+
+function cleanHeaders(headers) {
+	const h = new Headers(headers);
+	for (const name of [...h.keys()]) if (name.toLowerCase().startsWith("x-vhub-")) h.delete(name);
+	return h;
+}
+
+async function handle(request, env, ctx) {
+	envSingleton = env;
+	const url = new URL(request.url);
+	if (url.pathname.startsWith("/static/")) return staticFile(request, url.pathname.slice(8));
+	if (env.MAIN_ORIGIN.startsWith("https://") && url.protocol === "http:") {
+		if (request.method !== "GET" && request.method !== "HEAD") return new Response("Use https.\n", { status: 403, headers: { "content-type": "text/plain; charset=utf-8" } });
+		url.protocol = "https:";
+		return Response.redirect(url.href, 301);
+	}
+	// Strip internal headers from incoming requests; only the scheduled hook sets them itself.
+	const headers = cleanHeaders(request.headers);
+	if (request.method !== "GET" && request.method !== "HEAD") {
+		const len = Number(request.headers.get("content-length") ?? 0);
+		if (len > MAX_BODY) {
+			return new Response("Request body too large.\n", { status: 413, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+		}
+		const body = await request.arrayBuffer();
+		if (body.byteLength > MAX_BODY) {
+			return new Response("Request body too large.\n", { status: 413, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+		}
+		request = new Request(request.url, { method: request.method, headers, body });
+	} else {
+		request = new Request(request.url, { method: request.method, headers });
+	}
+	let response;
+	try {
+		response = await app.fetch(request, env, ctx);
+	} catch (e) {
+		console.error("vhub: request failed:", e?.stack ?? e);
+		return page500();
+	}
+	let out = new Headers(response.headers);
+	const ct = out.get("content-type") ?? "";
+	if (/^text\/html/i.test(ct)) out.set("cache-control", [out.get("cache-control"), "no-transform"].filter(Boolean).join(", "));
+	if (!out.has("x-content-type-options")) out.set("x-content-type-options", "nosniff");
+	if (!out.has("referrer-policy")) out.set("referrer-policy", "strict-origin-when-cross-origin");
+	if (!out.has("x-frame-options")) out.set("x-frame-options", "DENY");
+	if (env.MAIN_ORIGIN.startsWith("https://")) out.set("strict-transport-security", "max-age=31536000");
+	if (response.status === 500) {
+		const body = await response.text();
+		if (body.includes("Internal Server Error") || body.length === 0) return page500();
+		return new Response(body, { status: 500, headers: out });
+	}
+	if (response.status === 204 || response.status === 304) return new Response(null, { status: response.status, headers: out });
+	return new Response(response.body, { status: response.status, headers: out });
+}
+
+export default {
+	async fetch(request, env, ctx) {
+		return handle(request, env, ctx);
+	},
+	async scheduled(event, env, ctx) {
+		envSingleton = env;
+		const paths = ["/__internal/core/tidy", "/__internal/src/refresh", "/__internal/vup/sweep"];
+		for (const path of paths) {
+			try {
+				const res = await app.fetch(new Request(`${env.MAIN_ORIGIN}${path}`, { method: "POST", headers: { "x-vhub-internal": "1", "content-type": "application/json" }, body: "{}" }), env, ctx);
+				if (res.status >= 500) console.error(`vhub timer: ${path} answered ${res.status}`);
+			} catch (e) {
+				console.error(`vhub timer: ${path} failed:`, e?.message ?? e);
+			}
+		}
+	},
+};

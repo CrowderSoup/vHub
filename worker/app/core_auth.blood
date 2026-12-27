@@ -1,0 +1,128 @@
+/// S0 sign-in: Antigen OpenID Connect code flow with PKCE, sealed trip cookie, D1 account
+/// linking through vsuite.decide, and the vHub session cookie.
+namespace vhub
+
+fn signing_key() -> Vec<u8> needs { artery.Vars } fails { artery.BindingError } {
+    let raw = artery.Vars.get("SIGNING_KEY") ?? ""
+    let .Some(b) = vsuite.unb64std(raw) else { fail artery.BindingError { binding: "SIGNING_KEY", reason: "it isn't 32 bytes in base64" } }
+    if b.len() != 32 { fail artery.BindingError { binding: "SIGNING_KEY", reason: "it isn't 32 bytes in base64" } }
+    b
+}
+
+fn trip_cookie_name(origin: str) -> str { vsuite.host_cookie(origin, "vhub_trip") }
+
+fn redirect_uri(c: Ctx) -> str { "${c.origin}/accounts/oidc/pocketid/login/callback/" }
+
+pub fn configuration_ready() -> bool needs { artery.Vars } {
+    let issuer = artery.Vars.get("ISSUER") ?? ""
+    let client = artery.Vars.get("OIDC_CLIENT_ID") ?? ""
+    issuer.len() > 0 && client.len() > 0
+}
+
+pub fn start_login(c: Ctx, next_raw: str) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let issuer = artery.Vars.get("ISSUER") ?? ""
+    let client = artery.Vars.get("OIDC_CLIENT_ID") ?? ""
+    let s = try {
+        vsuite.discover(issuer)?
+    } catch {
+        vsuite.Refused { why } => return error_response(c, 502, "Signing in didn't work", "Nothing is wrong with your account. Try again in a moment."),
+        artery.BindingError { .. } => return error_response(c, 502, "Signing in didn't work", "Nothing is wrong with your account. Try again in a moment."),
+    }
+    let trip = vsuite.new_trip(next_raw, c.now)?
+    let key = signing_key()?
+    let sealed = vsuite.seal_trip(key, "vhub-trip", trip.clone())?
+    let url = vsuite.authorize_url(s, client, redirect_uri(c), trip)?
+    let res = vsuite.go(url)
+    res.headers.add("set-cookie", vsuite.cookie(trip_cookie_name(c.origin), sealed, "/", 600, c.secure))
+    vsuite.no_store(mut res)
+    res
+}
+
+fn error_response(c: Ctx, status: u16, title: str, message: str) -> artery.Response {
+    let res = html_response(status, error_page_html(c, title.clone(), message))
+    vsuite.no_store(mut res)
+    res
+}
+
+fn refusal_message(kind: str) -> (str, str) {
+    if kind == "locked" { ("This account is locked", "If you think that's a mistake, write to whoever runs this site.") }
+    else if kind == "email_linked_other" { ("That email is already linked", "This email already belongs to another Antigen sign-in. Sign in with that one, or ask an admin to link your account by hand.") }
+    else if kind == "email_ambiguous" { ("That email belongs to two accounts", "Ask an admin to link your account by hand.") }
+    else if kind == "needs_invite" { ("This account isn't invited yet", "Ask whoever runs your household to invite this email.") }
+    else if kind == "email_unverified" { ("Verify your email first", "Antigen hasn't verified this email, so it can't be matched to an account.") }
+    else { ("You're not signed in", "The sign-in couldn't be completed. Try again.") }
+}
+
+pub fn finish_login(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let raw_cookie = c.req.cookie(trip_cookie_name(c.origin)) ?? ""
+    let clear_trip = vsuite.cookie(trip_cookie_name(c.origin), "", "/", 0, c.secure)
+    let state = c.req.query("state") ?? ""
+    let key = signing_key()?
+    let .Some(trip) = vsuite.open_trip(key, "vhub-trip", raw_cookie, state, c.now)? else {
+        let res = error_response(c, 400, "That sign-in is over", "It took too long, or it was started in another window.")
+        res.headers.add("set-cookie", clear_trip)
+        return res
+    }
+    if c.req.query("error") is .Some(_) {
+        let res = error_response(c, 403, "You're not signed in", "The sign-in was stopped before it was done.")
+        res.headers.add("set-cookie", clear_trip)
+        return res
+    }
+    let issuer = artery.Vars.get("ISSUER") ?? ""
+    let client = artery.Vars.get("OIDC_CLIENT_ID") ?? ""
+    let secret = artery.Vars.get("OIDC_CLIENT_SECRET") ?? ""
+    let s = try { vsuite.discover(issuer.clone())? } catch {
+        vsuite.Refused { why } => { let r = error_response(c, 502, "Signing in didn't work", "Try again in a moment."); r.headers.add("set-cookie", clear_trip); return r }
+        artery.BindingError { .. } => { let r = error_response(c, 502, "Signing in didn't work", "Try again in a moment."); r.headers.add("set-cookie", clear_trip); return r }
+    }
+    let code = c.req.query("code") ?? ""
+    if code.len() == 0 { let r = error_response(c, 400, "That sign-in is over", "It didn't come back with a code."); r.headers.add("set-cookie", clear_trip); return r }
+    let token = try {
+        vsuite.redeem_code(s.clone(), client.clone(), secret, code, redirect_uri(c), trip.verifier.clone())?
+    } catch {
+        vsuite.Refused { why } => { let r = error_response(c, 502, "Signing in didn't work", "The sign-in server refused the code."); r.headers.add("set-cookie", clear_trip); return r }
+        artery.BindingError { .. } => { let r = error_response(c, 502, "Signing in didn't work", "Try again in a moment."); r.headers.add("set-cookie", clear_trip); return r }
+    }
+    let keys = try {
+        let kres = artery.Fetch.send(artery.Request { url: s.jwks.clone() })?
+        vsuite.parsed(kres.text_body()) ?? std.json.Value.Null
+    } catch { artery.BindingError { .. } => { let r = error_response(c, 502, "Signing in didn't work", "Try again in a moment."); r.headers.add("set-cookie", clear_trip); return r } }
+    let sub = try {
+        vsuite.check_id_token(vsuite.text_at(token, "id_token") ?? "", keys, s.issuer.clone(), client, trip.nonce.clone(), c.now)?
+    } catch {
+        vsuite.Refused { why } => { let r = error_response(c, 502, "Signing in didn't work", "The sign-in answer couldn't be trusted."); r.headers.add("set-cookie", clear_trip); return r }
+        artery.BindingError { .. } => { let r = error_response(c, 502, "Signing in didn't work", "Try again in a moment."); r.headers.add("set-cookie", clear_trip); return r }
+    }
+    let about = try { vsuite.userinfo_for(s.clone(), token, sub.clone())? } catch {
+        vsuite.Refused { why } => { let r = error_response(c, 502, "Signing in didn't work", "The sign-in server didn't confirm who you are."); r.headers.add("set-cookie", clear_trip); return r }
+        artery.BindingError { .. } => { let r = error_response(c, 502, "Signing in didn't work", "Try again in a moment."); r.headers.add("set-cookie", clear_trip); return r }
+    }
+    let claims = vsuite.claims_of(sub.clone(), about)
+    let verified_email = claims.email.clone()
+    let unverified_email: str = if claims.email.len() > 0 { "" } else { claims.email_raw.clone() }
+    let signup_open = (artery.Vars.get("SIGNUP_OPEN") ?? "0") == "1"
+    let out = resolve_account(issuer.clone(), claims.sub.clone(), verified_email.clone(), unverified_email, signup_open, claims.username.clone(), claims.given_name.clone(), claims.family_name.clone(), c.now)?
+    if out.account <= 0 {
+        let (title, msg) = refusal_message(out.reason)
+        let r = error_response(c, 403, title, msg)
+        r.headers.add("set-cookie", clear_trip)
+        return r
+    }
+    // Existing account profile follows Antigen's names/email once (the link never moves after this).
+    let _ = Db.run("UPDATE users_user SET email = CASE WHEN ?1 != '' THEN ?1 ELSE email END, first_name = CASE WHEN ?2 != '' THEN ?2 ELSE first_name END, last_name = CASE WHEN ?3 != '' THEN ?3 ELSE last_name END WHERE id = ?4", [vsuite.text(claims.email.clone()), vsuite.text(claims.given_name.clone()), vsuite.text(claims.family_name.clone()), vsuite.int(out.account)])?
+    let token2 = begin_session(c, out.account)?
+    hh_invite_hook(c, out.account)?
+    let res = vsuite.go(vsuite.safe_next(trip.back.clone(), "/"))
+    res.headers.add("set-cookie", vsuite.session_cookie(c.origin, token2))
+    res.headers.add("set-cookie", clear_trip)
+    vsuite.no_store(mut res)
+    res
+}
+
+pub fn logout_response(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    clear_session(c)?
+    let res = vsuite.go("/login/")
+    res.headers.add("set-cookie", vsuite.clear_session_cookie(c.origin))
+    vsuite.no_store(mut res)
+    res
+}

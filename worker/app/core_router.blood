@@ -1,0 +1,206 @@
+/// S0 request pipeline: known addresses, old->new browser redirects (paired screens and the
+/// kitchen shell stay), session/CSRF, prefixed slice dispatch, core routes and headers.
+namespace vhub
+
+pub fn is_shell(req: artery.Request) -> bool needs { artery.RequestData } {
+    (req.header("user-agent") ?? "").contains("vHubShell/")
+}
+
+fn known_addresses(main: str, old: str) -> Vec<vsuite.AppAddresses> {
+    let a = vsuite.AppAddresses { app: "vhub", main: main.clone(), old: [old.clone()] }
+    [a]
+}
+
+fn address_policy(main: str, old: str) -> vsuite.AddressPolicy {
+    let rules: Vec<vsuite.PathRule> = []
+    rules.push(vsuite.PathRule { path: "/healthz", exact: true, methods: [] })
+    rules.push(vsuite.PathRule { path: "/pair/", methods: [] })
+    rules.push(vsuite.PathRule { path: "/pair/poll", exact: true, methods: [] })
+    rules.push(vsuite.PathRule { path: "/activate/", methods: [] })
+    rules.push(vsuite.PathRule { path: "/hub/events", exact: true, methods: [] })
+    rules.push(vsuite.PathRule { path: "/hub/board/changes", exact: true, methods: [] })
+    rules.push(vsuite.PathRule { path: "/static/", methods: [] })
+    rules.push(vsuite.PathRule { path: "/accounts/oidc/", methods: [] })
+    rules.push(vsuite.PathRule { path: "/invite/", methods: [] })
+    rules.push(vsuite.PathRule { path: "/.well-known/", methods: [] })
+    rules.push(vsuite.PathRule { path: "/logout/", methods: [] })
+    rules.push(vsuite.PathRule { path: "/accounts/logout/", methods: [] })
+    vsuite.AddressPolicy {
+        app: vsuite.AppAddresses { app: "vhub", main: main.clone(), old: [old.clone()] },
+        known: known_addresses(main.clone(), old.clone()),
+        keep_old: rules,
+        permanent: false,
+    }
+}
+
+fn origins() -> (str, str) needs { artery.Vars } {
+    let main = artery.Vars.get("MAIN_ORIGIN") ?? "https://hub.crowder.cloud"
+    let old = artery.Vars.get("OLD_ORIGIN") ?? "https://hub.crowdersoup.com"
+    let m = vsuite.trim(main.clone())
+    let o = vsuite.trim(old.clone())
+    let mm: str = if m.ends_with("/") { m[0..m.len() - 1].clone() } else { m }
+    let oo: str = if o.ends_with("/") { o[0..o.len() - 1].clone() } else { o }
+    (mm, oo)
+}
+
+pub fn open_ctx(req: artery.Request) -> Option<Ctx> needs { Db, artery.RequestData, artery.Crypto, artery.Vars } fails { artery.BindingError } {
+    let (main, old) = origins()
+    let apps = known_addresses(main.clone(), old.clone())
+    let .Some(asked) = vsuite.address_of(req.url.clone(), apps) else { return .None }
+    let now_rows = Db.query("SELECT unixepoch() AS now", [])?
+    let now = now_rows[0].int("now")
+    let cname = vsuite.csrf_cookie_name(asked.origin)
+    let existing = req.cookie(cname) ?? ""
+    let csrf: str = if existing.len() == 64 { existing.clone() } else { "" }
+    let csrf_new = csrf.len() == 0
+    let csrf_token: str = if csrf_new { vsuite.new_csrf_token()? } else { csrf }
+    let account = account_for_session(req.clone(), asked.origin.clone(), now)?
+    let membership: Option<Membership> = if account is .Some(a) { membership_for(a.id)? } else { .None }
+    let household: Option<Household> = if membership is .Some(m) { household_by_id(m.household_id)? } else { .None }
+    let path = artery.Request.path(req.clone())
+    let query = artery.Request.query_string(req.clone())
+    let method = req.method.clone()
+    .Some(Ctx {
+        req: req.clone(), url: req.url.clone(), path, query, method,
+        origin: asked.origin.clone(), main_origin: main.clone(), old_origin: old.clone(),
+        at_old: !asked.main, now, secure: asked.origin.starts_with("https://"),
+        account, membership, household, device: .None, csrf: csrf_token, csrf_new,
+    })
+}
+
+pub fn finish_response(c: Ctx, res: artery.Response) -> artery.Response {
+    let out = res.clone()
+    out.headers.set("x-content-type-options", "nosniff")
+    out.headers.set("referrer-policy", "strict-origin-when-cross-origin")
+    out.headers.set("x-frame-options", "DENY")
+    if c.secure { out.headers.set("strict-transport-security", "max-age=31536000") }
+    if c.csrf_new { out.headers.add("set-cookie", vsuite.csrf_cookie(c.origin, c.csrf)) }
+    out
+}
+
+fn text_with_type(status: u16, body: str, ctype: str) -> artery.Response {
+    let res = artery.Response.text(status, body)
+    res.headers.set("content-type", ctype)
+    res
+}
+
+fn redirect_to_login(c: Ctx) -> artery.Response {
+    let full: str = if c.query.len() > 0 { "${c.path}?${c.query}" } else { c.path.clone() }
+    vsuite.go("/login/?next=${vsuite.url_encode(full)}")
+}
+
+pub fn core_dispatch(c: Ctx) -> artery.Response needs { Db, Files, HubLive, artery.Vars, artery.Crypto, artery.Fetch, artery.RequestData } fails { artery.BindingError } {
+    let (main, old) = origins()
+    let policy = address_policy(main.clone(), old.clone())
+    let paired = c.req.cookie("vhub_device") is .Some(v) && v.len() > 0
+    let stay = is_shell(c.req.clone()) || paired
+    let photo = c.path.starts_with("/photos/") && c.path.ends_with(".webp")
+    let choice = vsuite.choice_for_request(c.url.clone(), c.method.clone(), policy, stay)
+    if c.at_old && choice == "send_on" && !photo {
+        let res = vsuite.redirect_response(main, c.url.clone(), false)
+        return finish_response(c, res)
+    }
+    // Unsafe methods need the double-submit CSRF cookie and token (Django CsrfViewMiddleware).
+    if !(c.method == "GET" || c.method == "HEAD" || c.method == "OPTIONS") {
+        if !vsuite.csrf_ok(c.req.clone(), c.origin.clone()) { return finish_response(c, vsuite.csrf_forbidden()) }
+    }
+    // Later slices own these route chains; once a slice answers, headers are added here.
+    if pair_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if src_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if cal_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if sky_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if hh_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if hub_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if board_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if photo_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if idle_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if live_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    if end_routes(c.clone())? is .Some(res) { return finish_response(c, res) }
+    let res = core_route(c.clone())?
+    finish_response(c, res)
+}
+
+fn core_route(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto, artery.Fetch, artery.RequestData } fails { artery.BindingError } {
+    if c.path.starts_with("/__internal/") {
+        if (c.req.header("x-vhub-internal") ?? "") != "1" { return artery.Response.not_found() }
+        let res = artery.Response.text(204, "")
+        return res
+    }
+    if c.path == "/healthz" {
+        return finish_response(c, text_with_type(200, "ok", "text/plain"))
+    }
+    if c.path == "/" {
+        let device = c.req.cookie("vhub_device") is .Some(v) && v.len() > 0
+        let to: str = if is_shell(c.req.clone()) || device || c.account is .None { "/hub/" } else { "/photos/" }
+        return finish_response(c, vsuite.go(to))
+    }
+    if c.path == "/login/" {
+        if c.account is .Some(_) { return finish_response(c, vsuite.go("/")) }
+        let raw_next = c.req.query("next") ?? ""
+        let next_url = vsuite.safe_next(raw_next, "")
+        let res = html_response(200, login_html(c.clone(), next_url, configuration_ready()))
+        return finish_response(c, res)
+    }
+    if c.path == "/logout/" {
+        if c.method != "POST" {
+            let res = html_response(405, "")
+            res.headers.set("allow", "POST")
+            return finish_response(c, res)
+        }
+        return finish_response(c, logout_response(c.clone())?)
+    }
+    if c.path == "/accounts/login/" {
+        let target: str = if c.query.len() > 0 { "/login/?${c.query}" } else { "/login/" }
+        return finish_response(c, vsuite.go(target))
+    }
+    if c.path == "/accounts/logout/" {
+        if c.method == "POST" { return finish_response(c, logout_response(c.clone())?) }
+        let res = html_response(405, "")
+        res.headers.set("allow", "POST")
+        return finish_response(c, res)
+    }
+    if c.path == "/accounts/oidc/pocketid/login/" {
+        if c.method == "POST" {
+            if c.account is .Some(_) { return finish_response(c, vsuite.go("/")) }
+            let raw_next = c.req.query("next") ?? ""
+            let res = start_login(c.clone(), raw_next)?
+            return finish_response(c, res)
+        }
+        if c.method == "GET" || c.method == "HEAD" {
+            if c.account is .Some(_) { return finish_response(c, vsuite.go("/")) }
+            let raw_next = c.req.query("next") ?? ""
+            let next_url = vsuite.safe_next(raw_next, "")
+            let res = html_response(200, login_html(c.clone(), next_url, configuration_ready()))
+            return finish_response(c, res)
+        }
+        let res = text_with_type(405, "Method Not Allowed\n", "text/plain")
+        res.headers.set("allow", "GET, POST")
+        return finish_response(c, res)
+    }
+    if c.path == "/accounts/oidc/pocketid/login/callback/" {
+        if c.method != "GET" && c.method != "HEAD" {
+            let res = text_with_type(405, "Method Not Allowed\n", "text/plain")
+            res.headers.set("allow", "GET")
+            return finish_response(c, res)
+        }
+        return finish_response(c, finish_login(c.clone())?)
+    }
+    if c.path == "/hub/" {
+        if c.account is .None {
+            if c.method == "GET" || c.method == "HEAD" { return finish_response(c, redirect_to_login(c.clone())) }
+            return finish_response(c, vsuite.go("/"))
+        }
+        let acct = c.account.clone() ?? Account {}
+        if c.membership is .None {
+            let res = html_response(403, no_household_html(c.clone(), acct))
+            return finish_response(c, res)
+        }
+        // Hub screens belong to S6; until that slice replaces hub_routes, this is a stub.
+        return finish_response(c, artery.Response.not_found())
+    }
+    if c.path == "/_dev/500" && (artery.Vars.get("DEV") ?? "") == "1" {
+        let res = html_response(500, page_500_html())
+        return finish_response(c, res)
+    }
+    finish_response(c, artery.Response.not_found())
+}

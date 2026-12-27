@@ -1,0 +1,7 @@
+/// Stub for S9 idle screen; that slice replaces this file with its routes.
+namespace vhub
+
+pub fn idle_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
+    let _ = c
+    .None
+}

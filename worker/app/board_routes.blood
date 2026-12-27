@@ -1,0 +1,7 @@
+/// Stub for S7 board; that slice replaces this file with its routes.
+namespace vhub
+
+pub fn board_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
+    let _ = c
+    .None
+}

@@ -1,0 +1,7 @@
+/// Stub for S10 live updates; that slice replaces this file with its routes.
+namespace vhub
+
+pub fn live_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
+    let _ = c
+    .None
+}

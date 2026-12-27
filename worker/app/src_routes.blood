@@ -1,0 +1,7 @@
+/// Stub for S2 upstream sources; that slice replaces this file with its routes.
+namespace vhub
+
+pub fn src_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
+    let _ = c
+    .None
+}

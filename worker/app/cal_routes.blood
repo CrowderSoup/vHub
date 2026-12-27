@@ -1,0 +1,7 @@
+/// Stub for S3 calendars; that slice replaces this file with its routes.
+namespace vhub
+
+pub fn cal_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
+    let _ = c
+    .None
+}

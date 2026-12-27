@@ -1,0 +1,20 @@
+/// S0's shared Durable Object class (binding LIVE, export Live). Delegates to vsuite's SSE
+/// plumbing; S10's live_routes calls Live.publish and worker.js uses js/sse.mjs for /hub/events.
+@derive(artery.DurableObject) @artery.binding("LIVE")
+pub service HubLive {
+    fn init(obj: artery.Durable) fails { artery.BindingError };
+    fn on_connect(obj: artery.Durable, socket: artery.Socket) fails { artery.BindingError };
+    fn on_message(obj: artery.Durable, socket: artery.Socket, text: str) fails { artery.BindingError };
+    fn on_close(obj: artery.Durable, socket: artery.Socket, code: u64, reason: str) fails { artery.BindingError };
+    fn publish(obj: artery.Durable, channel: str, text: str) -> i64 fails { artery.BindingError };
+    fn stats(obj: artery.Durable) -> str fails { artery.BindingError };
+}
+
+pub layer HubLive.Live: HubLive needs { artery.Storage, artery.Sockets } {
+    fn init(obj: artery.Durable) fails { artery.BindingError } { vsuite.live_init(obj)? }
+    fn on_connect(obj: artery.Durable, socket: artery.Socket) fails { artery.BindingError } { vsuite.live_on_connect(obj, socket)? }
+    fn on_message(obj: artery.Durable, socket: artery.Socket, text: str) fails { artery.BindingError } { vsuite.live_on_message(obj, socket, text)? }
+    fn on_close(obj: artery.Durable, socket: artery.Socket, code: u64, reason: str) fails { artery.BindingError } { vsuite.live_on_close(obj, socket, code, reason)? }
+    fn publish(obj: artery.Durable, channel: str, text: str) -> i64 fails { artery.BindingError } { vsuite.live_publish(obj, channel, text)? }
+    fn stats(obj: artery.Durable) -> str fails { artery.BindingError } { vsuite.live_stats(obj)? }
+}
