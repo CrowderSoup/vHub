@@ -1,0 +1,56 @@
+/// Request ids with stored receipts (RULES "Storage"): a call to a Durable Object can fail
+/// after its work was kept (deploy, restart, overload). The Worker makes a random id for every
+/// write request and retries the same id briefly; the object's atomic operation looks up the
+/// receipt, does the work and stores the answer with it. Receipts are pruned after a day.
+namespace vsuite
+
+pub const RECEIPT_TTL: i64 = 86400
+
+/// Creates the receipts table (call from the object's `init`).
+pub fn receipt_init(o: artery.Durable) needs { artery.Storage } fails { artery.BindingError } {
+    let _ = o.sql("CREATE TABLE IF NOT EXISTS vsuite_receipts (id TEXT PRIMARY KEY, answer TEXT NOT NULL, made_at INTEGER NOT NULL)", [])?
+    let _ = o.sql("CREATE INDEX IF NOT EXISTS vsuite_receipts_made_at ON vsuite_receipts(made_at)", [])?
+}
+
+/// The stored answer for request `id`, or nothing.
+pub fn receipt_lookup(o: artery.Durable, id: str) -> Option<str> needs { artery.Storage } fails { artery.BindingError } {
+    if id.len() == 0 { return .None }
+    let rows = o.sql("SELECT answer FROM vsuite_receipts WHERE id = ?", [text(id)])?
+    if rows.len() == 1 { .Some(rows[0].text("answer")) } else { .None }
+}
+
+/// Stores `answer` for request `id` with `now` (Unix seconds), replacing any old row.
+pub fn receipt_store(o: artery.Durable, id: str, answer: str, now: i64) needs { artery.Storage } fails { artery.BindingError } {
+    if id.len() == 0 { return }
+    let _ = o.exec("INSERT OR REPLACE INTO vsuite_receipts (id, answer, made_at) VALUES (?, ?, ?)", [text(id), text(answer), int(now)])?
+}
+
+/// Removes receipts made at or before `now` minus one day. Run inside the same object call,
+/// usually after `receipt_store`; returns how many rows were removed.
+pub fn receipt_prune(o: artery.Durable, now: i64) -> i64 needs { artery.Storage } fails { artery.BindingError } {
+    let r = o.exec("DELETE FROM vsuite_receipts WHERE made_at <= ?", [int(now - RECEIPT_TTL)])?
+    r.changes.to_i64()
+}
+
+/// Stores the answer and prunes old receipts; returns `answer`.
+pub fn receipt_finish(o: artery.Durable, id: str, answer: str, now: i64) -> str needs { artery.Storage } fails { artery.BindingError } {
+    receipt_store(o, id, answer.clone(), now)?
+    let _ = receipt_prune(o, now)?
+    answer.clone()
+}
+
+/// A fresh random request id (UUID text) for a write request on the Worker side.
+pub fn new_request_id() -> str needs { artery.Crypto } fails { artery.BindingError } { new_id()? }
+
+/// Worker-side helper: makes a random id, runs `call(id)`, and when that call failed returns
+/// .None; it tries again with the SAME id a few times, waiting briefly (50 ms, then 100 ms).
+/// `call` passes the id into the object operation (with its receipt) and returns .Some(answer)
+/// when the object answered.
+pub fn retry_request(call: (str) -> Option<str>) -> Option<str> needs { artery.Crypto } fails { artery.BindingError } {
+    let id = new_id()?
+    for attempt in 0..3 {
+        if call(id.clone()) is .Some(v) { return .Some(v) }
+        if attempt < 2 { artery.wait_ms((attempt + 1) * 50)? }
+    }
+    .None
+}

@@ -164,7 +164,7 @@ pub fn claims_of(sub: str, v: std.json.Value) -> Claims {
     let raw_norm: str = if is_email(raw) { normalize_email(raw) } else { "" }
     let email: str = if verified { raw_norm.clone() } else { "" }
     let name = collapse_ws(text_at(v, "name") ?? "")
-    let name_trim: str = if name.len() > 300 { name.clone() } else { name }
+    let name_trim: str = if name.len() > 300 { name[0..name.floor_char_boundary(300)].clone() } else { name.clone() }
     Claims {
         issuer: text_at(v, "iss") ?? "",
         sub: sub.clone(),
@@ -224,8 +224,10 @@ pub fn decide(f: LinkFacts) -> LinkDecision {
         if f.owners.len() > 1 { return .Refuse { kind: "email_ambiguous" } }
         let o = f.owners[0].clone()
         if o.off { return .Refuse { kind: "locked" } }
-        if o.sub.len() > 0 {
-            if o.issuer == f.issuer && o.sub == f.sub { return .Use { account: o.id } }
+        // Old pocketid/google rows are not Antigen links: only an Antigen link at THIS issuer
+        // (the same issuer as this sign-in) makes the account already linked.
+        if o.issuer == f.issuer && o.sub.len() > 0 {
+            if o.sub == f.sub { return .Use { account: o.id } }
             return .Refuse { kind: "email_linked_other" }
         }
         return .Link { account: o.id }

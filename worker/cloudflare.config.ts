@@ -29,7 +29,7 @@ export default defineConfig({
 			SIGNING_KEY: bindings.secret(),
 			RESEND_KEY: bindings.secret(),
 			MAIL_FROM: bindings.text(process.env.VHUB_MAIL_FROM || "vHub <hub@email.crowder.cloud>"),
-			SIGNUP_OPEN: bindings.text(process.env.VHUB_SIGNUP_OPEN || "0"),
+			SIGNUP_OPEN: bindings.text(process.env.VHUB_SIGNUP_OPEN || "1"),
 			...(dev ? {
 				DEV: bindings.text("1"),
 				VHUB_MAIL_KEPT: bindings.text("1"),

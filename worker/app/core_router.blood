@@ -47,16 +47,27 @@ pub fn open_ctx(req: artery.Request) -> Option<Ctx> needs { Db, artery.RequestDa
     let (main, old) = origins()
     let apps = known_addresses(main.clone(), old.clone())
     let .Some(asked) = vsuite.address_of(req.url.clone(), apps) else { return .None }
-    let now_rows = Db.query("SELECT unixepoch() AS now", [])?
-    let now = now_rows[0].int("now")
+    // The Worker puts its clock in a header after stripping any incoming x-vhub-* headers.
+    let now: i64 = std.num.parse_i64(req.header("x-vhub-now") ?? "") ?? 0
     let cname = vsuite.csrf_cookie_name(asked.origin)
     let existing = req.cookie(cname) ?? ""
     let csrf: str = if existing.len() == 64 { existing.clone() } else { "" }
     let csrf_new = csrf.len() == 0
     let csrf_token: str = if csrf_new { vsuite.new_csrf_token()? } else { csrf }
-    let account = account_for_session(req.clone(), asked.origin.clone(), now)?
-    let membership: Option<Membership> = if account is .Some(a) { membership_for(a.id)? } else { .None }
-    let household: Option<Household> = if membership is .Some(m) { household_by_id(m.household_id)? } else { .None }
+    let token = req.cookie(vsuite.session_cookie_name(asked.origin)) ?? ""
+    let account: Option<Account> = .None
+    let membership: Option<Membership> = .None
+    let household: Option<Household> = .None
+    if token.len() == 43 && now > 0 {
+        let bundle = load_session_bundle(vsuite.hash_secret(token.clone())?, now)?
+        if bundle.account is .Some(a) {
+            if vsuite.token_matches(token.clone(), bundle.session_key)? {
+                account = .Some(a)
+                membership = bundle.membership
+                household = bundle.household
+            }
+        }
+    }
     let path = artery.Request.path(req.clone())
     let query = artery.Request.query_string(req.clone())
     let method = req.method.clone()
@@ -197,6 +208,18 @@ fn core_route(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto,
         }
         // Hub screens belong to S6; until that slice replaces hub_routes, this is a stub.
         return finish_response(c, artery.Response.not_found())
+    }
+    if c.path == "/_dev/household" && (artery.Vars.get("DEV") ?? "") == "1" {
+        if c.account is .None { return finish_response(c, artery.Response.text(401, "not signed in\n")) }
+        if c.household is .None { return finish_response(c, artery.Response.text(404, "no household\n")) }
+        let h = c.household.clone() ?? Household {}
+        let o = vsuite.Obj.new()
+        o.int("id", h.id)
+        o.text("name", h.name)
+        o.text("timezone", h.timezone)
+        o.raw("latitude", if h.latitude is .Some(v) { "$v" } else { "null" })
+        o.raw("longitude", if h.longitude is .Some(v) { "$v" } else { "null" })
+        return finish_response(c, artery.Response.json(200, o.done()))
     }
     if c.path == "/_dev/500" && (artery.Vars.get("DEV") ?? "") == "1" {
         let res = html_response(500, page_500_html())

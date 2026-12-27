@@ -167,36 +167,33 @@ pub fn known_request(url: str, apps: Vec<AppAddresses>) -> Option<AskedAddress> 
     address_of(url, apps)
 }
 
-/// Canonical resource (the main address) when `resource` is any configured address of `apps`;
-/// nothing when it isn't a known address. Used to store token audiences canonically.
-pub fn canonical_resource(resource: str, apps: Vec<AppAddresses>) -> Option<str> {
-    let found = address_of(resource, apps)
-    if found is .Some(a) { return .Some(normalize_origin(a.origin)) }
+/// A group of complete resource URLs that mean the same OAuth resource: the new canonical
+/// address of one resource and the old address(es) of that same resource. URL comparison is
+/// exact over the whole URL (scheme, host, path, query), never just the origin or a prefix.
+pub struct ResourceGroup {
+    pub canonical: str = ""
+    pub old: Vec<str> = []
+}
+
+/// Canonical (new) resource URL when `resource` is exactly the canonical URL of a group or one
+/// of its old URLs; nothing otherwise. Returns the group's NEW address, never the asked one.
+pub fn canonical_resource(resource: str, groups: Vec<ResourceGroup>) -> Option<str> {
+    for g in groups {
+        if resource == g.canonical { return .Some(g.canonical.clone()) }
+        for old in g.old {
+            if resource == old { return .Some(g.canonical.clone()) }
+        }
+    }
     .None
 }
 
-/// Whether a token whose audience/resource is `token_resource` counts for the app being asked
-/// at `requested`: the same app's old and new addresses both count; another app or unknown
-/// resource never does.
-pub fn resource_counts(token_resource: str, requested_resource: str, apps: Vec<AppAddresses>) -> bool {
-    let .Some(t) = address_of(token_resource, apps) else { return false }
-    let .Some(r) = address_of(requested_resource, apps) else { return false }
-    t.app.len() > 0 && t.app == r.app
-}
-
-/// CSRF for a request only at a known address, with that address's own origin check and
-/// host-scoped cookie. Unknown Host is refused.
-pub fn address_csrf_ok(req: artery.Request, url: str, apps: Vec<AppAddresses>) -> bool needs { artery.RequestData, artery.Crypto } {
-    let .Some(a) = address_of(url, apps) else { return false }
-    if !own_form(req, a.origin) { return false }
-    if req.method == "GET" || req.method == "HEAD" || req.method == "OPTIONS" || req.method == "TRACE" { return true }
-    let cookie_token = req.cookie(csrf_cookie_name(a.origin)) ?? ""
-    if cookie_token.len() < 32 || cookie_token.len() > 128 { return false }
-    let given: str = if req.header("x-csrftoken") is .Some(v) { v } else { artery.form_param(req.text(), "csrfmiddlewaretoken") ?? "" }
-    if given.len() == 0 || given.len() > 256 { return false }
-    let ok: bool = false
-    try { ok = same_bytes(std.bytes.of_str(cookie_token), std.bytes.of_str(given))? } catch { artery.BindingError { .. } => { ok = false } }
-    ok
+/// Whether a token whose audience/resource is `token_resource` counts for the resource being
+/// asked (`requested_resource`): they must be complete URLs that name the same resource group,
+/// exactly (old or new address of the same resource). A path or origin alone never matches.
+pub fn resource_counts(token_resource: str, requested_resource: str, groups: Vec<ResourceGroup>) -> bool {
+    let .Some(t) = canonical_resource(token_resource, groups.clone()) else { return false }
+    let .Some(r) = canonical_resource(requested_resource, groups) else { return false }
+    t == r
 }
 
 /// The Set-Cookie header value for a browser session at a known address, host-only (no

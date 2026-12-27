@@ -2,40 +2,40 @@
 // bridges, scheduled dispatch and the styled 500 page. S0 owns this file.
 import app from "./build/worker.js";
 import { files } from "./build/static.js";
+import { installOutboundFetch } from "./vendor/vsuite/js/fetch.mjs";
 export { HubLive } from "./build/worker.js";
 
-const realFetch = globalThis.fetch.bind(globalThis);
-const FLY_TIMEOUT_MS = 15_000;
-const MAX_BODY = 31 * 1024 * 1024;
-
-// Outbound fetch: bounded time, and two internal addresses Blood's artery.Fetch can call:
+// Outbound fetch: common safe wrapper (no redirects, bounded time), plus two internal
+// addresses Blood's artery.Fetch can call:
 //   https://vupload.internal/<path>  -> env.VUPLOAD service binding (vUpload Worker)
 //   https://images.internal/v1/transform?... -> env.IMAGES binding output (format/quality)
-// Incoming requests can't use these; only outgoing fetch from the app does.
-globalThis.fetch = async (input, init = {}) => {
-	let url;
-	try { url = new URL(typeof input === "string" || input instanceof URL ? input : input.url); } catch { return realFetch(input, init); }
-	if (url.hostname === "vupload.internal") {
-		const req = typeof input === "string" || input instanceof URL ? new Request(`http://vupload${url.pathname}${url.search}`, init) : new Request(input, init);
-		return envSingleton.VUPLOAD.fetch(req);
-	}
-	if (url.hostname === "images.internal") {
-		const body = init.body ? await new Response(init.body).arrayBuffer() : (typeof input === "string" || input instanceof URL ? new ArrayBuffer(0) : await input.arrayBuffer());
-		const q = url.searchParams;
-		let img = envSingleton.IMAGES.input(body);
-		img = img.transform({
-			width: Number(q.get("width") ?? 1920),
-			height: Number(q.get("height") ?? 1920),
-			fit: q.get("fit") ?? "scale-down",
-		});
-		const out = img.output({ format: q.get("format") ?? "image/webp", quality: Number(q.get("quality") ?? 82) });
-		const buf = await out.response().then((r) => r.arrayBuffer());
-		return new Response(buf, { status: 200, headers: { "content-type": q.get("format") ?? "image/webp" } });
-	}
-	const signal = init.signal ?? AbortSignal.timeout(FLY_TIMEOUT_MS);
-	return realFetch(input, { ...init, signal });
-};
+const MAX_BODY = 31 * 1024 * 1024;
 let envSingleton = null;
+installOutboundFetch({
+	timeoutMs: 15_000,
+	before: async (input, init) => {
+		let url;
+		try { url = new URL(typeof input === "string" || input instanceof URL ? input : input.url); } catch { return undefined; }
+		if (url.hostname === "vupload.internal") {
+			const req = typeof input === "string" || input instanceof URL ? new Request(`http://vupload${url.pathname}${url.search}`, init) : new Request(input, init);
+			return envSingleton.VUPLOAD.fetch(req);
+		}
+		if (url.hostname === "images.internal") {
+			const body = init.body ? await new Response(init.body).arrayBuffer() : (typeof input === "string" || input instanceof URL ? new ArrayBuffer(0) : await input.arrayBuffer());
+			const q = url.searchParams;
+			let img = envSingleton.IMAGES.input(body);
+			img = img.transform({
+				width: Number(q.get("width") ?? 1920),
+				height: Number(q.get("height") ?? 1920),
+				fit: q.get("fit") ?? "scale-down",
+			});
+			const out = img.output({ format: q.get("format") ?? "image/webp", quality: Number(q.get("quality") ?? 82) });
+			const buf = await out.response().then((r) => r.arrayBuffer());
+			return new Response(buf, { status: 200, headers: { "content-type": q.get("format") ?? "image/webp" } });
+		}
+		return undefined;
+	},
+});
 
 const PAGE_500 = `<!doctype html>
 <html lang="en">
@@ -108,6 +108,8 @@ async function handle(request, env, ctx) {
 	}
 	// Strip internal headers from incoming requests; only the scheduled hook sets them itself.
 	const headers = cleanHeaders(request.headers);
+	// The Worker's clock for this request; incoming x-vhub-* headers were stripped above.
+	headers.set("x-vhub-now", String(Math.floor(Date.now() / 1000)));
 	if (request.method !== "GET" && request.method !== "HEAD") {
 		const len = Number(request.headers.get("content-length") ?? 0);
 		if (len > MAX_BODY) {

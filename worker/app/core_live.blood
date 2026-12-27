@@ -10,11 +10,16 @@ pub service HubLive {
     fn stats(obj: artery.Durable) -> str fails { artery.BindingError };
 }
 
-pub layer HubLive.Live: HubLive needs { artery.Storage, artery.Sockets } {
+pub layer HubLive.Live: HubLive needs { artery.Sockets } {
     fn init(obj: artery.Durable) fails { artery.BindingError } { vsuite.live_init(obj)? }
     fn on_connect(obj: artery.Durable, socket: artery.Socket) fails { artery.BindingError } { vsuite.live_on_connect(obj, socket)? }
     fn on_message(obj: artery.Durable, socket: artery.Socket, text: str) fails { artery.BindingError } { vsuite.live_on_message(obj, socket, text)? }
     fn on_close(obj: artery.Durable, socket: artery.Socket, code: u64, reason: str) fails { artery.BindingError } { vsuite.live_on_close(obj, socket, code, reason)? }
     fn publish(obj: artery.Durable, channel: str, text: str) -> i64 fails { artery.BindingError } { vsuite.live_publish(obj, channel, text)? }
-    fn stats(obj: artery.Durable) -> str fails { artery.BindingError } { vsuite.live_stats(obj)? }
+    fn stats(obj: artery.Durable) -> str fails { artery.BindingError } {
+        let n = vsuite.live_socket_count(obj)?
+        let o = vsuite.Obj.new()
+        o.int("sockets", n)
+        o.done()
+    }
 }

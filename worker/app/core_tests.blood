@@ -49,3 +49,68 @@ test "vHub next is relative only" {
     assert vsuite.safe_next("https://hub.crowder.cloud/hub/", "/") == "/"
     assert vsuite.safe_next("//evil.example/hub/", "/") == "/"
 }
+
+test "session bundle is one D1 query and keeps household latitude/longitude" {
+    provide { artery.Testing, Db.Memory } {
+        let cols: Vec<str> = []
+        let vals: Vec<artery.Value> = []
+        cols.push("session_key"); vals.push(vsuite.text("hash"))
+        cols.push("u_id"); vals.push(vsuite.int(7))
+        cols.push("username"); vals.push(vsuite.text("ada"))
+        cols.push("email"); vals.push(vsuite.text("ada@example.com"))
+        cols.push("first_name"); vals.push(vsuite.text("Ada"))
+        cols.push("last_name"); vals.push(vsuite.text("Lovelace"))
+        cols.push("is_staff"); vals.push(vsuite.int(0))
+        cols.push("is_superuser"); vals.push(vsuite.int(0))
+        cols.push("is_active"); vals.push(vsuite.int(1))
+        cols.push("m_id"); vals.push(vsuite.int(3))
+        cols.push("m_household_id"); vals.push(vsuite.int(5))
+        cols.push("m_user_id"); vals.push(vsuite.int(7))
+        cols.push("m_display_name"); vals.push(vsuite.text("Ada"))
+        cols.push("m_color"); vals.push(vsuite.text("#0F766E"))
+        cols.push("m_role"); vals.push(vsuite.text("admin"))
+        cols.push("m_assignee"); vals.push(vsuite.int(4))
+        cols.push("m_sort"); vals.push(vsuite.int(0))
+        cols.push("h_id"); vals.push(vsuite.int(5))
+        cols.push("h_name"); vals.push(vsuite.text("Home"))
+        cols.push("h_slug"); vals.push(vsuite.text("home"))
+        cols.push("h_timezone"); vals.push(vsuite.text("America/Denver"))
+        cols.push("h_ws"); vals.push(vsuite.int(2))
+        cols.push("h_projects"); vals.push(vsuite.text("[1]"))
+        cols.push("h_fahrenheit"); vals.push(vsuite.int(1))
+        cols.push("h_lat"); vals.push(artery.Value.Real { value: 39.7392 })
+        cols.push("h_lon"); vals.push(artery.Value.Real { value: -104.9903 })
+        cols.push("h_place"); vals.push(vsuite.text("Denver"))
+        artery.D1Control.answer(session_bundle_sql(), [artery.Row.of(cols, vals)])
+        let before = artery.D1Control.log().len()
+        let b = load_session_bundle("hash", 1000)?
+        assert artery.D1Control.log().len() == before + 1
+        assert b.account is .Some(a) && a.id == 7 && a.username == "ada"
+        assert b.membership is .Some(m) && m.id == 3 && m.role == "admin"
+        assert b.household is .Some(h) && h.id == 5 && h.name == "Home"
+        if b.household is .Some(h) {
+            assert h.latitude is .Some(lat) && lat > 39.7 && lat < 39.8
+            assert h.longitude is .Some(lon) && lon > -105.0 && lon < -104.9
+        }
+    }
+}
+
+test "household_by_id keeps latitude and longitude" {
+    provide { artery.Testing, Db.Memory } {
+        let cols: Vec<str> = []
+        let vals: Vec<artery.Value> = []
+        cols.push("id"); vals.push(vsuite.int(5))
+        cols.push("name"); vals.push(vsuite.text("Home"))
+        cols.push("slug"); vals.push(vsuite.text("home"))
+        cols.push("timezone"); vals.push(vsuite.text("America/Denver"))
+        cols.push("vtodo_workspace_id"); vals.push(artery.Value.Null)
+        cols.push("vtodo_chore_project_ids"); vals.push(vsuite.text("[]"))
+        cols.push("fahrenheit"); vals.push(vsuite.int(1))
+        cols.push("latitude"); vals.push(artery.Value.Real { value: 39.7392 })
+        cols.push("longitude"); vals.push(artery.Value.Real { value: -104.9903 })
+        cols.push("place_name"); vals.push(vsuite.text("Denver"))
+        artery.D1Control.answer("SELECT id, name, slug, timezone, vtodo_workspace_id, vtodo_chore_project_ids, fahrenheit, latitude, longitude, place_name FROM households_household WHERE id = ?", [artery.Row.of(cols, vals)])
+        let h = household_by_id(5)?
+        assert h is .Some(x) && x.latitude is .Some(lat) && lat == 39.7392 && x.longitude is .Some(lon) && lon == -104.9903
+    }
+}

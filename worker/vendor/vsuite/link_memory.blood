@@ -43,7 +43,7 @@ pub layer LinkStore.Memory: LinkStore, LinkStoreControl {
                             if a.id == e.0 {
                                 let copy = a.clone()
                                 for l in st.links {
-                                    if l.2 == a.id { copy.issuer = l.0.clone(); copy.sub = l.1.clone() }
+                                    if l.0 == issuer && l.2 == a.id { copy.issuer = l.0.clone(); copy.sub = l.1.clone() }
                                 }
                                 out.owners.push(copy)
                             }
@@ -58,7 +58,7 @@ pub layer LinkStore.Memory: LinkStore, LinkStoreControl {
         let won = false
         std.sync.Shared.with_mutex<LinkMemory, ()>(state) { mut st =>
             let taken = false
-            for l in st.links { if (l.0 == issuer && l.1 == sub) || l.2 == account { taken = true } }
+            for l in st.links { if l.0 == issuer && (l.1 == sub || l.2 == account) { taken = true } }
             if !taken { st.links.push((issuer.clone(), sub.clone(), account)); won = true }
         }
         won
@@ -86,7 +86,7 @@ pub layer LinkStore.Memory: LinkStore, LinkStoreControl {
         let won = false
         std.sync.Shared.with_mutex<LinkMemory, ()>(state) { mut st =>
             let taken = false
-            for l in st.links { if (l.0 == issuer && l.1 == sub) || l.2 == account { taken = true } }
+            for l in st.links { if l.0 == issuer && (l.1 == sub || l.2 == account) { taken = true } }
             if !taken { st.links.push((issuer.clone(), sub.clone(), account)); won = true }
         }
         won

@@ -9,7 +9,7 @@ MAIN = f"http://127.0.0.1:{PORT}"
 OLD = "http://hub.crowdersoup.com"
 
 class Server:
-    def __init__(self, port=PORT, issuer=None, seed_sql="", signup_open="0", fake_resend="", extra=None, state=None):
+    def __init__(self, port=PORT, issuer=None, seed_sql="", signup_open="1", fake_resend="", extra=None, state=None):
         self.port = port
         self.main = f"http://127.0.0.1:{port}"
         self.old = OLD

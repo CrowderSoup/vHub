@@ -17,7 +17,7 @@ const dev = opt("--dev", "1") === "1";
 const clientId = opt("--client-id", "vhub");
 const clientSecret = opt("--client-secret", "dev-secret");
 const signingKey = opt("--signing-key", "ZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYnl0ZXMhISE=");
-const signupOpen = opt("--signup-open", "0");
+const signupOpen = opt("--signup-open", "1");
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const manifest = {
@@ -29,6 +29,7 @@ const manifest = {
 		"build/static.js": { type: "esm", contents: read("build/static.js") },
 		"build/app.wasm": { type: "wasm", contents: fs.readFileSync(path.join(root, "build/app.wasm")) },
 		"vendor/vsuite/js/sse.mjs": { type: "esm", contents: read("vendor/vsuite/js/sse.mjs") },
+		"vendor/vsuite/js/fetch.mjs": { type: "esm", contents: read("vendor/vsuite/js/fetch.mjs") },
 	},
 };
 const env = {

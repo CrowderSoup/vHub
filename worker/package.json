@@ -5,9 +5,9 @@
 	"type": "module",
 	"scripts": {
 		"postinstall": "node tools/patch.mjs",
-		"build": "node tools/static.mjs && artery build",
-		"test": "blood test vhub",
-		"check": "node tools/static.mjs && artery build --debug && python3 dev/check_core.py",
+		"build": "node tools/static.mjs && node ../../vSuite-blood/common/tools/run.mjs artery build",
+		"test": "node ../../vSuite-blood/common/tools/run.mjs blood test vhub",
+		"check": "node tools/static.mjs && node ../../vSuite-blood/common/tools/run.mjs artery build --debug && python3 dev/check_core.py",
 		"vendor": "node ../../vSuite-blood/common/tools/vendor.mjs .",
 		"vendor:check": "node ../../vSuite-blood/common/tools/check-vendor.mjs . --source",
 		"dev": "node dev/local.py"

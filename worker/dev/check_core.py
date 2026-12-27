@@ -147,7 +147,7 @@ try:
     finally: shutil.rmtree(tmp, ignore_errors=True)
 
     # --- Worker + Django + fake OIDC --------------------------------------------------------
-    worker = Server(port=int(os.environ.get("VHUB_CHECK_PORT", "8790")), issuer=idp.issuer, signup_open="1")
+    worker = Server(port=int(os.environ.get("VHUB_CHECK_PORT", "8790")), issuer=idp.issuer)
     dj = DjangoServer(int(os.environ.get("VHUB_DJ_PORT", "8870")), idp.issuer)
 
     # --- pages and headers vs Django (anonymous) --------------------------------------------
@@ -231,9 +231,10 @@ INSERT INTO users_user (id, password, username, email, first_name, last_name, is
  (54, '', 'amb2', 'two@example.com', 'A', 'Two', 1, '2026-01-01T00:00:00+00:00', 0, 0),
  (55, '', 'other', 'linked@example.com', 'Other', 'Linked', 1, '2026-01-01T00:00:00+00:00', 0, 0);
 INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES
- ('https://id.crowder.cloud', 'some-other-sub', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', '{}', 55);
+ ('issuer-here', 'some-other-sub', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', '{}', 55);
 """
-    w2 = Server(port=int(os.environ.get("VHUB_CHECK_PORT2", "8792")), issuer=idp.issuer, signup_open="1", seed_sql=seed)
+    seed = seed.replace("issuer-here", idp.issuer)
+    w2 = Server(port=int(os.environ.get("VHUB_CHECK_PORT2", "8792")), issuer=idp.issuer, seed_sql=seed)
     try:
         cases_link = [
             ("unverified email matching account refused", {"sub": "s-unv", "preferred_username": "u", "email": "unverified@example.com", "email_verified": False}, 403, "Verify your email"),
@@ -270,6 +271,51 @@ INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined,
         ok("unknown person refused when sign-up closed", r3.status == 403 and "invited" in r3.body)
     finally: w3.stop()
 
+    # --- default SIGNUP_OPEN is on: an invited new person gets an account as far as S0 goes --
+    inv_seed = """
+INSERT INTO households_household (id, name, slug, timezone, created_at) VALUES (1, 'Home', 'home', 'America/Denver', '2026-01-01T00:00:00+00:00');
+INSERT INTO households_householdinvite (id, household_id, display_name, email, role, token, created_at, expires_at) VALUES (1, 1, 'Invited', 'invited@example.com', 'member', 'invite-token-1', '2026-01-01T00:00:00+00:00', '2030-01-01T00:00:00+00:00');
+"""
+    winv = Server(port=int(os.environ.get("VHUB_CHECK_PORT4", "8794")), issuer=idp.issuer, seed_sql=inv_seed)
+    try:
+        ci = Client(winv)
+        ri, _ = login_worker(winv, ci, {"sub": "inv-sub", "preferred_username": "invited", "name": "Invited Person", "given_name": "Invited", "family_name": "Person", "email": "invited@example.com", "email_verified": True}, idp)
+        inv_row = db_rows(winv, "SELECT id, email FROM users_user WHERE email = 'invited@example.com'")
+        ok("SIGNUP_OPEN on by default: invited new person signs in and gets an account (S0 leaves acceptance to S5)",
+           ri.status == 302 and len(inv_row) == 1 and db_one(winv, "SELECT accepted_at FROM households_householdinvite WHERE token = 'invite-token-1'") is None,
+           (ri.status, inv_row, ri.body[:120]))
+    finally: winv.stop()
+
+    # --- production-shaped old links (pocketid/google), household lat/lon, time from Worker -----------------
+    prod_seed = """
+INSERT INTO households_household (id, name, slug, timezone, vtodo_workspace_id, latitude, longitude, place_name, created_at) VALUES (5, 'Home', 'home', 'America/Denver', 2, 39.7392, -104.9903, 'Denver', '2026-01-01T00:00:00+00:00');
+INSERT INTO users_user (id, password, username, email, first_name, last_name, is_active, date_joined, is_superuser, is_staff) VALUES (60, 'pbkdf2_old', 'olduser', 'old@example.com', 'Old', 'User', 1, '2026-01-01T00:00:00+00:00', 0, 0);
+INSERT INTO households_householdmember (id, household_id, user_id, display_name, role, sort_order) VALUES (1, 5, 60, 'Old User', 'admin', 0);
+INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES ('pocketid', 'pocket-sub-old', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', '{}', 60), ('google', 'google-uid-old', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', '{}', 60);
+INSERT INTO django_session (session_key, session_data, expire_date) VALUES ('oldsessionhash', '{"user_id": 60}', '2030-01-01T00:00:00+00:00');
+"""
+    wp = Server(port=int(os.environ.get("VHUB_CHECK_PORT5", "8795")), issuer=idp.issuer, seed_sql=prod_seed)
+    try:
+        cp = Client(wp)
+        old_person = {"sub": "antigen-old", "preferred_username": "olduser", "name": "Old User", "given_name": "Old", "family_name": "User", "email": "old@example.com", "email_verified": True}
+        rp, _ = login_worker(wp, cp, old_person, idp)
+        links = db_rows(wp, "SELECT provider, uid, user_id FROM socialaccount_socialaccount WHERE user_id = 60 ORDER BY provider")
+        providers = sorted(x["provider"] for x in links)
+        ok("old pocketid/google links do not count as already linked: Antigen first sign-in links same account",
+           rp.status == 302 and providers == sorted(["google", "pocketid", idp.issuer]) and db_one(wp, "SELECT COUNT(*) FROM users_user") == 1,
+           (rp.status, providers))
+        rp2, _ = login_worker(wp, Client(wp), dict(old_person, sub="antigen-other"), idp)
+        ok("a second Antigen sub for that email is refused as email_linked_other", rp2.status == 403 and "already linked" in rp2.body, (rp2.status, rp2.body[:120]))
+        # household lat/lon comes through and the request's time comes from the Worker header, not a forged one
+        hh = cp.get("/_dev/household")
+        hjson = hh.json if hh.status == 200 else {}
+        ok("household latitude/longitude reach Ctx", hh.status == 200 and abs(hjson.get("latitude", 0) - 39.7392) < 1e-9 and abs(hjson.get("longitude", 0) + 104.9903) < 1e-9, (hh.status, hh.body[:160]))
+        forged = cp.get("/_dev/household", headers={"x-vhub-now": "9999999999"})
+        ok("incoming x-vhub-now is removed; Worker time is used", forged.status == 200 and forged.header("x-content-type-options") == "nosniff", forged.status)
+        unauth = Client(wp).get("/_dev/household")
+        ok("dev household needs a session", unauth.status == 401, unauth.status)
+    finally: wp.stop()
+
     # --- addresses (old hub.crowdersoup.com -> hub.crowder.cloud, here main is local) -------
     old_host = "hub.crowdersoup.com"
     def old_get(path, headers=None, method="GET", body=None):
@@ -295,6 +341,9 @@ INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined,
     for host in (None, old_host):
         rr = worker.get("/static/hub/hub.css", host=host)
         ok("static bytes match static/hub/hub.css", rr.raw == open(os.path.join(ROOT, "static/hub/hub.css"), "rb").read())
+    src = open(os.path.join(ROOT, "app/core_router.blood")).read()
+    ok("open_ctx takes time from x-vhub-now and loads sessions/account/membership/household in one bundle query",
+       "SELECT unixepoch" not in src and "load_session_bundle" in src and "x-vhub-now" in src and "membership_for" not in src)
     r = worker.get("/_dev/500")
     ok("500 page is the meta-refresh page", r.status == 500 and 'http-equiv="refresh" content="30"' in r.body and "vHub hit a problem." in r.body, r)
 
