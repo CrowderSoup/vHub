@@ -16,7 +16,6 @@ pub layer HubLive.Live: HubLive needs { artery.Sockets, artery.Storage, Db, arte
     fn init(obj: artery.Durable) fails { artery.BindingError } { vsuite.live_init(obj)? }
     fn on_connect(obj: artery.Durable, socket: artery.Socket) fails { artery.BindingError } {
         vsuite.live_on_connect(obj, socket)?
-        let _ = obj.put("published", "0")?
         // Give the Worker stream a moment to attach its listener, then run a catch-up check.
         obj.set_alarm_in(100)?
     }
@@ -40,14 +39,14 @@ pub layer HubLive.Live: HubLive needs { artery.Sockets, artery.Storage, Db, arte
             if now > 0 {
                 let cur = vhub.live_compute_fingerprint(mut_hid, now)?
                 let stored = obj.get("fp")? ?? ""
-                let was_pub = (obj.get("published")? ?? "0") == "1"
                 if stored.len() == 0 {
                     let _ = obj.put("fp", cur.clone())?
                 } else if stored != cur {
                     let _ = obj.put("fp", cur.clone())?
-                    if !was_pub { let _ = vsuite.live_publish(obj, name.clone(), "1")? }
+                    // Always tell screens when the fingerprint moved: a duplicate changed event
+                    // is harmless, missing one while a local publish also happened is not.
+                    let _ = vsuite.live_publish(obj, name.clone(), "1")?
                 }
-                if was_pub { let _ = obj.put("published", "0")? }
             }
         }
         let socks = artery.Sockets.sockets(obj)?
@@ -58,13 +57,6 @@ pub layer HubLive.Live: HubLive needs { artery.Sockets, artery.Storage, Db, arte
         }
     }
     fn publish(obj: artery.Durable, channel: str, text: str) -> i64 fails { artery.BindingError } {
-        // A local write already tells every connected screen immediately; remember so the next
-        // periodic fingerprint check updates its baseline without sending a duplicate. When no
-        // screen is connected, leave the flag clear so a reconnecting screen gets caught up.
-        let socks = artery.Sockets.sockets(obj)?
-        if socks.len() > 0 {
-            let _ = obj.put("published", "1")?
-        }
         vsuite.live_publish(obj, channel, text)?
     }
     fn stats(obj: artery.Durable) -> str fails { artery.BindingError } {

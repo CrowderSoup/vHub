@@ -119,6 +119,21 @@ try:
     r = form_post(admin, f"/hub/lists/{L1}/items", {"text": "LiveItem"}, csrf)
     ok("connected screen receives changed event immediately on write", r.status == 200 and s3.wait_for(lambda t: "event: changed\ndata: 1" in t, 2.0) and time.time() - t0 < 2.0, (r.status, s3.text()[:300]))
     s3.close()
+    # Fix 2: a local publish must not suppress a later fingerprint change in the same alarm
+    L2 = "aaaaaaaa-0000-4000-8000-000000000001"
+    s4 = Stream(worker, cookie_header(admin), "heartbeat_ms=500&max_ms=16000")
+    ok("fix2 stream opens", s4.status == 200 and s4.wait_for(lambda t: "retry: 5000" in t, 2.0))
+    time.sleep(1.0)  # let the 100 ms baseline/catch-up alarm finish first
+    base_changes = s4.text().count("event: changed")
+    r = form_post(admin, f"/hub/lists/{L2}/items", {"text": "LocalWrite"}, csrf)
+    ok("fix2 local write publishes changed", r.status == 200 and s4.wait_for(lambda t: t.count("event: changed") >= base_changes + 1, 2.0), s4.text()[:300])
+    # Something else changes in the next 10 seconds (simulate vTodo/D1 change outside publish).
+    import datetime as dt2
+    db2 = sqlite3.connect([f for f in glob.glob(os.path.join(worker.state, "d1", "**", "*.sqlite"), recursive=True) if "metadata" not in f][0])
+    now2 = dt2.datetime.now(dt2.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    db2.execute("INSERT INTO boards_board (household_id, title, revision, updated_at, sort_order) VALUES (1, 'Board', 1, ?, 0)", (now2,)); db2.commit(); db2.close()
+    ok("fix2 alarm after local write still broadcasts the outside change", s4.wait_for(lambda t: t.count("event: changed") >= base_changes + 2, 12.0), s4.text()[:500])
+    s4.close()
 finally:
     if worker: worker.stop()
     idp.close()
