@@ -162,7 +162,7 @@ fn end_set_state(status: str, run: str, manifest_hash: str, tables_json: str, de
 }
 
 fn end_fail_state(run: str, detail: str, now: str) needs { Db } fails { artery.BindingError } {
-    let _ = Db.run("UPDATE vhub_move_state SET status = 'failed', detail = ?, updated_at = ? WHERE id = 1 AND run = ?", [vsuite.text(detail), vsuite.text(now), vsuite.text(run)])?
+    let _ = Db.run("UPDATE vhub_move_state SET status = 'failed', detail = ?, updated_at = ? WHERE id = 1 AND run = ? AND status NOT IN ('open', 'closed')", [vsuite.text(detail), vsuite.text(now), vsuite.text(run)])?
     ()
 }
 
@@ -233,7 +233,7 @@ fn end_begin(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch,
     }
     let current = end_state()?
     if current is .Some(st) {
-        if st.status == "open" { return end_error(409, "the new app has been opened; loading is refused") }
+        if st.status == "open" || st.status == "closed" { return end_error(409, "the new app has been opened; loading is refused") }
         if st.status == "verified" {
             if st.run == run && st.manifest_hash == manifest {
                 let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", st.status); o.text("run", run)
