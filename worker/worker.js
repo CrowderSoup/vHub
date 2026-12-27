@@ -4,6 +4,7 @@ import app from "./build/worker.js";
 import { files } from "./build/static.js";
 import { installOutboundFetch } from "./vendor/vsuite/js/fetch.mjs";
 import qrcode from "./vendor/qrcode.mjs";
+import { handlePhotoMultipart } from "./photo_prep.js";
 export { HubLive } from "./build/worker.js";
 
 // Outbound fetch: common safe wrapper (no redirects, bounded time), plus two internal
@@ -199,22 +200,29 @@ async function handle(request, env, ctx) {
 	const headers = cleanHeaders(request.headers);
 	// The Worker's clock for this request; incoming x-vhub-* headers were stripped above.
 	headers.set("x-vhub-now", String(Math.floor(Date.now() / 1000)));
-	if (request.method !== "GET" && request.method !== "HEAD") {
-		const len = Number(request.headers.get("content-length") ?? 0);
-		if (len > MAX_BODY) {
-			return new Response("Request body too large.\n", { status: 413, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-		}
-		const body = await request.arrayBuffer();
-		if (body.byteLength > MAX_BODY) {
-			return new Response("Request body too large.\n", { status: 413, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
-		}
-		request = new Request(request.url, { method: request.method, headers, body });
-	} else {
-		request = new Request(request.url, { method: request.method, headers });
-	}
 	let response;
 	try {
-		response = await app.fetch(request, env, ctx);
+		// Photo uploads stream multipart in photo_prep.js before any whole-body buffering.
+		if (request.method === "POST" && url.pathname.startsWith("/photos/")) {
+			const prepared = await handlePhotoMultipart(request, env, ctx, app, MAX_BODY);
+			if (prepared) response = prepared;
+		}
+		if (!response) {
+			if (request.method !== "GET" && request.method !== "HEAD") {
+				const len = Number(request.headers.get("content-length") ?? 0);
+				if (len > MAX_BODY) {
+					return new Response("Request body too large.\n", { status: 413, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+				}
+				const body = await request.arrayBuffer();
+				if (body.byteLength > MAX_BODY) {
+					return new Response("Request body too large.\n", { status: 413, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+				}
+				request = new Request(request.url, { method: request.method, headers, body });
+			} else {
+				request = new Request(request.url, { method: request.method, headers });
+			}
+			response = await app.fetch(request, env, ctx);
+		}
 	} catch (e) {
 		console.error("vhub: request failed:", e?.stack ?? e);
 		return page500();
