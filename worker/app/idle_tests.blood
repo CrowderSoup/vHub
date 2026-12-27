@@ -1,13 +1,13 @@
 namespace vhub
 
 test "idle night hours: equal is day, overnight wraps, same-day window" {
-    // 2026-11-25 22:00 America/Denver = 2026-11-26 05:00Z = 1795582800
-    let at22: i64 = 1795582800
+    // 2026-11-25 22:00 America/Denver = 2026-11-26 05:00Z = 1795669200
+    let at22: i64 = 1795669200
     assert idle_is_night(at22, "America/Denver", 21 * 3600, 6 * 3600)
     assert !idle_is_night(at22, "America/Denver", 21 * 3600, 21 * 3600)
     assert !idle_is_night(at22, "America/Denver", 6 * 3600, 21 * 3600)
     let at2: i64 = at22 + 4 * 3600
     assert idle_is_night(at2, "America/Denver", 21 * 3600, 6 * 3600)
-    assert idle_is_night(at22, "America/Denver", 1 * 3600, 23 * 3600)
-    assert !idle_is_night(at2, "America/Denver", 1 * 3600, 23 * 3600)
+    assert idle_is_night(at22, "America/Denver", 21 * 3600, 23 * 3600)
+    assert !idle_is_night(at22 - 10 * 3600, "America/Denver", 21 * 3600, 23 * 3600)
 }

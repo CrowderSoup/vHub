@@ -25,6 +25,7 @@ fn address_policy(main: str, old: str) -> vsuite.AddressPolicy {
     rules.push(vsuite.PathRule { path: "/.well-known/", methods: [] })
     rules.push(vsuite.PathRule { path: "/logout/", methods: [] })
     rules.push(vsuite.PathRule { path: "/accounts/logout/", methods: [] })
+    rules.push(vsuite.PathRule { path: "/__internal/", methods: [] })
     vsuite.AddressPolicy {
         app: vsuite.AppAddresses { app: "vhub", main: main.clone(), old: [old.clone()] },
         known: known_addresses(main.clone(), old.clone()),
