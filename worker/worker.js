@@ -121,7 +121,14 @@ const directFetch = installOutboundFetch({
 		}
 		if (url.hostname === "vupload.internal") {
 			const req = typeof input === "string" || input instanceof URL ? new Request(`http://vupload${url.pathname}${url.search}`, init) : new Request(input, init);
-			return envSingleton.VUPLOAD.fetch(req);
+			if (envSingleton?.VUPLOAD && typeof envSingleton.VUPLOAD.fetch === "function") return envSingleton.VUPLOAD.fetch(req);
+			if (envSingleton?.DEV === "1" && envSingleton.VUPLOAD_FAKE_URL) {
+				const target = new URL(envSingleton.VUPLOAD_FAKE_URL);
+				target.pathname = url.pathname; target.search = url.search;
+				const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+				return realFetch(target.href, { method: req.method, headers: req.headers, body, redirect: "manual", signal: AbortSignal.timeout(10000) });
+			}
+			return new Response("vUpload is not bound\n", { status: 502, headers: { "content-type": "text/plain; charset=utf-8" } });
 		}
 		if (url.hostname === "images.internal") {
 			const body = init.body ? await new Response(init.body).arrayBuffer() : (typeof input === "string" || input instanceof URL ? new ArrayBuffer(0) : await input.arrayBuffer());

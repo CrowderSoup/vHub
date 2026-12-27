@@ -67,8 +67,12 @@ DATABASE_URL=postgresql://... ../.venv/bin/python move/verify.py --url "https://
   and rerun (the failed run is cleared on begin). `verify` compares every row by content in both
   directions and the sequence floors. Before `open`, the command exports the frozen old Postgres
   again in a new REPEATABLE READ transaction and requires identical table hashes and sequences
-  (a changed row, sequence or extra unexpected source table refuses to open). `open` runs only
-  after all checks pass. Normal requests get
+  (a changed row, sequence or extra unexpected source table refuses to open).
+- `open` also checks every `photos_slideshowphoto` row against the new vUpload (`GET /v1/files/<id>`
+  via the `VUPLOAD` binding): each `file_id` must exist, be `ready`, and have owner
+  `household:<household_id>`. Missing/pending/wrong-owner files refuse open with the photo ids and
+  reasons. A known old fault is allowed only when confirmed by photo id or file id:
+  `--confirm-old-fault <id>` (repeat or comma-separated). `open` runs only after all checks pass. Normal requests get
   `503` until `open` succeeds.
 - On success the response says `load complete and opened`. If verification fails, the app stays
   closed (`state=failed`); no force open route exists.

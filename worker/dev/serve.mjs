@@ -32,6 +32,7 @@ const loaderToken = opt("--loader-token", process.env.LOADER_TOKEN ?? "");
 const exportToken = opt("--export-token", process.env.EXPORT_TOKEN ?? "");
 const fixedNow = opt("--fixed-now", process.env.FIXED_NOW ?? "");
 const opsKey = opt("--ops-key", process.env.OPS_KEY ?? "");
+const vuploadFake = opt("--vupload-fake", process.env.VUPLOAD_FAKE_URL ?? "");
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const configIssues = configProblems({
 	DEV: dev ? "1" : "0", HUB_SOURCE: hubSource, VTODO_API_URL: vtodoUrl, VTODO_API_TOKEN: vtodoToken,
@@ -78,6 +79,7 @@ const env = {
 	EXPORT_TOKEN: { type: "text", value: exportToken },
 	FIXED_NOW: { type: "text", value: fixedNow },
 	OPS_KEY: { type: "text", value: opsKey },
+	VUPLOAD_FAKE_URL: { type: "text", value: vuploadFake },
 	SIGNUP_OPEN: { type: "text", value: signupOpen },
 	DEV: { type: "text", value: dev ? "1" : "0" },
 	HUB_SOURCE: { type: "text", value: hubSource },

@@ -539,7 +539,77 @@ fn end_verify(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch
     end_ok(o.done())
 }
 
-fn end_open(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
+fn end_open_photos(confirmed: Vec<str>) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let key = artery.Vars.get("VUPLOAD_APP_KEY") ?? "dev-vupload-key"
+    let rows = Db.query("SELECT id, household_id, file_id FROM photos_slideshowphoto ORDER BY id", [])?
+    let parts: Vec<str> = []
+    let mut_checked: i64 = 0
+    let mut_confirmed: i64 = 0
+    for r in rows.clone() {
+        let pid = r.int("id")
+        let hid = r.int("household_id")
+        let fid = r.text("file_id")
+        let mut_reason: str = ""
+        let h = artery.Headers.new()
+        h.set("authorization", "Bearer ${key}")
+        h.set("accept", "application/json")
+        let got = try { artery.Fetch.send(artery.Request { method: "GET", url: "https://vupload.internal/v1/files/${fid}", headers: h, body: [] })? } catch {
+            artery.BindingError { reason } => {
+                if reason.contains("502") { let _ = reason }
+                return .Some(end_error(409, "vUpload unreachable while checking photos"))
+            }
+        }
+        let status: i64 = got.status.to_i64()
+        if status != 200 {
+            mut_reason = "vUpload GET file answered HTTP ${status}"
+        } else {
+            let body = got.text_body()
+            let parsed = vsuite.parsed(body) ?? std.json.Value.Null
+            let mut_is_obj: bool = false
+            if parsed is .Object { .. } { mut_is_obj = true }
+            if !mut_is_obj {
+                mut_reason = "vUpload answered a malformed file"
+            } else {
+                let fstatus = vsuite.text_at(parsed.clone(), "status") ?? ""
+                let fowner = vsuite.text_at(parsed.clone(), "owner") ?? ""
+                let fid_echo = vsuite.text_at(parsed.clone(), "id") ?? ""
+                let want_owner = "household:${hid}"
+                if !fid_echo.eq_ignore_ascii_case(fid.clone()) {
+                    mut_reason = "vUpload answered a different file id"
+                } else if fstatus != "ready" {
+                    mut_reason = "file status is ${fstatus}, not ready"
+                } else if fowner != want_owner {
+                    mut_reason = "file owner is ${fowner}, expected ${want_owner}"
+                }
+            }
+        }
+        mut_checked += 1
+        if mut_reason.len() > 0 {
+            let mut_ok: bool = false
+            for c in confirmed.clone() {
+                if c == "${pid}" || c.eq_ignore_ascii_case(fid.clone()) { mut_ok = true }
+            }
+            if mut_ok {
+                mut_confirmed += 1
+            } else {
+                let po = vsuite.Obj.new()
+                po.int("photo_id", pid); po.text("file_id", fid.clone()); po.int("household_id", hid); po.text("reason", mut_reason.clone())
+                parts.push(po.done())
+            }
+        }
+    }
+    if parts.len() > 0 {
+        let o = vsuite.Obj.new()
+        o.bool("ok", false)
+        o.text("error", "photo files are not ready in vUpload")
+        o.int("checked", mut_checked)
+        o.raw("photos", "[${std.text.join(parts, ",")}]")
+        return .Some(end_json(409, o.done()))
+    }
+    .None
+}
+
+fn end_open(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.Vars } fails { artery.BindingError } {
     let v = end_body_json(c.clone())
     let run = end_str_field(v.clone(), "run")
     let .Some(st) = end_state()? else { return end_error(409, "no move has been started") }
@@ -562,6 +632,8 @@ fn end_open(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch }
     let conflicts = Db.query("SELECT COUNT(*) AS n FROM vhub_move_account_map m JOIN socialaccount_socialaccount s ON s.provider = m.issuer AND (s.uid = m.sub OR s.user_id = m.account_id) WHERE m.kind = 'linked' AND (s.uid != m.sub OR s.user_id = m.account_id)", [])?
     let nconf: i64 = if conflicts.len() > 0 { conflicts[0].int("n") } else { 0 }
     if nconf > 0 { return end_error(409, "mapping conflicts with existing Antigen links") }
+    let confirmed = end_string_list(vsuite.value_at(v.clone(), "confirmed")) ?? []
+    if end_open_photos(confirmed)? is .Some(bad) { return bad }
     let stmts: Vec<DbStmt> = [
         DbStmt { sql: "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) SELECT m.issuer, m.sub, ?1, ?1, '{}', m.account_id FROM vhub_move_account_map m WHERE m.kind = 'linked' AND NOT EXISTS (SELECT 1 FROM socialaccount_socialaccount s WHERE s.provider = m.issuer AND s.uid = m.sub AND s.user_id = m.account_id)", params: [vsuite.text(now.clone())] },
         DbStmt { sql: "UPDATE vhub_move_state SET status = 'open', detail = '', updated_at = ? WHERE id = 1 AND run = ?", params: [vsuite.text(now), vsuite.text(run.clone())] },

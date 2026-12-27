@@ -20,6 +20,11 @@ def pgb():
     return None
 
 PG_PORT = int(os.environ.get("VHUB_END_PG_PORT", "55433"))
+VUP_PORT = int(os.environ.get("VHUB_END_VUP_PORT", "8843"))
+FID1 = "11111111-2222-4333-8444-555555555555"
+FID2 = "deadbeefdeadbeefdeadbeefdeadbeef"
+VUP_FILES = {}
+VUP_GETS = []
 W_PORT = int(os.environ.get("VHUB_END_PORT", "8840"))
 I_PORT = int(os.environ.get("VHUB_END_IDP_PORT", "8841"))
 WORK = tempfile.mkdtemp(prefix="vhub-end-", dir="/tmp/opencode")
@@ -76,7 +81,7 @@ cur.execute("""INSERT INTO households_householdinvite (id,household_id,member_id
  (330,200,301,'Mia','mia@example.com','member','invite-token-abc','100','2026-12-01T00:00:00.000001+00:00','2030-01-01T00:00:00+00:00','2026-12-01T00:01:00+00:00',NULL,NULL),
  (331,200,NULL,'Old','old@example.com','member','invite-token-old',100,'2025-01-01T00:00:00+00:00','2025-01-15T00:00:00+00:00',NULL,'2025-01-02T00:00:00+00:00',101)""")
 cur.execute("INSERT INTO photos_slideshowconfig (household_id,idle_after_seconds,photo_interval_seconds,night_start,night_end) VALUES (200,300,15,'21:30:00','06:15:00')")
-fid1=str(uuid.uuid4()); fid2='deadbeefdeadbeefdeadbeefdeadbeef'
+fid1='11111111-2222-4333-8444-555555555555'; fid2='deadbeefdeadbeefdeadbeefdeadbeef'
 cur.execute("""INSERT INTO photos_slideshowphoto (id,household_id,uploaded_by_id,file_id,width,height,size,is_hidden,created_at) VALUES
  (400,200,100,%s,1920,1080,123456,false,'2026-03-01T01:02:03.004005+00:00'),(401,200,101,%s,640,480,5000,true,'2026-03-02T01:02:03+00:00')""",(fid1,fid2))
 rawtok='legacy-pair-token-abc'; th=hashlib.sha256(rawtok.encode()).hexdigest()
@@ -93,9 +98,40 @@ for table, val in [("users_user",150),("socialaccount_socialaccount",20),("accou
 pg.commit()
 '''
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class VupHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        from urllib.parse import urlsplit
+        p = urlsplit(self.path).path
+        if not p.startswith("/v1/files/"):
+            b = b'{"error":{"code":"not_found","message":"no such endpoint"}}'
+            self.send_response(404); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+        fid = p.split("/v1/files/", 1)[1]
+        VUP_GETS.append((fid, self.headers.get("Authorization", "")))
+        if self.headers.get("Authorization") != "Bearer dev-vupload-key":
+            b = b'{"error":{"code":"unauthorized","message":"unknown app key"}}'
+            self.send_response(401); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+        if fid.lower() not in VUP_FILES:
+            b = b'{"error":{"code":"not_found","message":"no such file"}}'
+            self.send_response(404); self.send_header("content-type", "application/json"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b); return
+        f = dict(VUP_FILES[fid.lower()]); f.setdefault("id", fid.lower()); f.setdefault("owner", "household:200"); f.setdefault("status", "ready")
+        b = json.dumps(f).encode()
+        self.send_response(200); self.send_header("content-type", "application/json"); self.send_header("cache-control", "no-store"); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+
+def reset_vup_good():
+    VUP_FILES.clear()
+    VUP_FILES[FID1] = {"id": FID1, "owner": "household:200", "status": "ready"}
+    VUP_FILES[FID2.lower()] = {"id": FID2.lower(), "owner": "household:200", "status": "ready"}
+    VUP_GETS.clear()
+
 def write_mapping(path, entries, issuer="https://id.crowder.cloud"):
     Path(path).write_text(json.dumps({"issuer": issuer, "accounts": entries}, indent=2))
 
+vup_srv = ThreadingHTTPServer(("127.0.0.1", VUP_PORT), VupHandler)
+import threading as _vthr
+_vthr.Thread(target=vup_srv.serve_forever, daemon=True).start()
+reset_vup_good()
 try:
     pb = pgb()
     if not pb: raise RuntimeError("initdb not found")
@@ -171,9 +207,10 @@ try:
        r.returncode != 0 and not any(m == "POST" for m, _p in old_requests), (r.stderr[-500:], old_requests))
 
     # --- missing mapping stops the load; app gates closed; fixing and rerunning resets cleanly ---
-    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok")
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}")
     st0 = worker.request("GET", "/_load/status", headers={"x-loader-token": "loadtok"})
     ok("1: Worker status identifies itself and the closed state", st0.status == 200 and st0.json.get("service") == "vhub-worker" and st0.json.get("open") is False, st0.body[:200])
+    reset_vup_good()
     def load_cmd(mapping=map_full, extra=()):
         return run([PYTHON, "worker/move/load.py", "--url", worker.main, "--dump", dump, "--mapping", mapping, "--run", "run1", "--token", "loadtok", "--database-url", dburl, *extra], timeout=180)
     r = load_cmd(map_missing)
@@ -251,7 +288,7 @@ try:
     worker.stop(); worker = None
 
     # --- verification failure: corrupt D1 row before verify -> app refuses to open ---
-    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok")
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}")
     r = load_cmd(map_full, ["--no-verify"])
     ok("A: load without verify stops loaded and closed", r.returncode == 0 and worker.get("/hub/").status == 503, r.stdout + r.stderr)
     db_exec(worker, "UPDATE boards_stroke SET points = '[1,2]' WHERE id = 700")
@@ -264,7 +301,7 @@ try:
     worker.stop(); worker = None
 
     # --- Fix 2: before opening, re-export frozen Postgres and require identical hashes and sequences ---
-    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok")
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}")
     r = load_cmd(map_full, ["--no-open"])
     ok("2: load --no-open verifies D1 and leaves the app closed", r.returncode == 0 and "open skipped" in r.stdout and worker.get("/hub/").status == 503, r.stdout + r.stderr)
     psql_run("UPDATE households_household SET name = 'Changed after dump' WHERE id = 200", dburl, pb_bin)
@@ -279,6 +316,28 @@ try:
     psql_run("SELECT setval(pg_get_serial_sequence('users_user','id'), 150, true)", dburl, pb_bin)
     r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
     ok("2: matching fresh export allows open", r.returncode == 0 and "opened:" in r.stdout and worker.get("/hub/").status != 503, r.stdout + r.stderr)
+    worker.stop(); worker = None
+
+    # --- Fix 3: every photo file must exist, be ready and owned by its household in vUpload ---
+    reset_vup_good()
+    VUP_FILES[FID1] = {"id": FID1, "owner": "household:200", "status": "pending"}
+    VUP_FILES[FID2.lower()] = {"id": FID2.lower(), "owner": "household:999", "status": "ready"}
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}")
+    r = load_cmd(map_full, ["--no-open"])
+    ok("3: load --no-open reaches verified/closed with photo faults present", r.returncode == 0 and worker.get("/hub/").status == 503, r.stdout + r.stderr)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    out_all = r.stdout + r.stderr
+    ok("3: open refuses when a photo file is pending, missing or owned by another household",
+       r.returncode != 0 and "photo files are not ready" in out_all and '"photo_id": 400' in out_all and '"photo_id": 401' in out_all
+       and "not ready" in out_all and "household:999" in out_all and worker.get("/hub/").status == 503, out_all[-1200:])
+    ok("3: verification queried vUpload for both photo file ids with the app key",
+       any(f == FID1.lower() for f, _a in VUP_GETS) and any(f == FID2.lower() for f, _a in VUP_GETS), VUP_GETS)
+    VUP_FILES[FID1] = {"id": FID1, "owner": "household:200", "status": "ready"}
+    del VUP_FILES[FID2.lower()]  # old known fault: file missing in vUpload
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    ok("3: an unconfirmed known old photo fault still refuses open", r.returncode != 0 and "vUpload GET file answered HTTP 404" in (r.stdout + r.stderr), r.stderr[-500:])
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl, "--confirm-old-fault", "401"], timeout=120)
+    ok("3: confirming an old known photo fault by id allows open", r.returncode == 0 and "opened:" in r.stdout and worker.get("/hub/").status != 503, r.stdout + r.stderr)
     worker.stop(); worker = None
 
     # --- Fix 2: one REPEATABLE READ transaction spans all tables (concurrent update not seen) ---
@@ -300,6 +359,8 @@ try:
     psql_run("SELECT setval(pg_get_serial_sequence('users_user','id'), 150, true)", dburl, pb_bin)
 finally:
     if worker: worker.stop()
+    try: vup_srv.shutdown(); vup_srv.server_close()
+    except Exception: pass
     if pg_started:
         pb = pgb()
         if pb:

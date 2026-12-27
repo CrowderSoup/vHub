@@ -59,6 +59,7 @@ def main():
     ap.add_argument("--token-file", default="")
     ap.add_argument("--resolve", default="", help="connect target host:port:ip while keeping the URL host/SNI")
     ap.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""), help="frozen old Postgres URL for the re-export before opening (or DATABASE_URL)")
+    ap.add_argument("--confirm-old-fault", "--confirm-photo-fault", "--confirm-old-missing", dest="confirm_old_fault", action="append", default=[], help="confirm a known old photo fault by photo id or vUpload file id (may repeat/comma-separate)")
     ap.add_argument("--batch", type=int, default=20)
     ap.add_argument("--stop-after", type=int, default=0, help="stop after this many step calls (0 = all)")
     ap.add_argument("--verify", action="store_true", help="verify and open (default behavior)")
@@ -131,7 +132,10 @@ def main():
         print("verified; open skipped (--no-open)")
         return
     fresh_export_check(dump, args.database_url)
-    op = call(caller, token, "_load/open", {"run": args.run})
+    confirmed = []
+    for item in args.confirm_old_fault:
+        confirmed.extend(x.strip() for x in item.split(",") if x.strip())
+    op = call(caller, token, "_load/open", {"run": args.run, "confirmed": confirmed})
     if not op.get("ok"):
         print(f"open refused: {op}", file=sys.stderr)
         raise SystemExit(1)

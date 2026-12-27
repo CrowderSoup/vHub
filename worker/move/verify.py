@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--token-file", default="")
     ap.add_argument("--resolve", default="", help="connect target host:port:ip while keeping the URL host/SNI")
     ap.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""), help="frozen old Postgres URL for the re-export before opening (or DATABASE_URL)")
+    ap.add_argument("--confirm-old-fault", "--confirm-photo-fault", "--confirm-old-missing", dest="confirm_old_fault", action="append", default=[], help="confirm a known old photo fault by photo id or vUpload file id (may repeat/comma-separate)")
     ap.add_argument("--no-open", action="store_true")
     args = ap.parse_args()
     token = token_from(args)
@@ -46,7 +47,10 @@ def main():
         raise SystemExit(1)
     if not args.no_open:
         fresh_export_check(args.dump, args.database_url)
-        out = call(caller, token, "_load/open", {"run": args.run})
+        confirmed = []
+        for item in args.confirm_old_fault:
+            confirmed.extend(x.strip() for x in item.split(",") if x.strip())
+        out = call(caller, token, "_load/open", {"run": args.run, "confirmed": confirmed})
         if not out.get("ok"):
             raise SystemExit(f"open refused: {json.dumps(out, ensure_ascii=False)}")
         print(f"opened: linked={out.get('linked', 0)}")
