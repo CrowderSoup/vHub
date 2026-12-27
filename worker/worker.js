@@ -40,10 +40,32 @@ installOutboundFetch({
 						redirect: "manual",
 						signal: AbortSignal.timeout(ms),
 					});
-					const body = await res.text();
-					results[i] = { status: res.status, body, error: "" };
+					const location = res.headers.get("location") ?? "";
+					const cap = Math.max(0, Number(spec.max_bytes) || 0);
+					let body = "";
+					if (cap > 0) {
+						let total = 0;
+						const chunks = [];
+						const reader = res.body?.getReader();
+						if (reader) {
+							while (true) {
+								const { done, value } = await reader.read();
+								if (done) break;
+								total += value.byteLength;
+								if (total > cap) { try { await reader.cancel(); } catch {} return void (results[i] = { status: 0, body: "", error: "response too large", location }); }
+								chunks.push(value);
+							}
+							const all = new Uint8Array(total);
+							let off = 0;
+							for (const c of chunks) { all.set(c, off); off += c.byteLength; }
+							body = new TextDecoder().decode(all);
+						}
+					} else {
+						body = await res.text();
+					}
+					results[i] = { status: res.status, body, error: "", location };
 				} catch (e) {
-					results[i] = { status: 0, body: "", error: e?.name === "TimeoutError" ? "timed out" : String(e?.message ?? e) };
+					results[i] = { status: 0, body: "", error: e?.name === "TimeoutError" ? "timed out" : String(e?.message ?? e), location: "" };
 				}
 			}
 			async function worker() {
