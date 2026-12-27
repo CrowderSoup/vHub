@@ -25,7 +25,7 @@ INSERT INTO django_session (session_key, session_data, expire_date) VALUES
  ('{hashlib.sha256(TOKEN.encode()).hexdigest()}', '{{"user_id":1}}', '2099-01-01T00:00:00+00:00');
 INSERT INTO boards_board (id, household_id, title, revision, updated_at, sort_order) VALUES
  (1, 1, 'Board', 0, '2026-01-01T00:00:00+00:00', 0);
-INSERT INTO pair_failures (user_id, failures, expires_at) VALUES (1, 1, '1960-01-01T00:00:00+00:00');
+INSERT INTO pair_failures (user_id, failures, expires_at) VALUES (1, 1, '2026-01-01T00:00:00+00:00');
 INSERT INTO vhub_move_state (id, status, run, manifest_hash, tables_json, detail, updated_at) VALUES (1, 'open', 'test', '', '[]', '', '2026-01-01T00:00:00+00:00');
 """
 
@@ -170,7 +170,7 @@ def main():
         ok("pairing approval retry after reopen succeeds once", r2.status == 302 and len(rows("SELECT 1 FROM devices_hubdevice WHERE name='Kitchen Locked'")) == 1 and rows("SELECT status FROM devices_pairingrequest WHERE user_code=?", (code,))[0]["status"] == "approved", (r2.status, r2.body[:200], rows("SELECT * FROM devices_hubdevice")))
 
         # 3. Scheduled job held inside tidy (batch delete of expired pair_failures), close, release -> fails.
-        assert rows("SELECT 1 FROM pair_failures WHERE expires_at <= '1960-01-02'"), rows("SELECT * FROM pair_failures")
+        assert rows("SELECT 1 FROM pair_failures WHERE expires_at <= '2026-01-02'"), rows("SELECT * FROM pair_failures")
         arm("DELETE FROM pair_failures WHERE expires_at")
         t, box = thread(scheduled)
         ok("scheduled tidy paused after check before its batch delete", wait_arrived(1), hold_status())
@@ -180,10 +180,10 @@ def main():
         r = box.get("r")
         ok("held scheduled tidy fails rather than reporting success", r is not None and r.status != 200, r and (r.status, r.body[:160]))
         ok("held scheduled tidy changed no table or trigger after close", snapshot() == frozen)
-        ok("held scheduled tidy did not delete the expired row", rows("SELECT 1 FROM pair_failures WHERE expires_at <= '1960-01-02'"))
+        ok("held scheduled tidy did not delete the expired row", rows("SELECT 1 FROM pair_failures WHERE expires_at <= '2026-01-02'"))
         ro = reopen(); ok("reopen after held scheduled tidy succeeds", ro.returncode == 0 and not guard_triggers(), ro.stdout + ro.stderr)
         r2 = scheduled()
-        ok("scheduled tidy after reopen succeeds and deletes the expired row", r2.status == 200 and not rows("SELECT 1 FROM pair_failures WHERE expires_at <= '1960-01-02'"), (r2.status, r2.body[:200], rows("SELECT * FROM pair_failures")))
+        ok("scheduled tidy after reopen succeeds and deletes the expired row", r2.status == 200 and not rows("SELECT 1 FROM pair_failures WHERE expires_at <= '2026-01-02'"), (r2.status, r2.body[:200], rows("SELECT * FROM pair_failures")))
 
         # 4. Close under load: 20 writers completed a first wave, a second 20 are held in flight.
         N = 20

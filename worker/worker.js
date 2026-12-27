@@ -621,7 +621,7 @@ async function runScheduled(env, ctx, opts = {}) {
 	const failed = [];
 	for (const path of paths) {
 		try {
-			const res = await app.fetch(new Request(`${env.MAIN_ORIGIN}${path}`, { method: "POST", headers: { "x-vhub-internal": "1", "content-type": "application/json" }, body: "{}" }), env, ctx);
+			const res = await app.fetch(new Request(`${env.MAIN_ORIGIN}${path}`, { method: "POST", headers: { "x-vhub-internal": "1", "x-vhub-now": String(Math.floor((opts.nowMs ?? Date.now()) / 1000)), "content-type": "application/json" }, body: "{}" }), env, ctx);
 			if (res.status >= 500) {
 				const err = new Error(`scheduled job ${path} answered ${res.status}`);
 				console.error(`vhub timer: ${path} answered ${res.status}`);
