@@ -545,11 +545,28 @@ try:
     r = worker.request("POST", "/_dev/scheduled", body="", headers={"content-type": "application/json"})
     db_exec(worker, "ALTER TABLE pair_failures_bak RENAME TO pair_failures")
     ok("4: scheduled jobs are off while closed (would fail otherwise)", r.status == 200 and "ok" in r.body, (r.status, r.body[:200]))
-    # after close, a data change in D1 must not wake a live alarm/broadcast
+    # after close, a direct D1 write is refused by the guard trigger
+    closed_refused = False
+    try:
+        db_exec(worker, "UPDATE boards_board SET revision = 11, updated_at = '2026-06-02T00:00:00+00:00' WHERE id = 600")
+    except sqlite3.IntegrityError as e:
+        closed_refused = "app is closed" in str(e)
+    ok("4: closed app guard trigger refuses a direct D1 update", closed_refused and db_rows(worker, "SELECT revision FROM boards_board WHERE id=600")[0]["revision"] == 10, (closed_refused, db_rows(worker, "SELECT revision FROM boards_board WHERE id=600")))
+    ok("4: close put guard triggers on app tables", db_rows(worker, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name LIKE '_vhub_closed_%'")[0]["n"] >= 27)
+    # Simulate an external D1 change (guard update trigger dropped for this one check) to prove
+    # the live alarm does not broadcast while closed; then repeat close to repair the trigger.
+    db_exec(worker, 'DROP TRIGGER "_vhub_closed_upd_boards_board"')
     db_exec(worker, "UPDATE boards_board SET revision = 11, updated_at = '2026-06-02T00:00:00+00:00' WHERE id = 600")
     time.sleep(10.8)
     ok("4: live alarm is off after close (no changed event on new data)", "event: changed" not in stream.text(), stream.text()[:300])
     stream.close()
+    r = run([PYTHON, "worker/move/close.py", "--url", worker.main], env=env_tok, timeout=30)
+    ok("4: repeating close repairs a missing guard trigger", r.returncode == 0 and db_rows(worker, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name='_vhub_closed_upd_boards_board'")[0]["n"] == 1, (r.stdout, r.stderr))
+    # Put the changed row back so the back verification sees the change made inside the app.
+    closed_refused = False
+    try: db_exec(worker, "UPDATE boards_board SET updated_at = '2026-06-01T00:00:00+00:00' WHERE id = 600")
+    except sqlite3.IntegrityError as e: closed_refused = "app is closed" in str(e)
+    ok("4: repaired guard trigger refuses updates again", closed_refused, closed_refused)
     # dry-run conflict refuses and changes nothing
     r = run([PYTHON, "worker/move/back.py", "--url", worker.main, "--database-url", dburl], env=env_tok, timeout=60)
     ok("4: back dry run detects a row changed on both sides and refuses",
@@ -639,6 +656,14 @@ s=SessionStore(); s[SESSION_KEY]=str(u.pk); s[BACKEND_SESSION_KEY]="django.contr
         except Exception:
             try: os.killpg(dj_proc.pid, signal.SIGKILL)
             except Exception: pass
+    r = run([PYTHON, "worker/move/reopen.py", "--url", worker.main], env=env_tok, timeout=30)
+    st_r = worker.request("GET", "/_load/status", headers={"x-loader-token": "loadtok"})
+    reopened_page = worker.get("/hub/", headers={"cookie": "vhub_device=newpairtoken"})
+    ok("4: reopen after back opens the new app, drops guard triggers and serves state again",
+       r.returncode == 0 and "reopened: status=open" in r.stdout and st_r.status == 200 and st_r.json.get("status") == "open"
+       and db_rows(worker, "SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name LIKE '_vhub_closed_%'")[0]["n"] == 0
+       and reopened_page.status == 200 and "Secret Family Back" in reopened_page.body,
+       (r.returncode, r.stdout, r.stderr, st_r.status, st_r.body[:160], reopened_page.status, reopened_page.body[:160]))
     worker.stop(); worker = None
 
     # --- Fix 5 (deep): consistent snapshot without OFFSET skips/dupes, missing data fails, retention, restore next ids ---

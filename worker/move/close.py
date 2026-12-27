@@ -19,6 +19,8 @@ def main():
     if st != 200 or not isinstance(data, dict) or data.get("service") != "vhub-worker":
         raise SystemExit(f"refusing: not the new vHub Worker (HTTP {st}: {text[:160]!r})")
     if data.get("status") == "closed":
+        # Still call close to repair any missing guard trigger; harmless and idempotent.
+        c.json("POST", "/_load/close", headers={"x-loader-token": token}, body={})
         print("closed: already closed"); return
     st, out, text = c.json("POST", "/_load/close", headers={"x-loader-token": token}, body={})
     if st != 200 or not isinstance(out, dict) or not out.get("ok"):

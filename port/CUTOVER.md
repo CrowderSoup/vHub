@@ -114,9 +114,21 @@ The old Django server and frozen Postgres snapshot stay untouched through the wi
    LOADER_TOKEN_FILE=~/.vhub-loader-token ../.venv/bin/python move/close.py \
      --url "https://$WORKER_HOST" --resolve "$WORKER_HOST:443:$WORKER_EDGE_IP"
    ```
-   `back.py` also calls close itself first if the app is still open. Closed apps answer
-   `503`; cron jobs are skipped and `HubLive` alarms cancel; existing streams stop receiving
-   changes.
+   `back.py` also calls close itself first if the app is still open. The close route does, in one
+   atomic D1 batch, set `vhub_move_state.status = 'closed'` and create `BEFORE INSERT/UPDATE/DELETE`
+   guard triggers (`_vhub_closed_*`, raising `app is closed`) on every table except
+   `vhub_move_state` itself (listed from `sqlite_master` at close time, skipping `sqlite_*`,
+   `_cf_*`, `d1_*`), so a request that passed an earlier check cannot write after closing. Blocked
+   writes answer `503` with `Retry-After` and the same moved/closed plain-text body. Closed apps
+   answer `503`; cron jobs are skipped and `HubLive` alarms cancel; existing streams stop receiving
+   changes. Repeating `close` is harmless and repairs a missing trigger; `move/reopen.py --url ...
+   [--token-file ...]` calls `POST /_load/reopen`, which clears `closed` and drops exactly the
+   guard triggers in one batch (existing triggers untouched), idempotently. Back reads rows while
+   the triggers exist; exports/restore ignore them. Checked against D1 limits: a batch counts as one
+query; the close batch's ~82 short statements are far below the 100 KB per-statement and 30 s
+limits, and local D1 executes it atomically (a failed statement rolls back the marker/triggers).
+`dev/check_close_lock.py` proves held requests
+   (board save, pairing token write, scheduled tidy), 20-writer close under load and retries.
    **Then take vUpload back too**, before the old Django opens: vHub copies only the photo rows, the
    image bytes added after opening are in the new vUpload. Run `move/close.mjs`, then
    `move/back.mjs` (dry run, then `--apply`) in `vUpload-blood/worker`, see `MOVE.md` there, and

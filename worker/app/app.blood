@@ -43,7 +43,16 @@ pub layer Site.Live: Site needs { Db, Files, HubLive, artery.Vars, artery.Crypto
     }
 }
 
-fn dispatch(req: artery.Request) -> artery.Response needs { Db, Files, HubLive, artery.Vars, artery.Crypto, artery.Fetch, artery.RequestData } fails { artery.BindingError } {
+fn closed_response() -> artery.Response {
+    let res = artery.Response.text(503, "vHub is being moved. Try again shortly.\n")
+    res.headers.set("content-type", "text/plain; charset=utf-8")
+    res.headers.set("cache-control", "no-store")
+    res.headers.set("x-content-type-options", "nosniff")
+    res.headers.set("retry-after", "60")
+    res
+}
+
+fn dispatch_unguarded(req: artery.Request) -> artery.Response needs { Db, Files, HubLive, artery.Vars, artery.Crypto, artery.Fetch, artery.RequestData } fails { artery.BindingError } {
     let found = open_ctx(req)?
     if found is .Some(c) { return core_dispatch(c)? }
     // Unknown Host/address: never trusted for issuer/origins or redirect targets.
@@ -52,4 +61,13 @@ fn dispatch(req: artery.Request) -> artery.Response needs { Db, Files, HubLive, 
     res.headers.set("referrer-policy", "strict-origin-when-cross-origin")
     res.headers.set("x-frame-options", "DENY")
     res
+}
+
+fn dispatch(req: artery.Request) -> artery.Response needs { Db, Files, HubLive, artery.Vars, artery.Crypto, artery.Fetch, artery.RequestData } fails { artery.BindingError } {
+    return dispatch_unguarded(req) catch {
+        artery.BindingError { binding, reason } => {
+            if reason.contains("app is closed") { return closed_response() }
+            fail artery.BindingError { binding: binding.clone(), reason: reason.clone() }
+        }
+    }
 }

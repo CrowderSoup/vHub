@@ -655,9 +655,9 @@ async function moveRefusal(env, pathname) {
 		}
 	} catch (e) {
 		console.error("vhub: move gate failed:", e?.message ?? e);
-		return new Response("vHub is not ready.\n", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+		return new Response("vHub is not ready.\n", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "retry-after": "60" } });
 	}
-	return new Response("vHub is being moved. Try again shortly.\n", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
+	return new Response("vHub is being moved. Try again shortly.\n", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "retry-after": "60" } });
 }
 
 async function handle(request, env, ctx) {

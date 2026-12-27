@@ -765,16 +765,54 @@ fn end_ops(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Vars, ar
 }
 
 
-fn end_close(c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
+fn end_qident(name: str) -> str { "\"${name}\"" }
+
+fn end_close(c: Ctx) -> artery.Response needs { Db, artery.Fetch } fails { artery.BindingError } {
     let v = end_body_json(c.clone())
     let run = end_str_field(v.clone(), "run")
     let now = vsuite.iso(c.now)
     let .Some(st) = end_state()? else { return end_error(409, "no move has been started") }
-    if st.status == "closed" { return end_ok("{\"ok\":true,\"status\":\"closed\"}") }
-    if st.status != "open" { return end_error(409, "the new app is not open (status ${st.status})") }
+    if st.status != "open" && st.status != "closed" { return end_error(409, "the new app is not open (status ${st.status})") }
     if run.len() > 0 && st.run != run { return end_error(409, "run does not match the open move") }
-    let _ = Db.run("UPDATE vhub_move_state SET status = 'closed', detail = 'closed for rollback', updated_at = ? WHERE id = 1 AND run = ? AND status = 'open'", [vsuite.text(now.clone()), vsuite.text(st.run.clone())])?
+    // One atomic D1 batch: mark closed and guard every table (read from sqlite_master at close
+    // time) with BEFORE write triggers, so a request that passed an earlier check cannot write.
+    // Repeating close is harmless and repairs any missing trigger (IF NOT EXISTS).
+    let stmts: Vec<DbStmt> = []
+    if st.status == "open" {
+        stmts.push(DbStmt { sql: "UPDATE vhub_move_state SET status = 'closed', detail = 'closed for rollback', updated_at = ? WHERE id = 1 AND run = ? AND status = 'open'", params: [vsuite.text(now.clone()), vsuite.text(st.run.clone())] })
+    }
+    let rows = Db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", [])?
+    for r in rows {
+        let t = r.text("name")
+        if t == "vhub_move_state" || t.starts_with("sqlite_") || t.starts_with("_cf_") || t.starts_with("d1_") { continue }
+        let qt = end_qident(t.clone())
+        stmts.push(DbStmt { sql: "CREATE TRIGGER IF NOT EXISTS \"_vhub_closed_ins_${t}\" BEFORE INSERT ON ${qt} BEGIN SELECT RAISE(ABORT, 'app is closed'); END", params: [] })
+        stmts.push(DbStmt { sql: "CREATE TRIGGER IF NOT EXISTS \"_vhub_closed_upd_${t}\" BEFORE UPDATE ON ${qt} BEGIN SELECT RAISE(ABORT, 'app is closed'); END", params: [] })
+        stmts.push(DbStmt { sql: "CREATE TRIGGER IF NOT EXISTS \"_vhub_closed_del_${t}\" BEFORE DELETE ON ${qt} BEGIN SELECT RAISE(ABORT, 'app is closed'); END", params: [] })
+    }
+    let _ = db_batch(stmts)?
     let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", "closed"); o.text("run", st.run)
+    end_ok(o.done())
+}
+
+fn end_reopen(c: Ctx) -> artery.Response needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let run = end_str_field(v.clone(), "run")
+    let now = vsuite.iso(c.now)
+    let .Some(st) = end_state()? else { return end_error(409, "no move has been started") }
+    if st.status == "open" { return end_ok("{\"ok\":true,\"status\":\"open\",\"already\":true}") }
+    if st.status != "closed" { return end_error(409, "the new app is not closed (status ${st.status})") }
+    if run.len() > 0 && st.run != run { return end_error(409, "run does not match the closed move") }
+    let trs = Db.query("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '_vhub_closed_%' ORDER BY name", [])?
+    let stmts: Vec<DbStmt> = [
+        DbStmt { sql: "UPDATE vhub_move_state SET status = 'open', detail = '', updated_at = ? WHERE id = 1 AND run = ? AND status = 'closed'", params: [vsuite.text(now), vsuite.text(st.run.clone())] }
+    ]
+    for r in trs {
+        let tr = r.text("name")
+        stmts.push(DbStmt { sql: "DROP TRIGGER IF EXISTS ${end_qident(tr)}", params: [] })
+    }
+    let _ = db_batch(stmts)?
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", "open"); o.text("run", st.run)
     end_ok(o.done())
 }
 
@@ -842,6 +880,7 @@ pub fn end_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, 
         if c.path == "/_load/verify" { return .Some(end_verify(c.clone())?) }
         if c.path == "/_load/open" { return .Some(end_open(c.clone())?) }
         if c.path == "/_load/close" { return .Some(end_close(c.clone())?) }
+        if c.path == "/_load/reopen" { return .Some(end_reopen(c.clone())?) }
         if c.path == "/_load/back_page" { return .Some(end_back_page(c.clone())?) }
         return .Some(end_token_404())
     }

@@ -93,9 +93,10 @@ const issuer = CFG.issuer, fakePort = CFG.fakePort;
 const root = CFG.root;
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const manifest = {
-  mainModule: "worker.js",
+  mainModule: CFG.hold ? "hold_worker.js" : "worker.js",
   modules: {
     "worker.js": { type: "esm", contents: read("worker.js") },
+    ...(CFG.hold ? { "hold_worker.js": { type: "esm", contents: read("dev/hold_worker.js") } } : {}),
     "env_check.js": { type: "esm", contents: read("env_check.js") },
     "report.js": { type: "esm", contents: read("report.js") },
     "build/worker.js": { type: "esm", contents: read("build/worker.js") },
@@ -136,6 +137,7 @@ const env = {
   MAIL_FROM: { type: "text", value: "vHub <hub@email.crowder.cloud>" },
   SIGNUP_OPEN: { type: "text", value: "1" },
   DEV: { type: "text", value: "1" },
+  LOADER_TOKEN: { type: "text", value: CFG.loaderToken ?? "" },
 };
 const outbound = {
   type: "fetcher",
@@ -280,7 +282,7 @@ def set_vup_fault(server, mode):
         except FileNotFoundError: pass
 
 class Server:
-    def __init__(self, port=8790, state=None, seed_sql="", fake_port=8795, main_origin=None, old_origin="http://hub.crowdersoup.com", migrations=None):
+    def __init__(self, port=8790, state=None, seed_sql="", fake_port=8795, main_origin=None, old_origin="http://hub.crowdersoup.com", migrations=None, hold=False, loader_token=""):
         self.port = port
         self.main = main_origin or f"http://127.0.0.1:{port}"
         self.old = old_origin
@@ -292,7 +294,7 @@ class Server:
             migrations = sorted(os.path.basename(x) for x in glob.glob(os.path.join(ROOT, "migrations", "*.sql")))
         vup_root = os.path.join(CROWDER, "vUpload-blood", "worker")
         vup_migrations = sorted(glob.glob(os.path.join(vup_root, "migrations", "*.sql")))
-        cfg = {"port": port, "state": self.state, "mainOrigin": self.main, "oldOrigin": old_origin, "issuer": f"http://127.0.0.1:{port+1}", "fakePort": fake_port, "root": ROOT, "migrations": migrations, "seed": seed, "vupRoot": vup_root, "vupMigrations": vup_migrations, "vupKey": "dev-vupload-key"}
+        cfg = {"port": port, "state": self.state, "mainOrigin": self.main, "oldOrigin": old_origin, "issuer": f"http://127.0.0.1:{port+1}", "fakePort": fake_port, "root": ROOT, "migrations": migrations, "seed": seed, "vupRoot": vup_root, "vupMigrations": vup_migrations, "vupKey": "dev-vupload-key", "hold": bool(hold), "loaderToken": loader_token}
         script = os.path.join(self.state, "serve.mjs")
         open(script, "w").write(SERVE_TEMPLATE.replace("__CFG__", json.dumps(cfg)))
         self.log = open(os.path.join(self.state, "worker.log"), "w")
