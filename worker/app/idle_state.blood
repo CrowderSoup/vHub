@@ -1,0 +1,62 @@
+/// S9 idle screen state: slideshow config, visible photos in newest-first order, night from
+/// fixed night hours in the household timezone, next/open chores and recent board strokes.
+namespace vhub
+
+pub struct IdleState {
+    pub interval: i64 = 15
+    pub night: bool = false
+    pub photo_ids: Vec<i64> = []
+    pub photo_portrait: Vec<bool> = []
+    pub next_title: str = ""
+    pub open_count: i64 = 0
+    pub board_strokes: Vec<BoardStroke> = []
+    pub weather: Option<Weather> = .None
+    pub tz: str = "America/Denver"
+}
+
+pub fn idle_is_night(now: i64, tz: str, start_sec: i64, end_sec: i64) -> bool {
+    if start_sec == end_sec { return false }
+    let local = floor_mod(now + tz_offset_east(tz, now), 86400)
+    if start_sec < end_sec { return start_sec <= local && local < end_sec }
+    local >= start_sec || local < end_sec
+}
+
+fn idle_fresh_board_strokes(household_id: i64, now: i64) -> Vec<BoardStroke> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, updated_at FROM boards_board WHERE household_id = ? ORDER BY id LIMIT 1", [vsuite.int(household_id)])?
+    if rows.len() != 1 { return [] }
+    let updated = rows[0].text("updated_at")
+    let .Some(up_epoch) = iso_epoch_seconds(updated) else { return [] }
+    if up_epoch < now - 86400 { return [] }
+    visible_strokes(rows[0].int("id"))?
+}
+
+pub fn idle_load_state(c: Ctx, a: HubAccess) -> IdleState needs { Db, Files, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let h = a.household.clone()
+    let cfg = slideshow_config(h.id)?
+    let night = idle_is_night(c.now, h.timezone.clone(), cfg.night_start_sec, cfg.night_end_sec)
+    let ids: Vec<i64> = []
+    let portrait: Vec<bool> = []
+    let rows = Db.query("SELECT id, width, height FROM photos_slideshowphoto WHERE household_id = ? AND is_hidden = 0 ORDER BY created_at DESC, id DESC", [vsuite.int(h.id)])?
+    for r in rows {
+        ids.push(r.int("id")); portrait.push(r.int("height") > r.int("width"))
+    }
+    let today = hub_today_for(h.clone(), c.now)
+    let mut_chores: Vec<Chore> = []
+    let got_chores: Option<Vec<Chore>> = try { .Some(hub_chores_cached(h.clone(), today, c.now, false)?) } catch {
+        SourceError { message } => .None
+        _ => ?
+    }
+    if got_chores is .Some(cc) { mut_chores = cc }
+    let mut_next: str = ""
+    let mut_open: i64 = 0
+    for ch in mut_chores {
+        if !ch.done {
+            if mut_next.len() == 0 { mut_next = ch.title.clone() }
+            mut_open += 1
+        }
+    }
+    let strokes = idle_fresh_board_strokes(h.id, c.now)?
+    let weather = weather_for_household(h.clone(), c.now)?
+    IdleState { interval: cfg.photo_interval_seconds, night, photo_ids: ids, photo_portrait: portrait,
+        next_title: mut_next, open_count: mut_open, board_strokes: strokes, weather, tz: h.timezone.clone() }
+}

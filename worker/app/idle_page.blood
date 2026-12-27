@@ -1,0 +1,48 @@
+/// S9 idle HTML matching templates/hub/idle.html and static/hub/idle.js attributes.
+namespace vhub
+
+fn idle_esc(s: str) -> str { vsuite.html_escape(s) }
+
+pub fn idle_page_html(c: Ctx, a: HubAccess, st: IdleState) -> str {
+    let extra = "  <script src=\"/static/hub/idle.js\" defer></script>\n"
+    let s: str = page_base_head("vHub", extra, "")
+    let body_cls: str = if st.night { "idle is-night" } else { "idle" }
+    s.push("<body class=\"${body_cls}\" hx-headers='{\"X-CSRFToken\": \"${idle_esc(c.csrf)}\"}'>\n")
+    let night_str: str = if st.night { "1" } else { "0" }
+    s.push("<div class=\"idle-screen\" data-home=\"/hub/\" data-interval=\"${st.interval}\" data-night=\"${night_str}\" data-tz=\"${idle_esc(st.tz.clone())}\">\n")
+    if !st.night {
+        s.push("  <div class=\"slides\" data-slides>\n")
+        if st.board_strokes.len() > 0 {
+            let label = "The board"
+            s.push("    <div class=\"board-slide is-on\"><div class=\"board-slide-card\">${board_svg(st.board_strokes.clone(), 0, label)}</div></div>\n")
+        }
+        for i in 0..st.photo_ids.len() {
+            let pid = st.photo_ids[i]
+            let port: str = if st.photo_portrait[i] { "portrait" } else { "" }
+            let first_on: str = if i == 0 && st.board_strokes.len() == 0 { " is-on" } else { "" }
+            let src_attr: str = if i == 0 { " src=\"/photos/${pid}.webp\"" } else { "" }
+            s.push("    <img data-src=\"/photos/${pid}.webp\" alt=\"\" decoding=\"async\" class=\"${port}${first_on}\"${src_attr}>\n")
+        }
+        s.push("  </div>\n")
+    }
+    s.push("  <div class=\"idle-info\">\n    <div class=\"idle-main\">\n")
+    s.push("      <div class=\"idle-clock\" data-clock>${clock_time(c.now, st.tz.clone())}</div>\n")
+    s.push("      <div class=\"idle-date\" data-date>${clock_date(c.now, st.tz.clone())}</div>\n")
+    if st.next_title.len() > 0 && !st.night {
+        let more: str = if st.open_count > 1 { " <span>+${st.open_count - 1} more</span>" } else { "" }
+        s.push("      <div class=\"idle-next\">Next up: ${idle_esc(st.next_title.clone())}${more}</div>\n")
+    }
+    if st.photo_ids.len() == 0 && st.board_strokes.len() == 0 && !st.night {
+        s.push("      <div class=\"idle-hint\">Add photos for the slideshow from vHub on your phone.</div>\n")
+    }
+    s.push("    </div>\n")
+    if st.weather is .Some(w) {
+        let words: str = if w.words.len() > 0 { "${idle_esc(w.words.clone())} · " } else { "" }
+        s.push("    <div class=\"idle-weather\" data-weather>\n")
+        s.push("      <span class=\"wx-icon\" aria-hidden=\"true\">${idle_esc(w.icon.clone())}</span>\n")
+        s.push("      <span><span class=\"wx-temp\">${w.temp}°</span><small>${words}H ${w.high}° L ${w.low}°</small></span>\n")
+        s.push("    </div>\n")
+    }
+    s.push("  </div>\n</div>\n</body>\n</html>")
+    s
+}
