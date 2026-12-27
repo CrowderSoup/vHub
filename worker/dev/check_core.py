@@ -328,6 +328,57 @@ INSERT INTO households_householdinvite (id, household_id, display_name, email, r
            (rf.status, fresh_user, db_one(wunv, "SELECT accepted_at FROM households_householdinvite WHERE token = 'invite-fresh'")))
     finally: wunv.stop()
 
+    # --- Fix 5: production refuses fixture/missing tokens; no unsafe config defaults ------------
+    def node_cfg(extra):
+        env = os.environ.copy()
+        for k in ["VHUB_DEV", "HUB_SOURCE", "VHUB_SIGNUP_OPEN", "VHUB_MAIN_ORIGIN", "VHUB_OLD_ORIGIN", "VHUB_ISSUER"]:
+            env.pop(k, None)
+        env.update(extra)
+        return subprocess.run(["node", "--input-type=module", "-e",
+            "import cfg from './cloudflare.config.ts'; console.log(JSON.stringify({HUB_SOURCE: cfg.worker.env.HUB_SOURCE, SIGNUP_OPEN: cfg.worker.env.SIGNUP_OPEN}))"],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+    rc1 = node_cfg({})
+    ok("fix5: production config refuses a missing HUB_SOURCE", rc1.returncode != 0 and "HUB_SOURCE" in (rc1.stdout + rc1.stderr), (rc1.returncode, rc1.stdout, rc1.stderr))
+    rc2 = node_cfg({"HUB_SOURCE": "fixture"})
+    ok("fix5: production config refuses HUB_SOURCE=fixture", rc2.returncode != 0 and "HUB_SOURCE" in (rc2.stdout + rc2.stderr), (rc2.returncode, rc2.stderr))
+    rc3 = node_cfg({"HUB_SOURCE": "live"})
+    try: c3 = json.loads(rc3.stdout.strip().splitlines()[-1]) if rc3.returncode == 0 else {}
+    except Exception: c3 = {}
+    ok("fix5: production config requires live, defaults sign-up closed",
+       rc3.returncode == 0 and c3.get("HUB_SOURCE", {}).get("value") == "live" and c3.get("SIGNUP_OPEN", {}).get("value") == "0",
+       (rc3.returncode, rc3.stdout, rc3.stderr))
+    rc4 = node_cfg({"HUB_SOURCE": "live", "VHUB_SIGNUP_OPEN": "1"})
+    try: c4 = json.loads(rc4.stdout.strip().splitlines()[-1]) if rc4.returncode == 0 else {}
+    except Exception: c4 = {}
+    ok("fix5: explicit VHUB_SIGNUP_OPEN=1 is respected in production", rc4.returncode == 0 and c4.get("SIGNUP_OPEN", {}).get("value") == "1", (rc4.returncode, rc4.stdout, rc4.stderr))
+    rcd = node_cfg({"VHUB_DEV": "1"})
+    try: cd = json.loads(rcd.stdout.strip().splitlines()[-1]) if rcd.returncode == 0 else {}
+    except Exception: cd = {}
+    ok("fix5: development keeps fixture and open sign-up defaults", rcd.returncode == 0 and cd.get("HUB_SOURCE", {}).get("value") == "fixture" and cd.get("SIGNUP_OPEN", {}).get("value") == "1", (rcd.returncode, rcd.stdout, rcd.stderr))
+
+    def serve_refuses(extra):
+        st = tempfile.mkdtemp(prefix="vhub-refuse-", dir="/tmp/opencode")
+        args = ["node", os.path.join(ROOT, "dev", "serve.mjs"), "--port", "8898", "--state", st, "--dev", "0"] + extra
+        try:
+            return subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=12)
+        except subprocess.TimeoutExpired as e:
+            return e
+        finally:
+            shutil.rmtree(st, ignore_errors=True)
+    rr1 = serve_refuses(["--hub-source", "fixture", "--vtodo-url", "https://vtodo.example", "--vtodo-token", "t", "--vjournal-url", "https://vjournal.example", "--vjournal-token", "t"])
+    ok("fix5: non-development server refuses to start on fixture", not isinstance(rr1, subprocess.TimeoutExpired) and rr1.returncode != 0 and "HUB_SOURCE must be live" in (rr1.stdout + rr1.stderr), getattr(rr1, "stderr", rr1))
+    rr2 = serve_refuses(["--hub-source", "live", "--vtodo-url", "https://vtodo.example", "--vjournal-url", "https://vjournal.example"])
+    out2 = "" if isinstance(rr2, subprocess.TimeoutExpired) else rr2.stdout + rr2.stderr
+    ok("fix5: non-development server refuses to start without both API tokens",
+       not isinstance(rr2, subprocess.TimeoutExpired) and rr2.returncode != 0 and "VTODO_API_TOKEN" in out2 and "VJOURNAL_API_TOKEN" in out2, out2)
+    wprod = Server(port=int(os.environ.get("VHUB_CHECK_PORT9", "8797")), issuer=idp.issuer, hub_source="live",
+                   vtodo_url="https://vtodo.example", vtodo_token="test-vtodo", vjournal_url="https://vjournal.example", vjournal_token="test-vjournal",
+                   extra={"dev": "0"})
+    try:
+        r = Client(wprod).get("/healthz")
+        ok("fix5: non-development server starts with live source and both tokens", r.status == 200, r)
+    finally: wprod.stop()
+
     # --- production-shaped old links (pocketid/google), household lat/lon, time from Worker -----------------
     prod_seed = """
 INSERT INTO households_household (id, name, slug, timezone, vtodo_workspace_id, latitude, longitude, place_name, created_at) VALUES (5, 'Home', 'home', 'America/Denver', 2, 39.7392, -104.9903, 'Denver', '2026-01-01T00:00:00+00:00');

@@ -6,6 +6,7 @@ import { installOutboundFetch } from "./vendor/vsuite/js/fetch.mjs";
 import qrcode from "./vendor/qrcode.mjs";
 import { handlePhotoMultipart } from "./photo_prep.js";
 import { openSse } from "./vendor/vsuite/js/sse.mjs";
+import { configProblems } from "./env_check.js";
 export { HubLive } from "./build/worker.js";
 
 // Outbound fetch: common safe wrapper (no redirects, bounded time), plus two internal
@@ -202,8 +203,25 @@ function cleanHeaders(headers) {
 	return h;
 }
 
+let lastConfigError = "";
+function configRefusal(env, where) {
+	const problems = configProblems(env);
+	if (problems.length === 0) return null;
+	const msg = problems.join("; ");
+	if (msg !== lastConfigError) {
+		lastConfigError = msg;
+		console.error(`vhub: refusing to serve (${where}): ${msg}`);
+	}
+	return new Response("vHub is not configured.\n", {
+		status: 500,
+		headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" },
+	});
+}
+
 async function handle(request, env, ctx) {
 	envSingleton = env;
+	const refused = configRefusal(env, "request");
+	if (refused) return refused;
 	const url = new URL(request.url);
 	if (url.pathname.startsWith("/static/")) return staticFile(request, url.pathname.slice(8));
 	if (env.MAIN_ORIGIN.startsWith("https://") && url.protocol === "http:") {
@@ -293,6 +311,11 @@ export default {
 	},
 	async scheduled(event, env, ctx) {
 		envSingleton = env;
+		const problems = configProblems(env);
+		if (problems.length) {
+			console.error(`vhub: refusing scheduled work: ${problems.join("; ")}`);
+			throw new Error(`vHub is not configured: ${problems.join("; ")}`);
+		}
 		const paths = ["/__internal/core/tidy", "/__internal/src/refresh", "/__internal/vup/sweep"];
 		for (const path of paths) {
 			try {

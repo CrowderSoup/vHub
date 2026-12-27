@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Miniflare } from "miniflare";
+import { configProblems } from "../env_check.js";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback = "") => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
@@ -18,18 +19,29 @@ const dev = opt("--dev", "1") === "1";
 const clientId = opt("--client-id", "vhub");
 const clientSecret = opt("--client-secret", "dev-secret");
 const signingKey = opt("--signing-key", "ZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYnl0ZXMhISE=");
-const signupOpen = opt("--signup-open", "1");
+const signupOpen = opt("--signup-open", dev ? "1" : "0");
 const vtodoUrl = opt("--vtodo-url", process.env.VTODO_API_URL || "");
 const vtodoToken = opt("--vtodo-token", process.env.VTODO_API_TOKEN || "");
 const vjournalUrl = opt("--vjournal-url", process.env.VJOURNAL_API_URL || "");
 const vjournalToken = opt("--vjournal-token", process.env.VJOURNAL_API_TOKEN || "");
-const hubSource = opt("--hub-source", process.env.HUB_SOURCE || "fixture");
+const hubSource = opt("--hub-source", process.env.HUB_SOURCE || (dev ? "fixture" : ""));
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const configIssues = configProblems({
+	DEV: dev ? "1" : "0", HUB_SOURCE: hubSource, VTODO_API_URL: vtodoUrl, VTODO_API_TOKEN: vtodoToken,
+	VJOURNAL_API_URL: vjournalUrl, VJOURNAL_API_TOKEN: vjournalToken, SIGNING_KEY: signingKey,
+	ISSUER: issuer, OIDC_CLIENT_ID: clientId, OIDC_CLIENT_SECRET: clientSecret,
+	MAIN_ORIGIN: mainOrigin, OLD_ORIGIN: oldOrigin, SIGNUP_OPEN: signupOpen,
+});
+if (configIssues.length) {
+	console.error(`vhub: refusing to start: ${configIssues.join("; ")}`);
+	process.exit(1);
+}
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const manifest = {
 	mainModule: "worker.js",
 	modules: {
 		"worker.js": { type: "esm", contents: read("worker.js") },
+		"env_check.js": { type: "esm", contents: read("env_check.js") },
 		"photo_prep.js": { type: "esm", contents: read("photo_prep.js") },
 		"build/worker.js": { type: "esm", contents: read("build/worker.js") },
 		"build/shim.mjs": { type: "esm", contents: read("build/shim.mjs") },

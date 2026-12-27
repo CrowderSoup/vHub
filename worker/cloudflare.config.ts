@@ -5,6 +5,10 @@ const dev = process.env.VHUB_DEV === "1";
 const main = process.env.VHUB_MAIN_ORIGIN || (dev ? "http://localhost:8790" : "https://hub.crowder.cloud");
 const old = process.env.VHUB_OLD_ORIGIN || (dev ? "http://localhost:8790" : "https://hub.crowdersoup.com");
 const issuer = process.env.VHUB_ISSUER || (dev ? "http://localhost:8791" : "https://id.crowder.cloud");
+const hubSource = process.env.HUB_SOURCE || (dev ? "fixture" : "");
+const signupOpen = process.env.VHUB_SIGNUP_OPEN ?? (dev ? "1" : "0");
+if (!dev && hubSource !== "live") throw new Error("HUB_SOURCE must be live outside development");
+if (signupOpen !== "0" && signupOpen !== "1") throw new Error("VHUB_SIGNUP_OPEN must be 0 or 1");
 
 export default defineConfig({
 	worker: {
@@ -29,8 +33,8 @@ export default defineConfig({
 			SIGNING_KEY: bindings.secret(),
 			RESEND_KEY: bindings.secret(),
 			MAIL_FROM: bindings.text(process.env.VHUB_MAIL_FROM || "vHub <hub@email.crowder.cloud>"),
-			SIGNUP_OPEN: bindings.text(process.env.VHUB_SIGNUP_OPEN || "1"),
-			HUB_SOURCE: bindings.text(process.env.HUB_SOURCE || "fixture"),
+			SIGNUP_OPEN: bindings.text(signupOpen),
+			HUB_SOURCE: bindings.text(hubSource),
 			VTODO_API_URL: bindings.text(process.env.VTODO_API_URL || "https://vtodo.crowdersoup.com"),
 			VTODO_API_TOKEN: bindings.secret(),
 			VJOURNAL_API_URL: bindings.text(process.env.VJOURNAL_API_URL || "https://vjournal.crowdersoup.com"),
