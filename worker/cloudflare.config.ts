@@ -44,6 +44,7 @@ export default defineConfig({
 			SENTRY_RELEASE: bindings.text(process.env.SENTRY_RELEASE || ""),
 			LOADER_TOKEN: bindings.secret(),
 			EXPORT_TOKEN: bindings.secret(),
+			OPS_KEY: bindings.secret(),
 			...(dev ? {
 				DEV: bindings.text("1"),
 				VHUB_MAIL_KEPT: bindings.text("1"),
@@ -53,6 +54,7 @@ export default defineConfig({
 				SENTRY_DSN: bindings.text(process.env.SENTRY_DSN || ""),
 				LOADER_TOKEN: bindings.text(process.env.LOADER_TOKEN || ""),
 				EXPORT_TOKEN: bindings.text(process.env.EXPORT_TOKEN || ""),
+				OPS_KEY: bindings.text(process.env.OPS_KEY || ""),
 				FIXED_NOW: bindings.text(process.env.FIXED_NOW || ""),
 				VTODO_API_TOKEN: bindings.text(process.env.VTODO_API_TOKEN || ""),
 				VJOURNAL_API_TOKEN: bindings.text(process.env.VJOURNAL_API_TOKEN || ""),

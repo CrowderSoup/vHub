@@ -135,7 +135,7 @@ pub fn core_dispatch(c: Ctx) -> artery.Response needs { Db, Files, HubLive, arte
     }
     // Unsafe methods need the double-submit CSRF cookie and token (Django CsrfViewMiddleware).
     // Internal scheduled calls are marked by worker.js after it strips incoming x-vhub-* headers.
-    let internal = (c.path.starts_with("/__internal/") && (c.req.header("x-vhub-internal") ?? "") == "1") || c.path.starts_with("/_load/") || c.path.starts_with("/_export/")
+    let internal = (c.path.starts_with("/__internal/") && (c.req.header("x-vhub-internal") ?? "") == "1") || c.path.starts_with("/_load/") || c.path.starts_with("/_export/") || c.path.starts_with("/_ops/")
     if !internal && !(c.method == "GET" || c.method == "HEAD" || c.method == "OPTIONS") {
         if !vsuite.csrf_ok(c.req.clone(), c.origin.clone()) { return finish_response(c, vsuite.csrf_forbidden()) }
     }

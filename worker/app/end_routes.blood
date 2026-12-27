@@ -618,6 +618,116 @@ fn end_export_page(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Cr
     end_ok(o.done())
 }
 
+
+fn end_ops_json_rows(rows: Vec<artery.Row>, fields: Vec<str>) -> str {
+    let parts: Vec<str> = []
+    for r in rows.clone() {
+        let o = vsuite.Obj.new()
+        for f in fields.clone() {
+            let val = r.get(f.clone())
+            match val {
+                artery.Value.Null => o.raw(f, "null"),
+                artery.Value.Int { value } => o.int(f, value),
+                artery.Value.Real { value } => o.raw(f, "$value"),
+                artery.Value.Text { value } => o.text(f, value),
+                _ => o.raw(f, "null"),
+            }
+        }
+        parts.push(o.done())
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn end_ops_reply(ok: bool, status: u16, extra: str) -> artery.Response {
+    let o = vsuite.Obj.new(); o.bool("ok", ok)
+    let mut_body: str = o.done()
+    if extra.len() > 0 {
+        let trimmed = mut_body.trim()
+        let cut = trimmed.len() - 1
+        mut_body = "${trimmed[0..cut]},${extra}}"
+    }
+    end_json(status, mut_body)
+}
+
+fn end_ops(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Vars, artery.Fetch } fails { artery.BindingError } {
+    let v = end_body_json(c.clone())
+    let op = end_str_field(v.clone(), "op")
+    let now = vsuite.iso(c.now)
+    if op == "list-users" {
+        let rows = Db.query("SELECT u.id, u.username, u.email, u.is_active, s.provider, s.uid FROM users_user u LEFT JOIN socialaccount_socialaccount s ON s.user_id = u.id ORDER BY u.id, s.id", [])?
+        let arr = end_ops_json_rows(rows, ["id", "username", "email", "is_active", "provider", "uid"])
+        return end_ops_reply(true, 200, "\"users\":${arr}")
+    }
+    if op == "list-households" {
+        let rows = Db.query("SELECT h.id, h.name, h.slug, h.timezone, h.vtodo_workspace_id, (SELECT COUNT(*) FROM households_householdmember m WHERE m.household_id = h.id) AS members, (SELECT COUNT(*) FROM devices_hubdevice d WHERE d.household_id = h.id AND d.revoked_at IS NULL) AS devices, (SELECT COUNT(*) FROM households_householdinvite i WHERE i.household_id = h.id AND i.accepted_at IS NULL AND i.expires_at > ?) AS open_invites FROM households_household h ORDER BY h.id", [vsuite.text(now.clone())])?
+        let arr = end_ops_json_rows(rows, ["id", "name", "slug", "timezone", "vtodo_workspace_id", "members", "devices", "open_invites"])
+        return end_ops_reply(true, 200, "\"households\":${arr}")
+    }
+    if op == "list-members" {
+        let hid = end_i64_field(v.clone(), "household_id")
+        let rows = Db.query("SELECT m.id, m.household_id, m.display_name, m.role, m.user_id, COALESCE(u.email, '') AS email, COALESCE(u.username, '') AS username FROM households_householdmember m LEFT JOIN users_user u ON u.id = m.user_id WHERE m.household_id = ? ORDER BY m.sort_order, m.id", [vsuite.int(hid)])?
+        let arr = end_ops_json_rows(rows, ["id", "household_id", "display_name", "role", "user_id", "email", "username"])
+        return end_ops_reply(true, 200, "\"members\":${arr}")
+    }
+    if op == "list-devices" {
+        let hid = end_i64_field(v.clone(), "household_id")
+        let rows: Vec<artery.Row> = if hid > 0 {
+            Db.query("SELECT id, household_id, name, approved_by_id, approved_at, last_seen_at, revoked_at FROM devices_hubdevice WHERE household_id = ? ORDER BY id", [vsuite.int(hid)])?
+        } else {
+            Db.query("SELECT id, household_id, name, approved_by_id, approved_at, last_seen_at, revoked_at FROM devices_hubdevice ORDER BY id", [])?
+        }
+        let arr = end_ops_json_rows(rows, ["id", "household_id", "name", "approved_by_id", "approved_at", "last_seen_at", "revoked_at"])
+        return end_ops_reply(true, 200, "\"devices\":${arr}")
+    }
+    if op == "list-invites" {
+        let hid = end_i64_field(v.clone(), "household_id")
+        let rows: Vec<artery.Row> = if hid > 0 {
+            Db.query("SELECT id, household_id, email, role, created_at, expires_at, emailed_at, accepted_at FROM households_householdinvite WHERE household_id = ? ORDER BY id", [vsuite.int(hid)])?
+        } else {
+            Db.query("SELECT id, household_id, email, role, created_at, expires_at, emailed_at, accepted_at FROM households_householdinvite ORDER BY id", [])?
+        }
+        let arr = end_ops_json_rows(rows, ["id", "household_id", "email", "role", "created_at", "expires_at", "emailed_at", "accepted_at"])
+        return end_ops_reply(true, 200, "\"invites\":${arr}")
+    }
+    if op == "link-account" {
+        let uid = end_i64_field(v.clone(), "user_id")
+        let sub = end_str_field(v.clone(), "sub")
+        let mut_issuer = end_str_field(v.clone(), "issuer")
+        if mut_issuer.len() == 0 { mut_issuer = artery.Vars.get("ISSUER") ?? "" }
+        if uid <= 0 || sub.len() == 0 || mut_issuer.len() == 0 { return end_error(400, "user_id, sub and issuer are required") }
+        let urows = Db.query("SELECT 1 AS y FROM users_user WHERE id = ?", [vsuite.int(uid)])?
+        if urows.len() == 0 { return end_error(404, "no such user") }
+        let conflict = Db.query("SELECT 1 AS y FROM socialaccount_socialaccount WHERE provider = ? AND (uid = ? OR user_id = ?)", [vsuite.text(mut_issuer.clone()), vsuite.text(sub.clone()), vsuite.int(uid)])?
+        if conflict.len() > 0 { return end_error(409, "that Antigen sub or account already has a link at this issuer") }
+        let insert = Db.run("INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES (?, ?, ?, ?, '{}', ?)", [vsuite.text(mut_issuer.clone()), vsuite.text(sub.clone()), vsuite.text(now.clone()), vsuite.text(now.clone()), vsuite.int(uid)])?
+        if insert.changes != 1 { return end_error(409, "link was not created") }
+        return end_ops_reply(true, 200, "\"user_id\":${uid},\"issuer\":${vsuite.quoted(mut_issuer)},\"sub\":${vsuite.quoted(sub)}")
+    }
+    if op == "unlink-account" {
+        let uid = end_i64_field(v.clone(), "user_id")
+        let mut_issuer = end_str_field(v.clone(), "issuer")
+        if mut_issuer.len() == 0 { mut_issuer = artery.Vars.get("ISSUER") ?? "" }
+        if uid <= 0 || mut_issuer.len() == 0 { return end_error(400, "user_id and issuer are required") }
+        let del = Db.run("DELETE FROM socialaccount_socialaccount WHERE user_id = ? AND provider = ?", [vsuite.int(uid), vsuite.text(mut_issuer)])?
+        return end_ops_reply(true, 200, "\"deleted\":${del.changes}")
+    }
+    if op == "revoke-device" {
+        let did = end_i64_field(v.clone(), "device_id")
+        if did <= 0 { return end_error(400, "device_id is required") }
+        let upd = Db.run("UPDATE devices_hubdevice SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", [vsuite.text(now.clone()), vsuite.int(did)])?
+        if upd.changes != 1 { return end_error(404, "no active device with that id") }
+        return end_ops_reply(true, 200, "\"revoked\":1")
+    }
+    if op == "revoke-invite" {
+        let iid = end_i64_field(v.clone(), "invite_id")
+        if iid <= 0 { return end_error(400, "invite_id is required") }
+        let del = Db.run("DELETE FROM households_householdinvite WHERE id = ? AND accepted_at IS NULL", [vsuite.int(iid)])?
+        if del.changes != 1 { return end_error(404, "no open invite with that id") }
+        return end_ops_reply(true, 200, "\"revoked\":1")
+    }
+    end_error(400, "unknown op")
+}
+
 pub fn end_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
     if c.path.starts_with("/_load/") {
         if !end_token_ok("x-loader-token", "LOADER_TOKEN", c.clone())? { return .Some(end_token_404()) }
@@ -631,6 +741,11 @@ pub fn end_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, 
         if c.path == "/_load/verify" { return .Some(end_verify(c.clone())?) }
         if c.path == "/_load/open" { return .Some(end_open(c.clone())?) }
         return .Some(end_token_404())
+    }
+    if c.path == "/_ops/action" {
+        if !end_token_ok("x-ops-key", "OPS_KEY", c.clone())? { return .Some(end_token_404()) }
+        if c.method != "POST" { return .Some(end_error(405, "method not allowed")) }
+        return .Some(end_ops(c.clone())?)
     }
     if c.path == "/_export/page" || c.path == "/_export" {
         if !end_token_ok("x-export-token", "EXPORT_TOKEN", c.clone())? { return .Some(end_token_404()) }

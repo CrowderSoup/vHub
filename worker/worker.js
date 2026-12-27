@@ -272,7 +272,7 @@ async function runScheduled(env, ctx) {
 
 let moveOpenSeen = false;
 async function moveRefusal(env, pathname) {
-	if (pathname === "/healthz" || pathname.startsWith("/static/") || pathname.startsWith("/_load/") || pathname.startsWith("/_export/") || pathname.startsWith("/__internal/")) return null;
+	if (pathname === "/healthz" || pathname.startsWith("/static/") || pathname.startsWith("/_load/") || pathname.startsWith("/_export/") || pathname.startsWith("/_ops/") || pathname.startsWith("/__internal/")) return null;
 	if (moveOpenSeen) return null;
 	try {
 		const row = await env.DB.prepare("SELECT status FROM vhub_move_state WHERE id = 1").first();
