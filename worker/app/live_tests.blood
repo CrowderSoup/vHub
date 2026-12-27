@@ -1,0 +1,7 @@
+namespace vhub
+
+test "live fingerprint input sorting is deterministic" {
+    let sorted = live_sorted_strings(["b", "a", "c", "a"])
+    assert sorted == ["a", "a", "b", "c"]
+    assert live_sorted_strings([]) == []
+}

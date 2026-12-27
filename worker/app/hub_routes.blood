@@ -143,7 +143,7 @@ fn hub_list_detail(c: Ctx, a: HubAccess, list_id: str) -> artery.Response needs 
     hub_screen_ctx(c, a, main, theme, light, weather, idle_after, undo_seconds, "", "list", "${current.title} · vHub", "Lists")
 }
 
-fn hub_add_item(c: Ctx, a: HubAccess, list_id: str) -> artery.Response needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+fn hub_add_item(c: Ctx, a: HubAccess, list_id: str) -> artery.Response needs { Db, Files, HubLive, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
     if c.method != "POST" { return hub_405("POST") }
     let h = a.household.clone()
     let raw_text = hub_form_param(c.clone(), "text") ?? ""
@@ -171,6 +171,9 @@ fn hub_add_item(c: Ctx, a: HubAccess, list_id: str) -> artery.Response needs { D
                 SourceError { message } => { mut_error = "That didn't save. Try again.".clone(); .None }
                 _ => ?
             }
+            if add_res is .Some(_) {
+                let _ = live_notify_household(h.id, c.now)?
+            }
             let _ = add_res
             let _ = forget_reads(h.id, c.now)?
             let fresh_opt: Option<Vec<HubList>> = try { .Some(hub_visible_lists(h.clone(), c.now, true)?) } catch {
@@ -192,7 +195,7 @@ fn hub_add_item(c: Ctx, a: HubAccess, list_id: str) -> artery.Response needs { D
     html_response(200, html)
 }
 
-fn hub_complete_chore(c: Ctx, a: HubAccess, task_id: i64) -> artery.Response needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+fn hub_complete_chore(c: Ctx, a: HubAccess, task_id: i64) -> artery.Response needs { Db, Files, HubLive, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
     if c.method != "POST" { return hub_405("POST") }
     let h = a.household.clone()
     let today = hub_today_for(h.clone(), c.now)
@@ -216,6 +219,9 @@ fn hub_complete_chore(c: Ctx, a: HubAccess, task_id: i64) -> artery.Response nee
         _ => ?
     }
     let _ = done_opt
+    if done_opt is .Some(_) && !mut_failed {
+        let _ = live_notify_household(h.id, c.now)?
+    }
     let _ = forget_reads(h.id, c.now)?
     if mut_failed {
         let res = artery.Response.text(502, "vTodo didn't take it. Try again.")
@@ -225,7 +231,7 @@ fn hub_complete_chore(c: Ctx, a: HubAccess, task_id: i64) -> artery.Response nee
     hub_no_content()
 }
 
-pub fn hub_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+pub fn hub_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, HubLive, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
     let path = c.path.clone()
     let is_home = path == "/hub/"
     let is_week = path == "/hub/week/"

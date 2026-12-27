@@ -5,6 +5,7 @@ import { files } from "./build/static.js";
 import { installOutboundFetch } from "./vendor/vsuite/js/fetch.mjs";
 import qrcode from "./vendor/qrcode.mjs";
 import { handlePhotoMultipart } from "./photo_prep.js";
+import { openSse } from "./vendor/vsuite/js/sse.mjs";
 export { HubLive } from "./build/worker.js";
 
 // Outbound fetch: common safe wrapper (no redirects, bounded time), plus two internal
@@ -202,8 +203,37 @@ async function handle(request, env, ctx) {
 	headers.set("x-vhub-now", String(Math.floor(Date.now() / 1000)));
 	let response;
 	try {
+		if (!response && request.method === "GET" && url.pathname === "/hub/events") {
+			// SSE: Blood checks hub_access on the real request cookies/origin; this Worker
+			// streams from the per-household Durable Object via a hibernating WebSocket.
+			const authUrl = new URL("/__internal/live/auth", request.url);
+			const ah = new Headers(headers);
+			ah.set("x-vhub-internal", "1");
+			const authRes = await app.fetch(new Request(authUrl.href, { method: "GET", headers: ah }), env, ctx);
+			if (authRes.status !== 200) {
+				response = authRes;
+			} else {
+				let hid = 0;
+				try { hid = Number((await authRes.json()).household ?? 0); } catch {}
+				const ns = env.LIVE ?? ctx.exports?.HubLive;
+				if (!ns || !hid) {
+					response = new Response("live updates aren't available\n", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+				} else {
+					const objName = `household:${hid}`;
+					const stub = ns.get(ns.idFromName(objName));
+					const devBeat = env.DEV === "1" ? Number(url.searchParams.get("heartbeat_ms") ?? 0) : 0;
+					const devMax = env.DEV === "1" ? Number(url.searchParams.get("max_ms") ?? 0) : 0;
+					const sse = await openSse(request, stub, { name: objName, channel: objName, sseEvent: "changed",
+						heartbeatMs: devBeat > 0 ? devBeat : 10000, maxMs: devMax > 0 ? devMax : 30 * 60 * 1000, retryMs: 5000 });
+					const oh = new Headers(sse.headers);
+					oh.set("cache-control", "no-cache");
+					oh.set("x-accel-buffering", "no");
+					response = new Response(sse.body, { status: sse.status, headers: oh });
+				}
+			}
+		}
 		// Photo uploads stream multipart in photo_prep.js before any whole-body buffering.
-		if (request.method === "POST" && url.pathname.startsWith("/photos/")) {
+		if (!response && request.method === "POST" && url.pathname.startsWith("/photos/")) {
 			const prepared = await handlePhotoMultipart(request, env, ctx, app, MAX_BODY);
 			if (prepared) response = prepared;
 		}
