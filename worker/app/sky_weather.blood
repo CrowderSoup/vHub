@@ -180,7 +180,7 @@ fn parse_weather_entry(text: str) -> Option<(Option<Weather>, i64, i64)> {
     .Some((value, fresh, keep))
 }
 
-fn cache_get(key: str) -> Option<(Option<Weather>, i64, i64)> needs { Files } {
+fn sky_cache_get(key: str) -> Option<(Option<Weather>, i64, i64)> needs { Files } {
     let obj = try { Files.get(key)? } catch { artery.BindingError { .. } => return .None }
     match obj {
         .Some(o) => parse_weather_entry(o.text()),
@@ -188,7 +188,7 @@ fn cache_get(key: str) -> Option<(Option<Weather>, i64, i64)> needs { Files } {
     }
 }
 
-fn cache_put(key: str, w: Option<Weather>, fresh_until: i64, keep_until: i64) needs { Files } {
+fn sky_cache_put(key: str, w: Option<Weather>, fresh_until: i64, keep_until: i64) needs { Files } {
     let body: Vec<u8> = std.bytes.of_str(weather_entry_json(w, fresh_until, keep_until))
     let _ = try { Files.put(key, body, "application/json")? } catch { artery.BindingError { .. } => return }
 }
@@ -196,10 +196,10 @@ fn cache_put(key: str, w: Option<Weather>, fresh_until: i64, keep_until: i64) ne
 fn load_weather(key: str, lat: f64, lon: f64, tz: str, fahrenheit: bool, now: i64) -> Option<Weather> needs { Files, artery.Fetch } {
     let got = fetch_weather(lat.clone(), lon.clone(), tz.clone(), fahrenheit, now)
     if got is .Some(w) {
-        cache_put(key.clone(), .Some(w.clone()), now + WEATHER_FRESH, now + WEATHER_KEEP)
+        sky_cache_put(key.clone(), .Some(w.clone()), now + WEATHER_FRESH, now + WEATHER_KEEP)
         return .Some(w)
     }
-    let old = cache_get(key.clone())
+    let old = sky_cache_get(key.clone())
     let mut_keep: i64 = 0
     let mut_value: Option<Weather> = .None
     if old is .Some(e) {
@@ -207,10 +207,10 @@ fn load_weather(key: str, lat: f64, lon: f64, tz: str, fahrenheit: bool, now: i6
         if e.0 is .Some(w) && now < e.2 { mut_value = .Some(w) }
     }
     if mut_value is .Some(w) {
-        cache_put(key.clone(), .Some(w.clone()), now + WEATHER_FAIL, mut_keep)
+        sky_cache_put(key.clone(), .Some(w.clone()), now + WEATHER_FAIL, mut_keep)
         return .Some(w)
     }
-    cache_put(key.clone(), .None, now + WEATHER_FAIL, 0)
+    sky_cache_put(key.clone(), .None, now + WEATHER_FAIL, 0)
     .None
 }
 
@@ -221,7 +221,7 @@ pub fn weather_for(lat: Option<f64>, lon: Option<f64>, tz: str, fahrenheit: bool
     let la = lat ?? 0.0
     let lo = lon ?? 0.0
     let key = weather_key(la, lo, tz.clone(), fahrenheit)
-    let entry = cache_get(key.clone())
+    let entry = sky_cache_get(key.clone())
     let mut_use = true
     if entry is .Some(e) && e.0 is .Some(_) && now >= e.2 { mut_use = false }
     if !mut_use || entry is .None {
