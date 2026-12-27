@@ -344,13 +344,13 @@ INSERT INTO households_householdinvite (id, household_id, display_name, email, r
     rc3 = node_cfg({"HUB_SOURCE": "live"})
     try: c3 = json.loads(rc3.stdout.strip().splitlines()[-1]) if rc3.returncode == 0 else {}
     except Exception: c3 = {}
-    ok("fix5: production config requires live, defaults sign-up closed",
-       rc3.returncode == 0 and c3.get("HUB_SOURCE", {}).get("value") == "live" and c3.get("SIGNUP_OPEN", {}).get("value") == "0",
+    ok("S2: production config requires live, and sign-up is open so invited people can join",
+       rc3.returncode == 0 and c3.get("HUB_SOURCE", {}).get("value") == "live" and c3.get("SIGNUP_OPEN", {}).get("value") == "1",
        (rc3.returncode, rc3.stdout, rc3.stderr))
-    rc4 = node_cfg({"HUB_SOURCE": "live", "VHUB_SIGNUP_OPEN": "1"})
+    rc4 = node_cfg({"HUB_SOURCE": "live", "VHUB_SIGNUP_OPEN": "0"})
     try: c4 = json.loads(rc4.stdout.strip().splitlines()[-1]) if rc4.returncode == 0 else {}
     except Exception: c4 = {}
-    ok("fix5: explicit VHUB_SIGNUP_OPEN=1 is respected in production", rc4.returncode == 0 and c4.get("SIGNUP_OPEN", {}).get("value") == "1", (rc4.returncode, rc4.stdout, rc4.stderr))
+    ok("fix5: explicit VHUB_SIGNUP_OPEN=0 is respected in production", rc4.returncode == 0 and c4.get("SIGNUP_OPEN", {}).get("value") == "0", (rc4.returncode, rc4.stdout, rc4.stderr))
     rcd = node_cfg({"VHUB_DEV": "1"})
     try: cd = json.loads(rcd.stdout.strip().splitlines()[-1]) if rcd.returncode == 0 else {}
     except Exception: cd = {}

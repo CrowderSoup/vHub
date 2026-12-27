@@ -18,6 +18,11 @@ python3 dev/check_end.py             # throwaway Postgres export -> D1 load/veri
   `VJOURNAL_API_TOKEN`, `LOADER_TOKEN`, `OPS_KEY`, optional `RESEND_KEY`,
   `SENTRY_DSN`, `VTODO_API_URL`, `VJOURNAL_API_URL`, origins and issuer per `ADDRESSES.md`).
 - Review the cross-app Antigen mapping file: every `users_user` id must be mentioned (linked
+- Sign-up is open (`SIGNUP_OPEN` is `1`, the default in `cloudflare.config.ts`), because newly invited
+  people have no account yet. Leave `VHUB_SIGNUP_OPEN` unset when deploying; `0` keeps them out. An
+  account without a household or an invite sees nothing.
+- Until the load is opened every page answers `503`, also before the load has started. Nothing a
+  visitor does opens the app.
   `sub` or explicit `unlinked: true`); an unmentioned account stops the load. Antigen issuer must
   be the Worker's `ISSUER`.
 - Confirm vUpload holds the bytes for every `photos_slideshowphoto.file_id`; the move copies
