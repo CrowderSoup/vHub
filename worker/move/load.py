@@ -106,7 +106,7 @@ def main():
         t = by_name[tname]
         if t["count"] == 0:
             continue
-        lines = (dump / "tables" / f"{tname}.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = (dump / "tables" / f"{tname}.jsonl").read_text(encoding="utf-8").removesuffix("\n").split("\n")  # not splitlines(): it also splits on U+2028 and U+0085 inside a text
         if len(lines) != t["count"]:
             raise SystemExit(f"{tname}: dump has {len(lines)} rows, manifest says {t['count']}")
         rows = [json.loads(line) for line in lines]

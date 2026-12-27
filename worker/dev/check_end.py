@@ -66,7 +66,7 @@ cur.execute("TRUNCATE users_user, socialaccount_socialaccount, account_emailaddr
 cur.execute("""INSERT INTO users_user (id,password,last_login,is_superuser,username,first_name,last_name,email,is_staff,is_active,date_joined) VALUES
  (100,'pbkdf2_sha256$old','2026-12-01T10:00:00.123456+00:00',true,'admin','Ada','Admin','admin@example.com',true,true,'2025-01-02T03:04:05.000006+00:00'),
  (101,'!unusable','2026-12-02T10:00:00+00:00',false,'member','Mia','Member','member@example.com',false,true,'2025-01-03T03:04:05+00:00'),
- (102,'!unusable',NULL,false,'kid','Kai','Kid','kid@example.com',false,true,'2025-01-04T03:04:05+00:00'),
+ (102,'!unusable',NULL,false,'kid','Kai','Kid\u2028Two\u0085Three','kid@example.com',false,true,'2025-01-04T03:04:05+00:00'),
  (103,'!unusable',NULL,false,'outsider','Owen','Outsider','outsider@example.com',false,true,'2025-01-05T03:04:05+00:00')""")
 cur.execute("INSERT INTO users_user (password,is_superuser,username,first_name,last_name,email,is_staff,is_active,date_joined) VALUES ('x',false,'tmp-deleted','Tmp','Deleted','tmp@example.com',false,true,now()) RETURNING id")
 cur.execute("DELETE FROM users_user WHERE username='tmp-deleted'")
@@ -237,7 +237,7 @@ def export_table_rows(root, manifest, table):
     t = next(t for t in manifest["tables"] if t["table"] == table)
     rows = []
     for p in t["pieces"]:
-        for line in open(os.path.join(root, *p["key"].split("/")), encoding="utf-8").read().splitlines():
+        for line in open(os.path.join(root, *p["key"].split("/")), encoding="utf-8").read().split("\n"):
             if line.strip(): rows.append(json.loads(line))
     return rows
 

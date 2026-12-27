@@ -54,7 +54,7 @@ def load_export(dump):
         rows = []
         for p in t.get("pieces", []):
             text = (dump / p["key"]).read_text(encoding="utf-8")
-            for line in text.splitlines():
+            for line in text.split("\n"):  # not splitlines(): it also splits on U+2028 and U+0085
                 if line.strip():
                     rows.append(json.loads(line))
         if len(rows) != t["rows"]:
