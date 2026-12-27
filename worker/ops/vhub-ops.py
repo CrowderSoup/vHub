@@ -36,6 +36,7 @@ def main():
     p = sub.add_parser("unlink-account"); p.add_argument("user_id", type=int); p.add_argument("--issuer", default="")
     p = sub.add_parser("revoke-device"); p.add_argument("device_id", type=int)
     p = sub.add_parser("revoke-invite"); p.add_argument("invite_id", type=int)
+    p = sub.add_parser("check-photos")  # is every photo's file in vUpload, after a restore
     args = ap.parse_args()
     key = os.environ.get("VHUB_OPS_KEY", "")
     if not key and args.key_file:

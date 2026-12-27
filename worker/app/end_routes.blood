@@ -761,6 +761,12 @@ fn end_ops(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Vars, ar
         let del = Db.run("DELETE FROM socialaccount_socialaccount WHERE user_id = ? AND provider = ?", [vsuite.int(uid), vsuite.text(mut_issuer)])?
         return end_ops_reply(true, 200, "\"deleted\":${del.changes}")
     }
+    if op == "check-photos" {
+        // After a restore: vUpload has its own backup, of another moment.
+        if end_open_photos([])? is .Some(bad) { return bad }
+        let n = Db.query("SELECT COUNT(*) AS n FROM photos_slideshowphoto", [])?
+        return end_ops_reply(true, 200, "\"photos\":${n[0].int("n")}")
+    }
     if op == "revoke-device" {
         let did = end_i64_field(v.clone(), "device_id")
         if did <= 0 { return end_error(400, "device_id is required") }

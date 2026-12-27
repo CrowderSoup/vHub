@@ -429,7 +429,7 @@ try:
     r = run([PYTHON, "worker/move/nightly.py", "--out", backup, "--bucket", "vhub-files"], env=r2_env(worker), timeout=60)
     ok("5: home-server backup code fetches and verifies the R2 export", r.returncode == 0 and "nightly export: run=" in r.stdout, r.stdout + r.stderr)
     restored = os.path.join(WORK, "restored.sqlite")
-    r = run([PYTHON, "worker/move/restore.py", "--dump", backup, "--check-empty-db", restored], timeout=60)
+    r = run([PYTHON, "worker/move/restore_local.py", "--dump", backup, "--check-empty-db", restored], timeout=60)
     ok("5: restore checks the export, loads every table and verifies content and sequences", r.returncode == 0 and "restore ok:" in r.stdout, r.stdout + r.stderr)
     try:
         c = sqlite3.connect(restored)
@@ -711,7 +711,7 @@ s=SessionStore(); s[SESSION_KEY]=str(u.pk); s[BACKEND_SESSION_KEY]="django.contr
        and seqmap5.get("account_emailaddress_id_seq") == {"name": "account_emailaddress_id_seq", "last_value": 77, "is_called": True}, (seqmap5.get("users_user_id_seq"), seqmap5.get("account_emailaddress_id_seq")))
     ok("5: snapshot rows are cleaned after export", db_rows(worker, "SELECT COUNT(*) AS n FROM vhub_export_snapshot_rows")[0]["n"] == 0)
     restored5 = os.path.join(WORK, "restored_fix5.sqlite")
-    rr5 = run([PYTHON, "worker/move/restore.py", "--dump", exp5, "--check-empty-db", restored5], timeout=60)
+    rr5 = run([PYTHON, "worker/move/restore_local.py", "--dump", exp5, "--check-empty-db", restored5], timeout=60)
     ok("5: restore loads the consistent snapshot and verifies everything", rr5.returncode == 0 and "restore ok:" in rr5.stdout, rr5.stdout + rr5.stderr)
     try:
         c5 = sqlite3.connect(restored5)
@@ -730,7 +730,7 @@ s=SessionStore(); s[SESSION_KEY]=str(u.pk); s[BACKEND_SESSION_KEY]="django.contr
     _lb, manb = export_manifest(exp5bad)
     users_t = next(t for t in manb["tables"] if t["table"] == "users_user")
     os.unlink(os.path.join(exp5bad, *users_t["pieces"][0]["key"].split("/")))
-    rb5 = run([PYTHON, "worker/move/restore.py", "--dump", exp5bad, "--check-empty-db", os.path.join(WORK, "bad_fix5.sqlite")], timeout=60)
+    rb5 = run([PYTHON, "worker/move/restore_local.py", "--dump", exp5bad, "--check-empty-db", os.path.join(WORK, "bad_fix5.sqlite")], timeout=60)
     ok("5: restore fails on missing piece data (never treated as end)", rb5.returncode != 0 and "missing" in (rb5.stdout + rb5.stderr).lower(), rb5.stderr[-400:])
     # Missing source table fails the Worker export, cleans partial keys and keeps the previous latest.
     latest_before5 = s3five.get("exports/latest.json").raw

@@ -23,6 +23,7 @@ python3 worker/ops/vhub-ops.py unlink-account <user_id> [--issuer https://id.cro
 # Daily repair / security:
 python3 worker/ops/vhub-ops.py revoke-device <device_id>  # unpair a lost Kitchen screen
 python3 worker/ops/vhub-ops.py revoke-invite <invite_id>  # cancel an open invite
+python3 worker/ops/vhub-ops.py check-photos               # is every photo's file in vUpload (after a restore)
 ```
 
 Other daily jobs:
@@ -30,8 +31,9 @@ Other daily jobs:
   `vhub-files` R2 bucket (`exports/latest.json`, 30-day plus newest-three retention), read back
   before publishing; the home server's `vSuite-blood/common/backup/backup.py` fetches it (vhub is
   enabled in its `apps.json`). To fetch/verify locally and prove restore:
-  `BACKUP_S3_ENDPOINT=... BACKUP_S3_ACCESS_KEY_ID=... BACKUP_S3_SECRET_ACCESS_KEY=... python3 worker/move/nightly.py --bucket vhub-files --out /backups/vhub-$(date +%F)`
-  then `python3 worker/move/restore.py --dump /backups/vhub-YYYY-MM-DD --check-empty-db /tmp/vhub-restore.sqlite`.
+  `BACKUP_S3_ENDPOINT=... BACKUP_S3_ACCESS_KEY_ID=... BACKUP_S3_SECRET_ACCESS_KEY=... python3 worker/move/nightly.py --bucket vhub-files --out ~/vhub-move/nightly`
+  then `python3 worker/move/restore_local.py --dump ~/vhub-move/nightly --check-empty-db ~/vhub-move/check.sqlite`,
+  and `rm -r ~/vhub-move` afterwards. After losing the database: `port/RESTORE.md`.
 - Household names/people/roles, chores mapping, lists, calendars, weather and photos stay in the
   normal household/settings pages (admins already manage them there); no admin page is needed.
 - The Django data move itself and its verification are in `worker/move/README.md` and

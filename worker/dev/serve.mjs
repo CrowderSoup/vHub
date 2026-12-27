@@ -111,6 +111,7 @@ const outbound = {
 const mf = new Miniflare({
 	host: "127.0.0.1",
 	port,
+	unsafeTriggerHandlers: true, // /cdn-cgi/local/scheduled runs the real cron entry
 	workers: [{
 		config: {
 			name: "vhub",
@@ -147,12 +148,12 @@ function splitSql(sql) {
 async function applySql(sql) {
 	for (const stmt of splitSql(sql)) await db.prepare(stmt).run();
 }
-await db.prepare("CREATE TABLE IF NOT EXISTS _vhub_migrations (name TEXT PRIMARY KEY)").run();
+await db.prepare("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)").run();
 for (const name of fs.readdirSync(path.join(root, "migrations")).filter((f) => f.endsWith(".sql")).sort()) {
-	const done = await db.prepare("SELECT name FROM _vhub_migrations WHERE name = ?").bind(name).first();
+	const done = await db.prepare("SELECT name FROM schema_migrations WHERE name = ?").bind(name).first();
 	if (!done) {
 		await applySql(read("migrations/" + name));
-		await db.prepare("INSERT INTO _vhub_migrations (name) VALUES (?)").bind(name).run();
+		await db.prepare("INSERT INTO schema_migrations (name) VALUES (?)").bind(name).run();
 	}
 }
 if (seed) await applySql(fs.readFileSync(seed, "utf8"));

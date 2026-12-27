@@ -22,7 +22,8 @@ an empty table whose sequence is past zero).
 - `spec.py` — shared table definitions, mapping parser and canonical hashes.
 - `nightly.py` — optional local fetch of the Worker-written latest R2 export using the vSuite
   common backup read-only client (`BACKUP_S3_*`); verifies it with common `check_export.py`.
-- `restore.py` — checks the FORMAT.md export with common `check_export.py`, loads every table
+- `restore.py` — puts the app back from its backup into a new, empty D1 and bucket: `port/RESTORE.md`.
+- `restore_local.py` — checks the FORMAT.md export with common `check_export.py`, loads every table
   into an empty SQLite database created from `migrations/*.sql`, restores `sequences` into
   `sqlite_sequence` (including empty tables and deleted high ids), and verifies every table by
   content both ways.
@@ -63,9 +64,9 @@ DATABASE_URL=postgresql://... ../.venv/bin/python move/verify.py --url http://12
 
 BACKUP_S3_ENDPOINT=... BACKUP_S3_ACCESS_KEY_ID=... BACKUP_S3_SECRET_ACCESS_KEY=... \
   python3 move/nightly.py --bucket vhub-files --out ~/vhub-move/nightly
-python3 move/restore.py --dump ~/vhub-move/nightly --check-empty-db ~/vhub-move/restore.sqlite
+python3 move/restore_local.py --dump ~/vhub-move/nightly --check-empty-db ~/vhub-move/restore.sqlite
 # The home server fetches the same latest verified export via vSuite-blood/common/backup/backup.py
-# (`vhub` enabled in apps.json); restore.py uses the same FORMAT.md export root.
+# (`vhub` enabled in apps.json); restore_local.py uses the same FORMAT.md export root.
 ```
 
 `dev/check_end.py` runs the full rehearsal: throwaway Postgres -> export -> load (missing mapping

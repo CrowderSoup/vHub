@@ -634,12 +634,13 @@ async function runScheduled(env, ctx, opts = {}) {
 			failed.push(path);
 		}
 	}
-	if (failed.length) throw new Error(`vHub scheduled jobs failed: ${failed.join(", ")}`);
 	const wantExport = opts.export === true || (opts.cron && opts.cron === EXPORT_NIGHTLY_CRON);
 	if (wantExport) {
 		const result = await runNightlyExport(env, opts.nowMs ?? Date.now());
 		console.log(`vhub: nightly export ${result.run} tables=${result.tables} rows=${result.rows} pruned=${result.pruned}`);
 	}
+	// Last: a small job that fails must not cost the night its export.
+	if (failed.length) throw new Error(`vHub scheduled jobs failed: ${failed.join(", ")}`);
 }
 
 async function moveRefusal(env, pathname) {

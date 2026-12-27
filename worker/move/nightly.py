@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fetch and verify vHub's latest nightly export from the R2 bucket with the home server's
 read-only backup settings. The Worker cron writes the export in vSuite common/backup/FORMAT.md
-layout; this writes the local export root for move/restore.py.
+layout; this writes the local export root for move/restore_local.py.
 
 Credentials come only from the environment (BACKUP_S3_ENDPOINT, BACKUP_S3_ACCESS_KEY_ID,
 BACKUP_S3_SECRET_ACCESS_KEY, optional BACKUP_S3_REGION / BACKUP_S3_CA_FILE), never arguments.

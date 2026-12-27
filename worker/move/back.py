@@ -261,6 +261,9 @@ def main():
     if not (st == 200 and isinstance(data, dict) and data.get("status") == "closed"):
         die(f"new app must be open or closed to go back (status {data.get('status') if isinstance(data, dict) else '?'}); refusing")
     d1, expected, d1seq = d1_snapshot(caller, token)
+    if not expected:
+        # Without it a row deleted here looks like one the old side added, and would come back.
+        die("this app has no record of what was moved into it (it came back from a backup); going back to the old server isn't possible any more")
     pg = psycopg.connect(args.database_url, autocommit=True)
     try:
         old, oldseq = pg_snapshot(pg)
