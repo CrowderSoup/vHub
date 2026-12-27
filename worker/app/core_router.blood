@@ -58,6 +58,7 @@ pub fn open_ctx(req: artery.Request) -> Option<Ctx> needs { Db, artery.RequestDa
     let account: Option<Account> = .None
     let membership: Option<Membership> = .None
     let household: Option<Household> = .None
+    let device: Option<Device> = .None
     if token.len() == 43 && now > 0 {
         let bundle = load_session_bundle(vsuite.hash_secret(token.clone())?, now)?
         if bundle.account is .Some(a) {
@@ -68,6 +69,16 @@ pub fn open_ctx(req: artery.Request) -> Option<Ctx> needs { Db, artery.RequestDa
             }
         }
     }
+    // A signed-in adult wins over any device cookie (as hub_access does). Otherwise a live,
+    // unrevoked paired-screen cookie sets request.device and its household.
+    if account is .None && now > 0 {
+        if pair_device_for(req.clone(), now)? is .Some(d) {
+            if household_by_id(d.household_id)? is .Some(h) {
+                device = .Some(d)
+                household = .Some(h)
+            }
+        }
+    }
     let path = artery.Request.path(req.clone())
     let query = artery.Request.query_string(req.clone())
     let method = req.method.clone()
@@ -75,7 +86,7 @@ pub fn open_ctx(req: artery.Request) -> Option<Ctx> needs { Db, artery.RequestDa
         req: req.clone(), url: req.url.clone(), path, query, method,
         origin: asked.origin.clone(), main_origin: main.clone(), old_origin: old.clone(),
         at_old: !asked.main, now, secure: asked.origin.starts_with("https://"),
-        account, membership, household, device: .None, csrf: csrf_token, csrf_new,
+        account, membership, household, device, csrf: csrf_token, csrf_new,
     })
 }
 
@@ -112,7 +123,9 @@ pub fn core_dispatch(c: Ctx) -> artery.Response needs { Db, Files, HubLive, arte
         return finish_response(c, res)
     }
     // Unsafe methods need the double-submit CSRF cookie and token (Django CsrfViewMiddleware).
-    if !(c.method == "GET" || c.method == "HEAD" || c.method == "OPTIONS") {
+    // Internal scheduled calls are marked by worker.js after it strips incoming x-vhub-* headers.
+    let internal = c.path.starts_with("/__internal/") && (c.req.header("x-vhub-internal") ?? "") == "1"
+    if !internal && !(c.method == "GET" || c.method == "HEAD" || c.method == "OPTIONS") {
         if !vsuite.csrf_ok(c.req.clone(), c.origin.clone()) { return finish_response(c, vsuite.csrf_forbidden()) }
     }
     // Later slices own these route chains; once a slice answers, headers are added here.
@@ -134,6 +147,10 @@ pub fn core_dispatch(c: Ctx) -> artery.Response needs { Db, Files, HubLive, arte
 fn core_route(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto, artery.Fetch, artery.RequestData } fails { artery.BindingError } {
     if c.path.starts_with("/__internal/") {
         if (c.req.header("x-vhub-internal") ?? "") != "1" { return artery.Response.not_found() }
+        if c.path == "/__internal/core/tidy" {
+            let _ = pair_tidy(c.clone())?
+            return finish_response(c, artery.Response.text(204, ""))
+        }
         let res = artery.Response.text(204, "")
         return res
     }
@@ -141,8 +158,8 @@ fn core_route(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto,
         return finish_response(c, text_with_type(200, "ok", "text/plain"))
     }
     if c.path == "/" {
-        let device = c.req.cookie("vhub_device") is .Some(v) && v.len() > 0
-        let to: str = if is_shell(c.req.clone()) || device || c.account is .None { "/hub/" } else { "/photos/" }
+        let device_cookie = c.req.cookie("vhub_device") is .Some(v) && v.len() > 0
+        let to: str = if is_shell(c.req.clone()) || device_cookie || c.device is .Some(_) || c.account is .None { "/hub/" } else { "/photos/" }
         return finish_response(c, vsuite.go(to))
     }
     if c.path == "/login/" {
@@ -197,14 +214,17 @@ fn core_route(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto,
         return finish_response(c, finish_login(c.clone())?)
     }
     if c.path == "/hub/" {
-        if c.account is .None {
+        if c.account is .None && c.device is .None {
+            if is_shell(c.req.clone()) { return finish_response(c, vsuite.go("/pair/")) }
             if c.method == "GET" || c.method == "HEAD" { return finish_response(c, redirect_to_login(c.clone())) }
             return finish_response(c, vsuite.go("/"))
         }
-        let acct = c.account.clone() ?? Account {}
-        if c.membership is .None {
-            let res = html_response(403, no_household_html(c.clone(), acct))
-            return finish_response(c, res)
+        if c.account is .Some(_) {
+            let acct = c.account.clone() ?? Account {}
+            if c.membership is .None {
+                let res = html_response(403, no_household_html(c.clone(), acct))
+                return finish_response(c, res)
+            }
         }
         // Hub screens belong to S6; until that slice replaces hub_routes, this is a stub.
         return finish_response(c, artery.Response.not_found())
@@ -224,6 +244,13 @@ fn core_route(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto,
     if c.path == "/_dev/500" && (artery.Vars.get("DEV") ?? "") == "1" {
         let res = html_response(500, page_500_html())
         return finish_response(c, res)
+    }
+    if c.path == "/_dev/tidy" && (artery.Vars.get("DEV") ?? "") == "1" {
+        if c.account is .None { return finish_response(c, artery.Response.text(401, "not signed in\n")) }
+        let n = pair_tidy(c.clone())?
+        let o = vsuite.Obj.new()
+        o.int("deleted", n)
+        return finish_response(c, artery.Response.json(200, o.done()))
     }
     finish_response(c, artery.Response.not_found())
 }

@@ -1,7 +1,7 @@
 """S0 checks: shared vsuite vendored/pinned, sign-in/OIDC/D1 linking, sessions/CSRF/headers,
 addresses (old vs new), static files, 500 page, and comparison with the Django app locally on
 made-up data. One workerd at a time; everything started here is stopped in finally."""
-import concurrent.futures, glob, http.client, json, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, time, urllib.parse
+import concurrent.futures, glob, hashlib, http.client, json, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, time, urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)          # worker/
 APP = os.path.dirname(ROOT)           # vHub-blood
@@ -293,7 +293,8 @@ INSERT INTO users_user (id, password, username, email, first_name, last_name, is
 INSERT INTO households_householdmember (id, household_id, user_id, display_name, role, sort_order) VALUES (1, 5, 60, 'Old User', 'admin', 0);
 INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES ('pocketid', 'pocket-sub-old', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', '{}', 60), ('google', 'google-uid-old', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', '{}', 60);
 INSERT INTO django_session (session_key, session_data, expire_date) VALUES ('oldsessionhash', '{"user_id": 60}', '2030-01-01T00:00:00+00:00');
-"""
+INSERT INTO devices_hubdevice (id, household_id, name, token_hash, approved_by_id, approved_at, last_seen_at, revoked_at) VALUES (7, 5, 'Old kitchen screen', 'LEGACY_DEVICE_HASH', 60, '2026-01-01T00:00:00+00:00', NULL, NULL);
+""".replace("LEGACY_DEVICE_HASH", hashlib.sha256(b"legacy-pair-token").hexdigest())
     wp = Server(port=int(os.environ.get("VHUB_CHECK_PORT5", "8795")), issuer=idp.issuer, seed_sql=prod_seed)
     try:
         cp = Client(wp)
@@ -314,6 +315,23 @@ INSERT INTO django_session (session_key, session_data, expire_date) VALUES ('old
         ok("incoming x-vhub-now is removed; Worker time is used", forged.status == 200 and forged.header("x-content-type-options") == "nosniff", forged.status)
         unauth = Client(wp).get("/_dev/household")
         ok("dev household needs a session", unauth.status == 401, unauth.status)
+        # A migrated paired screen keeps its old vhub_device cookie (sha256 hash row unchanged).
+        paired = Client(wp); paired.jar[(paired.host, "/", "vhub_device")] = "legacy-pair-token"
+        r = paired.get("/")
+        ok("production-shaped paired screen root goes to /hub/", r.status == 302 and r.header("location") == "/hub/", r)
+        r = paired.get("/hub/")
+        ok("production-shaped paired screen reaches /hub/ without redirect (no login/pair)",
+           r.status in (200, 404) and r.header("location") is None, r)
+        r = paired.get("/pair/")
+        ok("production-shaped paired screen visiting /pair/ goes to /hub/", r.status == 302 and r.header("location") == "/hub/", r)
+        drow = db_rows(wp, "SELECT token_hash, last_seen_at FROM devices_hubdevice WHERE id = 7")[0]
+        ok("migrated device hash unchanged and screen seen", drow["token_hash"] == hashlib.sha256(b"legacy-pair-token").hexdigest() and drow["last_seen_at"] is not None, drow)
+        # A legacy/migrated session cookie of an unsupported shape is tolerated, not a 500.
+        olds = Client(wp); olds.jar[(olds.host, "/", "sessionid")] = "oldsessionhash"
+        r = olds.get("/hub/")
+        ok("old session cookie is tolerated (clean login redirect, no 500)", r.status == 302 and (r.header("location") or "").startswith("/login/"), r)
+        r = olds.get("/login/")
+        ok("old session cookie does not break login page", r.status == 200, r.status)
     finally: wp.stop()
 
     # --- addresses (old hub.crowdersoup.com -> hub.crowder.cloud, here main is local) -------

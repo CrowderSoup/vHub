@@ -18,6 +18,11 @@ const clientId = opt("--client-id", "vhub");
 const clientSecret = opt("--client-secret", "dev-secret");
 const signingKey = opt("--signing-key", "ZGV2ZWxvcG1lbnQtb25seS1rZXktMzItYnl0ZXMhISE=");
 const signupOpen = opt("--signup-open", "1");
+const vtodoUrl = opt("--vtodo-url", process.env.VTODO_API_URL || "");
+const vtodoToken = opt("--vtodo-token", process.env.VTODO_API_TOKEN || "");
+const vjournalUrl = opt("--vjournal-url", process.env.VJOURNAL_API_URL || "");
+const vjournalToken = opt("--vjournal-token", process.env.VJOURNAL_API_TOKEN || "");
+const hubSource = opt("--hub-source", process.env.HUB_SOURCE || "fixture");
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const manifest = {
@@ -30,6 +35,7 @@ const manifest = {
 		"build/app.wasm": { type: "wasm", contents: fs.readFileSync(path.join(root, "build/app.wasm")) },
 		"vendor/vsuite/js/sse.mjs": { type: "esm", contents: read("vendor/vsuite/js/sse.mjs") },
 		"vendor/vsuite/js/fetch.mjs": { type: "esm", contents: read("vendor/vsuite/js/fetch.mjs") },
+		"vendor/qrcode.mjs": { type: "esm", contents: read("vendor/qrcode.mjs") },
 	},
 };
 const env = {
@@ -45,6 +51,11 @@ const env = {
 	MAIL_FROM: { type: "text", value: "vHub <hub@email.crowder.cloud>" },
 	SIGNUP_OPEN: { type: "text", value: signupOpen },
 	DEV: { type: "text", value: dev ? "1" : "0" },
+	HUB_SOURCE: { type: "text", value: hubSource },
+	VTODO_API_URL: { type: "text", value: vtodoUrl },
+	VTODO_API_TOKEN: { type: "text", value: vtodoToken },
+	VJOURNAL_API_URL: { type: "text", value: vjournalUrl },
+	VJOURNAL_API_TOKEN: { type: "text", value: vjournalToken },
 };
 // Outbound network goes through Node fetch so local fake OIDC/Resend servers on loopback work.
 const outbound = {
@@ -80,15 +91,37 @@ const mf = new Miniflare({
 	...(state ? { resourcePersistencePath: state } : {}),
 });
 const db = await mf.getD1Database("DB");
+function splitSql(sql) {
+	const out = [];
+	let cur = "";
+	let inTrigger = false;
+	for (const line of sql.split("\n")) {
+		const t = line.trim();
+		if (!t || t.startsWith("--")) continue;
+		cur += line + "\n";
+		if (/^CREATE\s+TRIGGER\b/i.test(t)) inTrigger = true;
+		if (inTrigger) {
+			if (/^END\s*;?$/i.test(t)) { out.push(cur.trim()); cur = ""; inTrigger = false; }
+			continue;
+		}
+		const parts = cur.split(";");
+		cur = parts.pop();
+		for (const part of parts) if (part.trim()) out.push(part.trim());
+	}
+	if (cur.trim()) out.push(cur.trim());
+	return out;
+}
 async function applySql(sql) {
-	const clean = sql.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n");
-	for (const raw of clean.split(";")) {
-		const stmt = raw.trim();
-		if (stmt.length) await db.prepare(stmt).run();
+	for (const stmt of splitSql(sql)) await db.prepare(stmt).run();
+}
+await db.prepare("CREATE TABLE IF NOT EXISTS _vhub_migrations (name TEXT PRIMARY KEY)").run();
+for (const name of fs.readdirSync(path.join(root, "migrations")).filter((f) => f.endsWith(".sql")).sort()) {
+	const done = await db.prepare("SELECT name FROM _vhub_migrations WHERE name = ?").bind(name).first();
+	if (!done) {
+		await applySql(read("migrations/" + name));
+		await db.prepare("INSERT INTO _vhub_migrations (name) VALUES (?)").bind(name).run();
 	}
 }
-const has = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users_user'").first();
-if (!has) await applySql(read("migrations/0001_core.sql"));
 if (seed) await applySql(fs.readFileSync(seed, "utf8"));
 fs.writeFileSync(path.join(state, "ready"), "1");
 let stopping = false;

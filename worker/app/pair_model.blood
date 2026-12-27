@@ -1,0 +1,193 @@
+/// S1 pairing storage and rules. Raw device tokens are never stored: between approval and the
+/// screen's single claim, the token is sealed (AES-256-GCM with SIGNING_KEY, bound to the
+/// request's device-code hash); the device row keeps only its SHA-256 hex. Pairing requests
+/// expire after ten minutes and are removed by the scheduled tidy.
+namespace vhub
+
+pub const PAIR_CODE_ALPHABET: str = "ABCDEFGHJKMNPQRTUVWXY346789"
+pub const PAIR_REQUEST_SECONDS: i64 = 600
+pub const PAIR_COOKIE: str = "vhub_device"
+pub const PAIR_COOKIE_MAX_AGE: i64 = 315360000
+pub const PAIR_LAST_SEEN: i64 = 300
+pub const PAIR_MAX_FAILURES: i64 = 10
+pub const PAIR_FAILURE_WINDOW: i64 = 600
+
+pub struct PairRequest {
+    pub id: i64 = 0
+    pub user_code: str = ""
+    pub status: str = ""
+    pub expires_at: str = ""
+}
+
+pub struct PairStarted {
+    pub id: i64 = 0
+    pub user_code: str = ""
+    pub device_code: str = ""
+}
+
+pub struct PairClaim {
+    pub status: str = ""
+    pub token: str = ""
+}
+
+pub fn pair_hash_secret(raw: str) -> str needs { artery.Crypto } fails { artery.BindingError } { vsuite.hash_secret(raw)? }
+
+pub fn normalize_code(text: str) -> str {
+    let raw: str = ""
+    let up = ""
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        up.push_scalar(if c >= 'a' && c <= 'z' { (c - 32).to_u32() } else { c.to_u32() })
+    }
+    for c in up.chars() {
+        let one: str = ""
+        one.push_scalar(c)
+        if PAIR_CODE_ALPHABET.contains(one) && raw.len() < 9 { raw.push_scalar(c) }
+    }
+    // Ambiguous letters never appear in codes; keeping only alphabet characters above means
+    // strings like O0O0-1111 shrink below eight and are refused.
+    if raw.len() != 8 { return "" }
+    "${raw[0..4]}-${raw[4..8]}"
+}
+
+pub fn new_user_code() -> str needs { artery.Crypto } fails { artery.BindingError } {
+    let b = artery.random_bytes(8)?
+    let raw: str = ""
+    for i in 0..8 {
+        let n: u64 = b[i].to_u64() % PAIR_CODE_ALPHABET.len()
+        raw.push(PAIR_CODE_ALPHABET[n..n + 1])
+    }
+    "${raw[0..4]}-${raw[4..8]}"
+}
+
+pub fn pair_start(c: Ctx) -> PairStarted needs { Db, artery.Crypto } fails { artery.BindingError } {
+    let device_code = vsuite.new_secret()?
+    let device_code_hash = pair_hash_secret(device_code.clone())?
+    let now = c.now
+    for _ in 0..5 {
+        let user_code = new_user_code()?
+        let res: Option<artery.D1Run> = try {
+            .Some(Db.run(
+                "INSERT INTO devices_pairingrequest (device_code_hash, user_code, status, pending_token, created_at, expires_at) VALUES (?, ?, 'pending', '', ?, ?)",
+                [vsuite.text(device_code_hash.clone()), vsuite.text(user_code.clone()), vsuite.text(vsuite.iso(now)), vsuite.text(vsuite.iso(now + PAIR_REQUEST_SECONDS))],
+            )?)
+        } catch { artery.BindingError { .. } => .None }
+        if res is .Some(r) {
+            return PairStarted { id: r.last_row_id, user_code: user_code, device_code: device_code }
+        }
+    }
+    fail artery.BindingError { binding: "DB", reason: "couldn't draw a free pairing code" }
+}
+
+pub fn pair_find(c: Ctx, device_code: str) -> Option<PairRequest> needs { Db, artery.Crypto } fails { artery.BindingError } {
+    if device_code.len() == 0 { return .None }
+    let h = pair_hash_secret(device_code.clone())?
+    let rows = Db.query("SELECT id, user_code, status, expires_at FROM devices_pairingrequest WHERE device_code_hash = ?", [vsuite.text(h)])?
+    if rows.len() != 1 { return .None }
+    let r = rows[0].clone()
+    .Some(PairRequest { id: r.int("id"), user_code: r.text("user_code"), status: r.text("status"), expires_at: r.text("expires_at") })
+}
+
+pub fn pair_open_request(c: Ctx, user_code: str) -> Option<PairRequest> needs { Db } fails { artery.BindingError } {
+    if user_code.len() == 0 { return .None }
+    let rows = Db.query("SELECT id, user_code, status, expires_at FROM devices_pairingrequest WHERE user_code = ? AND status = 'pending'", [vsuite.text(user_code.clone())])?
+    if rows.len() != 1 { return .None }
+    let r = rows[0].clone()
+    let exp = r.text("expires_at")
+    if exp <= vsuite.iso(c.now) { return .None }
+    .Some(PairRequest { id: r.int("id"), user_code: r.text("user_code"), status: r.text("status"), expires_at: exp })
+}
+
+pub fn pair_deny(c: Ctx, request_id: i64) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("UPDATE devices_pairingrequest SET status = 'denied' WHERE id = ? AND status = 'pending'", [vsuite.int(request_id)])?
+}
+
+/// Approves an open request and creates its device. The raw device token is generated here and
+/// only stored sealed; returns the device name on success, nothing if the request was taken or
+/// expired meanwhile (the created device is removed on losing the race).
+pub fn pair_approve(c: Ctx, request_id: i64, household_id: i64, account_id: i64, name: str) -> Option<str> needs { Db, artery.Crypto, artery.Vars } fails { artery.BindingError } {
+    let trimmed = vsuite.trim(name)
+    let capped: str = if trimmed.len() > 60 { trimmed[0..trimmed.floor_char_boundary(60)].clone() } else { trimmed.clone() }
+    let clean: str = if capped.len() == 0 { "Kitchen screen" } else { capped.clone() }
+    // The request's hash binds the sealed token's associated data.
+    let rows = Db.query("SELECT device_code_hash, status, expires_at FROM devices_pairingrequest WHERE id = ?", [vsuite.int(request_id)])?
+    if rows.len() != 1 { return .None }
+    let r = rows[0].clone()
+    if r.text("status") != "pending" || r.text("expires_at") <= vsuite.iso(c.now) { return .None }
+    let hash = r.text("device_code_hash")
+    let token = vsuite.new_secret()?
+    let token_hash = pair_hash_secret(token.clone())?
+    let key = signing_key()?
+    let sealed = vsuite.b64(artery.seal(key, std.bytes.of_str(hash.clone()), std.bytes.of_str(token.clone()))?)
+    let made = Db.query(
+        "INSERT INTO devices_hubdevice (household_id, name, token_hash, approved_by_id, approved_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
+        [vsuite.int(household_id), vsuite.text(clean.clone()), vsuite.text(token_hash), vsuite.int(account_id), vsuite.text(vsuite.iso(c.now))],
+    )?
+    if made.len() != 1 { return .None }
+    let device_id = made[0].int("id")
+    let upd = Db.run(
+        "UPDATE devices_pairingrequest SET status = 'approved', device_id = ?, pending_token = ? WHERE id = ? AND status = 'pending' AND expires_at > ?",
+        [vsuite.int(device_id), vsuite.text(sealed), vsuite.int(request_id), vsuite.text(vsuite.iso(c.now))],
+    )?
+    if upd.changes != 1 {
+        let _ = Db.run("DELETE FROM devices_hubdevice WHERE id = ?", [vsuite.int(device_id)])?
+        return .None
+    }
+    .Some(clean)
+}
+
+/// One poll by the screen. A request only yields its token on the first claim; everything else
+/// is pending, denied or expired.
+pub fn pair_claim(c: Ctx, device_code: str) -> PairClaim needs { Db, artery.Crypto, artery.Vars } fails { artery.BindingError } {
+    if device_code.len() == 0 { return PairClaim { status: "expired", token: "" } }
+    let hash = pair_hash_secret(device_code.clone())?
+    let rows = Db.query("SELECT id, status, pending_token, expires_at FROM devices_pairingrequest WHERE device_code_hash = ?", [vsuite.text(hash.clone())])?
+    if rows.len() != 1 { return PairClaim { status: "expired", token: "" } }
+    let r = rows[0].clone()
+    let status = r.text("status")
+    if status == "denied" { return PairClaim { status: "denied", token: "" } }
+    if r.text("expires_at") <= vsuite.iso(c.now) { return PairClaim { status: "expired", token: "" } }
+    if status == "approved" {
+        let sealed = r.text("pending_token")
+        if sealed.len() == 0 { return PairClaim { status: "expired", token: "" } }
+        let token: str = try {
+            let .Some(raw) = vsuite.unb64(sealed) else { return PairClaim { status: "expired", token: "" } }
+            let key = signing_key()?
+            let plain = artery.unseal(key, std.bytes.of_str(hash.clone()), raw)?
+            std.text.from_utf8_lossy(plain)
+        } catch { artery.BindingError { .. } => return PairClaim { status: "expired", token: "" } }
+        // Claiming clears the sealed token; only the winner of this conditional update gets it.
+        let upd = Db.run("UPDATE devices_pairingrequest SET status = 'claimed', pending_token = '' WHERE id = ? AND status = 'approved'", [vsuite.int(r.int("id"))])?
+        if upd.changes == 1 { return PairClaim { status: "approved", token: token } }
+        return PairClaim { status: "expired", token: "" }
+    }
+    if status == "claimed" || r.text("expires_at") <= vsuite.iso(c.now) { return PairClaim { status: "expired", token: "" } }
+    PairClaim { status: "pending", token: "" }
+}
+
+pub fn pair_revoke(c: Ctx, device_id: i64, household_id: i64) needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("UPDATE devices_hubdevice SET revoked_at = ? WHERE id = ? AND household_id = ? AND revoked_at IS NULL", [vsuite.text(vsuite.iso(c.now)), vsuite.int(device_id), vsuite.int(household_id)])?
+}
+
+/// Scheduled clean-up: expired pairing requests, expired failure windows.
+pub fn pair_tidy(c: Ctx) -> i64 needs { Db } fails { artery.BindingError } {
+    let now_iso = vsuite.iso(c.now)
+    let r1 = Db.run("DELETE FROM devices_pairingrequest WHERE expires_at <= ?", [vsuite.text(now_iso.clone())])?
+    let r2 = Db.run("DELETE FROM pair_failures WHERE expires_at <= ?", [vsuite.text(now_iso)])?
+    (r1.changes + r2.changes).to_i64()
+}
+
+pub fn pair_too_many_failures(c: Ctx, account_id: i64) -> bool needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT failures, expires_at FROM pair_failures WHERE user_id = ?", [vsuite.int(account_id)])?
+    if rows.len() != 1 { return false }
+    rows[0].text("expires_at") > vsuite.iso(c.now) && rows[0].int("failures") >= PAIR_MAX_FAILURES
+}
+
+pub fn pair_record_failure(c: Ctx, account_id: i64) needs { Db } fails { artery.BindingError } {
+    let now_iso = vsuite.iso(c.now)
+    let until = vsuite.iso(c.now + PAIR_FAILURE_WINDOW)
+    let _ = Db.run(
+        "INSERT INTO pair_failures (user_id, failures, expires_at) VALUES (?, 1, ?) ON CONFLICT(user_id) DO UPDATE SET failures = CASE WHEN expires_at > ? THEN failures + 1 ELSE 1 END, expires_at = excluded.expires_at",
+        [vsuite.int(account_id), vsuite.text(until), vsuite.text(now_iso)],
+    )?
+}

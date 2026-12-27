@@ -1,7 +1,116 @@
-/// Stub for S1 device pairing; that slice replaces this file with its routes.
+/// S1 device pairing routes: /pair/, POST /pair/poll, and /activate/.
 namespace vhub
 
-pub fn pair_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
-    let _ = c
+fn pair_form(c: Ctx, name: str) -> Option<str> needs { artery.RequestData } {
+    let fields = try { artery.form_fields(c.req.clone())? } catch { artery.BadInput { .. } => return .None }
+    for kv in fields { if kv.0 == name { return .Some(kv.1.clone()) } }
+    .None
+}
+
+fn pair_post_or_query(c: Ctx, name: str) -> str needs { artery.RequestData } {
+    if c.method == "POST" {
+        if pair_form(c.clone(), name.clone()) is .Some(v) {
+            if v.len() > 0 { return v }
+        }
+    }
+    c.req.query(name) ?? ""
+}
+
+fn pair_login_redirect(c: Ctx) -> artery.Response {
+    let full: str = if c.query.len() > 0 { "${c.path}?${c.query}" } else { c.path.clone() }
+    vsuite.go("/login/?next=${vsuite.url_encode(full)}")
+}
+
+fn pair_method_405(allow: str) -> artery.Response {
+    let res = artery.Response.text(405, "")
+    res.headers.set("allow", allow)
+    res
+}
+
+fn pair_json(status: str) -> str {
+    let o = vsuite.Obj.new()
+    o.text("status", status)
+    o.done()
+}
+
+fn pair_page(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if pair_device_for(c.req.clone(), c.now)? is .Some(_) { return vsuite.go("/hub/") }
+    let code: str = ""
+    if pair_recall(c.clone())? is .Some(old_code) {
+        if pair_find(c.clone(), old_code.clone())? is .Some(req) {
+            if req.status == "pending" && req.expires_at > vsuite.iso(c.now) {
+                code = old_code.clone()
+            }
+        }
+    }
+    if code.len() == 0 {
+        let started = pair_start(c.clone())?
+        code = started.device_code.clone()
+    }
+    let .Some(active) = pair_find(c.clone(), code.clone())? else {
+        return html_response(404, "Pairing request disappeared.")
+    }
+    let full = "${c.origin}/activate/?code=${vsuite.url_encode(active.user_code.clone())}"
+    let qr = pair_qr_svg(full)?
+    let html = pair_page_html(c.clone(), active.user_code.clone(), qr)
+    let res = html_response(200, html)
+    res.headers.add("set-cookie", pair_remember(c.clone(), code.clone())?)
+    res
+}
+
+fn pair_poll(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if c.method != "POST" { return pair_method_405("POST") }
+    let code = pair_recall(c.clone())? ?? ""
+    let claimed = pair_claim(c.clone(), code)?
+    let res = artery.Response.json(200, pair_json(claimed.status.clone()))
+    if claimed.status == "approved" {
+        res.headers.add("set-cookie", vsuite.cookie(PAIR_COOKIE, claimed.token.clone(), "/", PAIR_COOKIE_MAX_AGE, c.secure))
+        res.headers.add("set-cookie", pair_forget(c.clone()))
+    }
+    res
+}
+
+fn activate_page(c: Ctx, household_name: str, is_admin: bool, code: str, error: str, status: u16) -> artery.Response {
+    let html = activate_page_html(c.clone(), household_name, is_admin, code, error)
+    html_response(status, html)
+}
+
+fn activate(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let .Some(acct) = c.account.clone() else { return pair_login_redirect(c.clone()) }
+    let .Some(m) = c.membership.clone() else { return html_response(403, no_household_html(c.clone(), acct)) }
+    let .Some(h) = c.household.clone() else { return html_response(403, no_household_html(c.clone(), acct)) }
+    let is_admin = m.role == "admin"
+    let raw_code = pair_post_or_query(c.clone(), "code")
+    let norm = normalize_code(raw_code)
+    if c.method == "POST" && is_admin {
+        if pair_too_many_failures(c.clone(), acct.id)? {
+            return activate_page(c.clone(), h.name.clone(), is_admin, norm, "Too many wrong codes. Wait ten minutes, then try again.", 429)
+        }
+        let open: Option<PairRequest> = if norm.len() > 0 { pair_open_request(c.clone(), norm.clone())? } else { .None }
+        if open is .None {
+            pair_record_failure(c.clone(), acct.id)?
+            return activate_page(c.clone(), h.name.clone(), is_admin, norm, "That code isn't waiting for approval. Check the screen: codes last ten minutes.", 400)
+        }
+        let .Some(req) = open else { return activate_page(c.clone(), h.name.clone(), is_admin, norm, "That code isn't waiting for approval. Check the screen: codes last ten minutes.", 400) }
+        let op = pair_form(c.clone(), "op") ?? ""
+        if op == "deny" {
+            pair_deny(c.clone(), req.id)?
+            return vsuite.go("/household/")
+        }
+        let name = pair_form(c.clone(), "name") ?? ""
+        let approved = pair_approve(c.clone(), req.id, h.id, acct.id, name)?
+        if approved is .None {
+            pair_record_failure(c.clone(), acct.id)?
+            return activate_page(c.clone(), h.name.clone(), is_admin, norm, "That code isn't waiting for approval. Check the screen: codes last ten minutes.", 400)
+        }
+        return vsuite.go("/household/")
+    }
+    activate_page(c.clone(), h.name.clone(), is_admin, norm, "", 200)
+}
+
+pub fn pair_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if c.path == "/pair/" { return .Some(pair_page(c.clone())?) }
+    if c.path == "/pair/poll" { return .Some(pair_poll(c.clone())?) }
+    if c.path == "/activate/" { return .Some(activate(c.clone())?) }
     .None
 }

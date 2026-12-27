@@ -1,0 +1,8 @@
+/// S1 QR: ask S0's Worker-side qr.internal helper for an inline SVG (error M, scale 10, border 2,
+/// dark #11161D, light #FFFFFF, no width/height).
+namespace vhub
+
+pub fn pair_qr_svg(text: str) -> str needs { artery.Fetch } fails { artery.BindingError } {
+    let res = artery.Fetch.send(artery.Request { url: "https://qr.internal/svg?data=${artery.url_encode(text)}" })?
+    res.text_body()
+}

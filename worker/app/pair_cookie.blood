@@ -1,0 +1,48 @@
+/// S1 paired-screen cookie lookup (`vhub_device`) and the screen's short-lived pairing
+/// cookie (`vhub_pair`, sealed with SIGNING_KEY). Look up devices by the SHA-256 hash of the
+/// raw cookie token, require not revoked, and record last_seen at most every five minutes.
+namespace vhub
+
+pub fn pair_device_for(req: artery.Request, now: i64) -> Option<Device> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let raw = req.cookie(PAIR_COOKIE) ?? ""
+    if raw.len() == 0 { return .None }
+    let h = pair_hash_secret(raw)?
+    let rows = Db.query("SELECT id, household_id, name, token_hash, approved_by_id, approved_at, last_seen_at, revoked_at FROM devices_hubdevice WHERE token_hash = ? AND revoked_at IS NULL", [vsuite.text(h)])?
+    if rows.len() != 1 { return .None }
+    let r = rows[0].clone()
+    let seen: str = if r.is_null("last_seen_at") { "" } else { r.text("last_seen_at") }
+    let cutoff = vsuite.iso(now - PAIR_LAST_SEEN)
+    let mut_seen = seen.clone()
+    if seen.len() == 0 || seen <= cutoff {
+        let _ = Db.run("UPDATE devices_hubdevice SET last_seen_at = ? WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at <= ?)", [vsuite.text(vsuite.iso(now)), vsuite.int(r.int("id")), vsuite.text(cutoff.clone())])?
+        mut_seen = vsuite.iso(now)
+    }
+    let approver: Option<i64> = if r.is_null("approved_by_id") { .None } else { .Some(r.int("approved_by_id")) }
+    let revoked: str = if r.is_null("revoked_at") { "" } else { r.text("revoked_at") }
+    .Some(Device {
+        id: r.int("id"), household_id: r.int("household_id"), name: r.text("name"), token_hash: r.text("token_hash"),
+        approved_by_id: approver, approved_at: r.text("approved_at"),
+        last_seen_at: mut_seen,
+        revoked_at: revoked,
+    })
+}
+
+/// Remembers the screen's pending request code between page loads (raw device_code stays on
+/// the screen, never in D1; D1 holds only its hash).
+pub fn pair_remember(c: Ctx, device_code: str) -> str needs { artery.Crypto, artery.Vars } fails { artery.BindingError } {
+    let key = signing_key()?
+    let sealed = vsuite.b64(artery.seal(key, std.bytes.of_str("vhub-pair"), std.bytes.of_str(device_code))?)
+    vsuite.cookie("vhub_pair", sealed, "/", PAIR_REQUEST_SECONDS, c.secure)
+}
+
+pub fn pair_recall(c: Ctx) -> Option<str> needs { artery.Crypto, artery.Vars, artery.RequestData } fails { artery.BindingError } {
+    let raw = c.req.cookie("vhub_pair") ?? ""
+    if raw.len() == 0 { return .None }
+    let .Some(enc) = vsuite.unb64(raw) else { return .None }
+    let key = signing_key()?
+    let plain = try { artery.unseal(key, std.bytes.of_str("vhub-pair"), enc)? } catch { artery.BindingError { .. } => return .None }
+    let code = std.text.from_utf8_lossy(plain)
+    if code.len() == 0 { .None } else { .Some(code) }
+}
+
+pub fn pair_forget(c: Ctx) -> str { vsuite.cookie("vhub_pair", "", "/", 0, c.secure) }

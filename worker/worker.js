@@ -3,6 +3,7 @@
 import app from "./build/worker.js";
 import { files } from "./build/static.js";
 import { installOutboundFetch } from "./vendor/vsuite/js/fetch.mjs";
+import qrcode from "./vendor/qrcode.mjs";
 export { HubLive } from "./build/worker.js";
 
 // Outbound fetch: common safe wrapper (no redirects, bounded time), plus two internal
@@ -16,6 +17,21 @@ installOutboundFetch({
 	before: async (input, init) => {
 		let url;
 		try { url = new URL(typeof input === "string" || input instanceof URL ? input : input.url); } catch { return undefined; }
+		if (url.hostname === "qr.internal") {
+			// Inline SVG QR for /pair/: error correction M, scale 10, 2-module border, no size.
+			const text = url.searchParams.get("data") ?? "";
+			const qr = qrcode(0, "M");
+			qr.addData(text);
+			qr.make();
+			const n = qr.getModuleCount();
+			const border = 2;
+			const scale = 10;
+			let d = "";
+			for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${(c + border) * scale},${(r + border) * scale}h${scale}v${scale}h-${scale}z`;
+			const size = (n + border * 2) * scale;
+			const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#FFFFFF"/><path d="${d}" fill="#11161D"/></svg>`;
+			return new Response(svg, { headers: { "content-type": "image/svg+xml" } });
+		}
 		if (url.hostname === "vupload.internal") {
 			const req = typeof input === "string" || input instanceof URL ? new Request(`http://vupload${url.pathname}${url.search}`, init) : new Request(input, init);
 			return envSingleton.VUPLOAD.fetch(req);
