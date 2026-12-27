@@ -14,7 +14,32 @@ fn empty_response(status: u16) -> artery.Response {
     artery.Response { status, headers: artery.Headers.new(), body: std.bytes.Bytes.new() }
 }
 
-fn json_opt_text(v: std.json.Value, key: str) -> Option<str> { vsuite.text_at(v, key) }
+pub fn session_with_messages(text: str, msgs: Vec<Flash>) -> str {
+    let old = vsuite.parsed(text) ?? std.json.Value.Null
+    let items: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for m in msgs {
+        let mb: std.json.ObjectBuilder = std.json.object()
+        mb.push("tag", .Str { value: m.tag.clone() })
+        mb.push("text", .Str { value: m.text.clone() })
+        items.push(mb.finish())
+    }
+    let new_messages: std.json.Value = .List { items: move items }
+    let out: std.json.ObjectBuilder = std.json.object()
+    let found: bool = false
+    if old is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let k = keys[i].clone()
+            if k == "messages" {
+                out.push(k, new_messages.clone())
+                found = true
+            } else if i < values.len() {
+                out.push(k, values[i].clone())
+            }
+        }
+    }
+    if !found { out.push("messages", new_messages) }
+    std.json.encode<std.json.Value>(out.finish())
+}
 
 fn read_messages(c: Ctx) -> Vec<Flash> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
     let out: Vec<Flash> = []
@@ -36,21 +61,8 @@ fn write_messages(c: Ctx, msgs: Vec<Flash>) needs { Db, artery.Crypto, artery.Re
     let key = vsuite.hash_secret(token)?
     let rows = Db.query("SELECT session_data FROM django_session WHERE session_key = ?", [vsuite.text(key)])?
     if rows.len() != 1 { return }
-    let data = vsuite.parsed(rows[0].text("session_data")) ?? std.json.Value.Null
-    let uid = vsuite.int_at(data.clone(), "user_id") ?? 0
-    let auth_id = vsuite.text_at(data, "_auth_user_id") ?? "$uid"
-    let o = vsuite.Obj.new()
-    o.int("user_id", uid)
-    o.text("_auth_user_id", auth_id)
-    let items: Vec<str> = []
-    for m in msgs {
-        let mo = vsuite.Obj.new()
-        mo.text("tag", m.tag)
-        mo.text("text", m.text)
-        items.push(mo.done())
-    }
-    o.raw("messages", "[${std.text.join(items, ", ")}]")
-    let _ = Db.run("UPDATE django_session SET session_data = ? WHERE session_key = ?", [vsuite.text(o.done()), vsuite.text(key)])?
+    let updated = session_with_messages(rows[0].text("session_data"), msgs)
+    let _ = Db.run("UPDATE django_session SET session_data = ? WHERE session_key = ?", [vsuite.text(updated), vsuite.text(key)])?
 }
 
 fn take_messages(c: Ctx) -> Vec<Flash> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
@@ -103,59 +115,201 @@ fn path_photo_id(path: str, suffix: str, digits_start: u64) -> Option<i64> {
     .Some(n)
 }
 
+pub struct FileResult {
+    pub added: bool = false
+    pub problem: str = ""
+    pub quota: bool = false
+    pub log: str = ""
+}
+
+fn store_copy(c: Ctx, access: HubAccess, acct: Account, name: str, copy: DisplayCopy) -> FileResult needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let owner = "household:${access.household.id}"
+    let put = vupload_put(owner, "photo-${c.now}.webp", "image/webp", copy.data.clone())
+    let file_id: str = match put {
+        .Ok(id) => id,
+        .Err(e) => {
+            if e.code == "quota_exceeded" {
+                return FileResult { quota: true, problem: "The household's photo space is full. Delete some photos first." }
+            }
+            return FileResult { problem: "${name} didn't save. Try again.", log: "vUpload put failed: ${e.status} ${e.code}" }
+        }
+    }
+    let inserted = try {
+        let _ = Db.run("INSERT INTO photos_slideshowphoto (household_id, uploaded_by_id, file_id, width, height, size, is_hidden, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)", [vsuite.int(access.household.id), vsuite.int(acct.id), vsuite.text(file_id.clone()), vsuite.int(copy.width), vsuite.int(copy.height), vsuite.int(copy.data.len().to_i64()), vsuite.text(vsuite.iso(c.now))])?
+        true
+    } catch { artery.BindingError { .. } => false }
+    if !inserted {
+        let _ = delete_file(file_id)
+        return FileResult { problem: "${name} didn't save. Try again.", log: "photo record insert failed" }
+    }
+    FileResult { added: true }
+}
+
+fn finish_upload_results(c: Ctx, json_mode: bool, added: i64, problems: Vec<str>, logs: Vec<str>) -> artery.Response needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    if json_mode {
+        let o = vsuite.Obj.new()
+        o.bool("ok", added > 0)
+        if added == 0 {
+            let err_text: str = if problems.len() > 0 { problems[0].clone() } else { "Pick at least one photo." }
+            o.text("error", err_text)
+            o.bool("quota", problems.len() > 0 && problems[0].contains("photo space is full"))
+        }
+        let out = artery.Response.json(200, o.done())
+        if logs.len() > 0 { out.log = std.text.join(logs, " | ") }
+        return out
+    }
+    let flashes: Vec<Flash> = []
+    if added > 0 {
+        let plural: str = if added != 1 { "s" } else { "" }
+        flashes.push(Flash { tag: "success", text: "Added ${added} photo${plural} to the slideshow." })
+    }
+    for p in problems { flashes.push(Flash { tag: "error", text: p.clone() }) }
+    add_messages(c.clone(), flashes)?
+    let out = vsuite.go("/photos/")
+    if logs.len() > 0 { out.log = std.text.join(logs, " | ") }
+    out
+}
+
+fn upload_preconverted(c: Ctx, access: HubAccess, acct: Account, json_mode: bool) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
+    let raw = c.req.text()
+    let v = vsuite.parsed(raw) ?? std.json.Value.Null
+    let files = vsuite.list_at(v, "files") ?? []
+    let added: i64 = 0
+    let problems: Vec<str> = []
+    let logs: Vec<str> = []
+    for item in files {
+        let name = vsuite.text_at(item.clone(), "name") ?? "photo"
+        let ok_flag = vsuite.is_true(item.clone(), "ok")
+        if !ok_flag {
+            let p = vsuite.text_at(item.clone(), "problem") ?? "${name} didn't save. Try again."
+            problems.push(p)
+            if vsuite.text_at(item, "log") is .Some(l) { if l.len() > 0 { logs.push(l.clone()) } }
+            if problems[problems.len() - 1].contains("photo space is full") { break }
+            continue
+        }
+        let .Some(b64) = vsuite.text_at(item, "data") else {
+            problems.push("${name} didn't save. Try again.")
+            continue
+        }
+        let .Some(bytes) = vsuite.unb64std(b64) else {
+            problems.push("${name} didn't save. Try again.")
+            logs.push("preconverted image was not base64")
+            continue
+        }
+        let copy = match accept_preconverted(bytes) {
+            .Ok(cc) => cc,
+            .Err(e) => {
+                if e.kind == "service" {
+                    problems.push("${name} didn't save. Try again.")
+                } else {
+                    problems.push("${name}: ${e.message}")
+                }
+                if e.log.len() > 0 { logs.push(e.log.clone()) }
+                continue
+            }
+        }
+        let res = store_copy(c.clone(), access.clone(), acct.clone(), name, copy)?
+        if res.log.len() > 0 { logs.push(res.log.clone()) }
+        if res.added { added += 1; continue }
+        problems.push(res.problem.clone())
+        if res.quota { break }
+    }
+    finish_upload_results(c.clone(), json_mode, added, problems, logs)?
+}
+
+fn process_file(c: Ctx, access: HubAccess, acct: Account, part: UploadPart) -> FileResult needs { Db, artery.Fetch, artery.Vars } fails { artery.BindingError } {
+    let name = upload_name(part.filename.clone())
+    if part.data.len().to_i64() > PHOTO_MAX_UPLOAD_BYTES {
+        return FileResult { problem: "${name} is over ${PHOTO_MAX_MB} MB." }
+    }
+    let copy = match display_copy(part.data.clone()) {
+        .Ok(c) => c,
+        .Err(e) => {
+            if e.kind == "service" {
+                return FileResult { problem: "${name} didn't save. Try again.", log: e.log }
+            }
+            return FileResult { problem: "${name}: ${e.message}", log: e.log }
+        }
+    }
+    store_copy(c, access, acct, name, copy)?
+}
+
+fn upload_summary_json(c: Ctx, v: std.json.Value) -> artery.Response needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let added: i64 = vsuite.int_at(v.clone(), "added") ?? 0
+    if added < 0 || added > PHOTO_REQUEST_MAX_FILES {
+        return artery.Response.text(400, "Bad summary.\n")
+    }
+    let probs: Vec<str> = []
+    for item in vsuite.list_at(v, "problems") ?? [] {
+        if item is .Str { value } {
+            if value.len() == 0 || value.len() > 2000 { return artery.Response.text(400, "Bad summary.\n") }
+            probs.push(value.clone())
+        } else {
+            return artery.Response.text(400, "Bad summary.\n")
+        }
+    }
+    if probs.len().to_i64() > PHOTO_REQUEST_MAX_FILES { return artery.Response.text(400, "Bad summary.\n") }
+    let flashes: Vec<Flash> = []
+    if added > 0 {
+        let plural: str = if added != 1 { "s" } else { "" }
+        flashes.push(Flash { tag: "success", text: "Added ${added} photo${plural} to the slideshow." })
+    }
+    for p in probs { flashes.push(Flash { tag: "error", text: p.clone() }) }
+    add_messages(c.clone(), flashes)?
+    empty_response(204)
+}
+
 fn upload_photo(c: Ctx, access: HubAccess, acct: Account) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
+    if (c.req.header("x-vhub-photo-preflight") ?? "") == "1" { return empty_response(204) }
+    let json_mode: bool = (c.req.header("x-photo-json") ?? "") == "1"
+    if (c.req.header("x-vhub-photo-preconverted") ?? "") == "1" {
+        return upload_preconverted(c.clone(), access, acct, json_mode)?
+    }
+    if json_mode {
+        let raw = c.req.text()
+        let trimmed = raw.trim()
+        if trimmed.starts_with("{") {
+            let v = vsuite.parsed(trimmed) ?? std.json.Value.Null
+            return upload_summary_json(c.clone(), v)?
+        }
+    }
     let ct = c.req.header("content-type") ?? ""
     let parts = parse_multipart_files(c.req.body.view_of(), ct)
     let files: Vec<UploadPart> = []
     for p in parts { if p.field == "photos" && p.filename.len() > 0 { files.push(p.clone()) } }
     if files.len() == 0 {
+        if json_mode {
+            let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", "Pick at least one photo."); o.bool("quota", false)
+            return artery.Response.json(200, o.done())
+        }
         let msg = Flash { tag: "error", text: "Pick at least one photo." }
         add_messages(c.clone(), [msg])?
         return vsuite.go("/photos/")
     }
     if files.len().to_i64() > PHOTO_REQUEST_MAX_FILES {
-        let res = artery.Response.text(400, "Too many files.\n")
-        return res
+        return artery.Response.text(400, "Too many files.\n")
+    }
+    if json_mode {
+        let res = process_file(c.clone(), access, acct, files[0].clone())?
+        let o = vsuite.Obj.new()
+        o.bool("ok", res.added)
+        if !res.added {
+            o.text("error", res.problem.clone())
+            o.bool("quota", res.quota)
+        }
+        let out = artery.Response.json(200, o.done())
+        if res.log.len() > 0 { out.log = res.log.clone() }
+        return out
     }
     let mut_added: i64 = 0
     let problems: Vec<str> = []
+    let logs: Vec<str> = []
     for part in files {
-        let name = upload_name(part.filename.clone())
-        if part.data.len().to_i64() > PHOTO_MAX_UPLOAD_BYTES {
-            problems.push("${name} is over ${PHOTO_MAX_MB} MB.")
-            continue
-        }
-        let copy = match display_copy(part.data.clone()) {
-            .Ok(c) => c,
-            .Err(e) => {
-                problems.push("${name}: ${e.message}")
-                continue
-            }
-        }
-        let owner = "household:${access.household.id}"
-        let put = vupload_put(owner, "photo-${c.now}.webp", "image/webp", copy.data.clone())
-        let file_id: str = match put {
-            .Ok(id) => id,
-            .Err(e) => {
-                if e.code == "quota_exceeded" {
-                    problems.push("The household's photo space is full. Delete some photos first.")
-                    break
-                }
-                problems.push("${name} didn't save. Try again.")
-                continue
-            }
-        }
-        let inserted = try {
-            let _ = Db.run("INSERT INTO photos_slideshowphoto (household_id, uploaded_by_id, file_id, width, height, size, is_hidden, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)", [vsuite.int(access.household.id), vsuite.int(acct.id), vsuite.text(file_id.clone()), vsuite.int(copy.width), vsuite.int(copy.height), vsuite.int(copy.data.len().to_i64()), vsuite.text(vsuite.iso(c.now))])?
-            true
-        } catch { artery.BindingError { .. } => false }
-        if !inserted {
-            // BUGS #6: the bytes were stored but the row wasn't; remove the orphan.
-            let _ = delete_file(file_id)
-            problems.push("${name} didn't save. Try again.")
-            continue
-        }
-        mut_added += 1
+        let res = process_file(c.clone(), access.clone(), acct.clone(), part.clone())?
+        if res.log.len() > 0 { logs.push(res.log.clone()) }
+        if res.added { mut_added += 1; continue }
+        problems.push(res.problem.clone())
+        if res.quota { break }
     }
     let flashes: Vec<Flash> = []
     if mut_added > 0 {
@@ -164,7 +318,9 @@ fn upload_photo(c: Ctx, access: HubAccess, acct: Account) -> artery.Response nee
     }
     for p in problems { flashes.push(Flash { tag: "error", text: p.clone() }) }
     add_messages(c.clone(), flashes)?
-    vsuite.go("/photos/")
+    let out = vsuite.go("/photos/")
+    if logs.len() > 0 { out.log = std.text.join(logs, " | ") }
+    out
 }
 
 fn render_manage(c: Ctx, access: HubAccess, acct: Account) -> artery.Response needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
@@ -211,11 +367,10 @@ fn toggle_hidden(c: Ctx, id: i64) -> artery.Response needs { Db, artery.Crypto, 
     }
     let acct = c.account.clone() ?? Account {}
     let .Some(photo) = find_photo(access.household.id, id)? else { return artery.Response.not_found() }
-    if !can_change(access, photo.clone(), acct) { return artery.Response.not_found() }
+    if !can_change(access.clone(), photo.clone(), acct) { return artery.Response.not_found() }
     let _ = Db.run("UPDATE photos_slideshowphoto SET is_hidden = 1 - is_hidden WHERE id = ? AND household_id = ?", [vsuite.int(id), vsuite.int(access.household.id)])?
     vsuite.go("/photos/")
 }
-
 
 fn delete_photo(c: Ctx, id: i64) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
     let access = match require_household(c.clone())? {
@@ -254,7 +409,6 @@ pub fn photo_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, artery
         return .Some(render_manage(c.clone(), access, acct)?)
     }
     if !path.starts_with("/photos/") { return .None }
-    // /photos/<int>.webp
     if path.ends_with(".webp") {
         let .Some(id) = path_photo_id(path.clone(), ".webp", 8) else { return .None }
         return .Some(serve_image(c.clone(), id)?)

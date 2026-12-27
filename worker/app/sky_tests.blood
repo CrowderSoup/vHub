@@ -126,3 +126,21 @@ test "weather HTML partial matches templates/hub/_weather.html" {
     let calm = Weather { temp: 1, high: 2, low: 3, icon: "🌡️", words: "", unit: "C" }
     assert weather_html(.Some(calm)).contains("<small>H 2° L 3°</small>")
 }
+
+test "user-supplied URLs never reach internal binding hosts" {
+    for bad in [
+        "https://vupload.internal/v1/uploads", "https://images.internal/v1/transform",
+        "https://qr.internal/?data=x", "https://srcfetch.internal/fetch",
+        "http://VUPLOAD.internal./x", "webcal://images.internal/x",
+        "https://user@images.internal/x", "https://qr.internal:443/x", "https://a.internal/x",
+    ] {
+        assert user_fetch_https(bad) is .None
+    }
+    assert user_fetch_https("https://calendar.example.com/feed.ics") is .Some("https://calendar.example.com/feed.ics")
+    assert user_fetch_https("webcal://calendar.example.com/feed.ics") is .Some("https://calendar.example.com/feed.ics")
+    assert user_fetch_https("http://calendar.example.com/feed.ics") is .None
+    assert url_host("https://user@vupload.internal:8443/x") is .Some("vupload.internal")
+    assert is_internal_host("IMAGES.internal") && !is_internal_host("example.com")
+    // an internal-looking path on a normal host is fine
+    assert user_fetch_https("https://example.com/vupload.internal") is .Some("https://example.com/vupload.internal")
+}

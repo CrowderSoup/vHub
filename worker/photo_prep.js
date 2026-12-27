@@ -233,6 +233,8 @@ async function parseMultipart(request, boundary, env, maxBody) {
   let fieldFilename = null;
   let fieldData = new Uint8Array(0);
   let fieldTooBig = false;
+  let tooMany = false;
+  let fileParts = 0;
   const files = [];
   let current = null;
 
@@ -282,6 +284,10 @@ async function parseMultipart(request, boundary, env, maxBody) {
     fieldFilename = fn ? fn[1] : null;
     fieldData = new Uint8Array(0);
     fieldTooBig = false;
+    if (fieldFilename !== null) {
+      fileParts += 1;
+      if (fileParts > 40) { tooMany = true; current = null; return; }
+    }
     if (fieldFilename !== null && fieldName === "photos") {
       const name = uploadName(fieldFilename);
       current = { name, status: "head", head: new Uint8Array(0), count: 0, tooBig: false, problem: "", log: "", writer: null, imagePromise: null, writeError: "" };
@@ -374,14 +380,17 @@ async function parseMultipart(request, boundary, env, maxBody) {
         buf = concat(buf, value);
       }
       await process(false);
+      if (tooMany) { try { await reader.cancel(); } catch {} break; }
     }
     if (!tooBig) await process(true);
   } finally {
     try { reader.releaseLock(); } catch {}
   }
-  if (tooBig) return { tooLarge: true, files: [] };
+  if (tooBig) return { tooLarge: true, tooMany: false, files: [] };
+  if (tooMany) return { tooLarge: false, tooMany: true, files: [] };
   return {
     tooLarge: false,
+    tooMany: false,
     files: files.map((f) => f.ok
       ? { name: f.name, ok: true, data: f.b64 }
       : { name: f.name, ok: false, problem: f.problem, log: f.log || "" }),
@@ -416,6 +425,7 @@ export async function handlePhotoMultipart(request, env, ctx, app, maxBody) {
     return app.fetch(new Request(request.url, { method: "POST", headers: h, body: "" }), env, ctx);
   }
   if (parsed.tooLarge) return tooLarge();
+  if (parsed.tooMany) return new Response("Too many files.\n", { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
   const forward = new Headers(clean);
   forward.delete("content-length");
   forward.delete("content-type");

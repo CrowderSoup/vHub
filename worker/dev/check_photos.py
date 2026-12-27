@@ -9,13 +9,21 @@ try:
 except ImportError:
     os.execv(os.path.join(APP, ".venv/bin/python"), [os.path.join(APP, ".venv/bin/python"), __file__] + sys.argv[1:])
 
-import hashlib, io, json, re, secrets, sqlite3, struct, subprocess, tempfile, time, urllib.parse, uuid
-from PIL import Image, ImageDraw
+import hashlib, io, json, re, secrets, shutil, sqlite3, struct, subprocess, tempfile, threading, time, urllib.parse, uuid
+from PIL import Image, ImageDraw, ImageOps
 from PIL.TiffImagePlugin import IFDRational
 sys.path.insert(0, HERE)
 from check_support import (Server, DjangoServer, DjangoClient, Client, FakeUpstream, compare,
                            sha256_hex, wait_memory, db_rows, db_one, db_exec, R)
 from compare import norm_html
+
+def normalize_manage(html):
+    """Compare the server HTML, ignoring the intentional page-script change and 30/20 MB."""
+    h = html.replace("Up to 30 MB", "Up to 20 MB")
+    i = h.rfind("</main>")
+    if i >= 0:
+        h = h[:i + 7] + re.sub(r"<script>.*?</script>", "", h[i + 7:], flags=re.S)
+    return norm_html(h)
 
 failed = []
 skipped = []
@@ -83,6 +91,44 @@ def make_gif():
 def make_tiff():
     buf = io.BytesIO(); Image.new("RGB", (40, 30), (1, 2, 3)).save(buf, "TIFF"); return buf.getvalue()
 
+
+QUAD = [(230, 30, 30), (30, 190, 60), (40, 70, 210), (230, 200, 30)]
+
+def make_canonical():
+    im = Image.new("RGB", (240, 120), QUAD[0])
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, 119, 59], fill=QUAD[0]); d.rectangle([120, 0, 239, 59], fill=QUAD[1])
+    d.rectangle([0, 60, 119, 119], fill=QUAD[2]); d.rectangle([120, 60, 239, 119], fill=QUAD[3])
+    return im
+
+def make_oriented_jpeg(orientation):
+    from PIL import Image as I
+    canonical = make_canonical()
+    T = I.Transpose
+    inverse = {2: T.FLIP_LEFT_RIGHT, 3: T.ROTATE_180, 4: T.FLIP_TOP_BOTTOM, 5: T.TRANSPOSE, 6: T.ROTATE_90, 7: T.TRANSVERSE, 8: T.ROTATE_270}
+    candidate = canonical if orientation == 1 else canonical.transpose(inverse[orientation])
+    ex = Image.Exif(); ex[0x0112] = orientation
+    buf = io.BytesIO(); candidate.save(buf, "JPEG", quality=95, exif=ex)
+    data = buf.getvalue()
+    # sanity: Pillow's exif_transpose gives the canonical upright pixels/dimensions
+    fixed = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+    assert fixed.size == (240, 120), (orientation, fixed.size)
+    return data
+
+def check_upright(webp_bytes, where=""):
+    im = Image.open(io.BytesIO(webp_bytes)).convert("RGB")
+    if im.size != (240, 120): return False, f"{where} size {im.size}"
+    pts = [(60, 30), (180, 30), (60, 90), (180, 90)]
+    for i, (x, y) in enumerate(pts):
+        px = im.getpixel((x, y))
+        near = min(range(4), key=lambda k: sum((px[j] - QUAD[k][j]) ** 2 for j in range(3)))
+        if near != i: return False, f"{where} quadrant {i} got {px} near {near}"
+    return True, ""
+
+def make_corrupt_png():
+    good = make_png()
+    return good[:45]  # valid PNG header/IHDR, truncated image data
+
 def riff_chunks(b):
     if len(b) < 12 or b[:4] != b"RIFF" or b[8:12] != b"WEBP": return None
     out = []; pos = 12
@@ -129,6 +175,115 @@ def upload_django(dc, files, fields=None):
 
 def worker_cookies(c): return c.cookie_header()
 
+
+def make_big_oriented_jpeg(orientation=6, w=3000, h=1500):
+    im = Image.new("RGB", (w, h), QUAD[0])
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, 0, w // 2 - 1, h // 2 - 1], fill=QUAD[0])
+    d.rectangle([w // 2, 0, w - 1, h // 2 - 1], fill=QUAD[1])
+    d.rectangle([0, h // 2, w // 2 - 1, h - 1], fill=QUAD[2])
+    d.rectangle([w // 2, h // 2, w - 1, h - 1], fill=QUAD[3])
+    T = Image.Transpose
+    inverse = {2: T.FLIP_LEFT_RIGHT, 3: T.ROTATE_180, 4: T.FLIP_TOP_BOTTOM, 5: T.TRANSPOSE, 6: T.ROTATE_90, 7: T.TRANSVERSE, 8: T.ROTATE_270}
+    candidate = im if orientation == 1 else im.transpose(inverse[orientation])
+    ex = Image.Exif(); ex[0x0112] = orientation
+    buf = io.BytesIO(); candidate.save(buf, "JPEG", quality=85, exif=ex)
+    return buf.getvalue()
+
+def jpeg_padded(data, target):
+    """Insert COM segments right after the SOF marker (dimensions still come early) to reach target bytes."""
+    i = 2; ins = None
+    while i + 4 <= len(data):
+        if data[i] != 0xFF: i += 1; continue
+        j = i
+        while j < len(data) and data[j] == 0xFF: j += 1
+        if j >= len(data): break
+        m = data[j]
+        if m in (0xD8, 0x01) or 0xD0 <= m <= 0xD7: i = j + 1; continue
+        if m == 0xDA or j + 2 >= len(data): break
+        L = struct.unpack_from(">H", data, j + 1)[0]
+        if L < 2: break
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            ins = j + 1 + L; break
+        i = j + 1 + L
+    assert ins is not None, "no SOF"
+    pad = target - len(data)
+    assert pad >= 4, pad
+    chunks = bytearray()
+    left = pad
+    while left > 0:
+        size = min(left, 65537)
+        if 0 < left - size < 4: size = left - 4
+        chunks += b"\xff\xfe" + struct.pack(">H", size - 2) + b"\x00" * (size - 4)
+        left -= size
+    out = data[:ins] + bytes(chunks) + data[ins:]
+    assert len(out) == target
+    return out
+
+def check_upright_size(webp_bytes, w, h):
+    im = Image.open(io.BytesIO(webp_bytes)).convert("RGB")
+    if im.size != (w, h): return False, f"size {im.size}, want {(w, h)}"
+    pts = [(w // 4, h // 4), (3 * w // 4, h // 4), (w // 4, 3 * h // 4), (3 * w // 4, 3 * h // 4)]
+    for i, (x, y) in enumerate(pts):
+        px = im.getpixel((x, y))
+        near = min(range(4), key=lambda k: sum((px[j] - QUAD[k][j]) ** 2 for j in range(3)))
+        if near != i: return False, f"quadrant {i} at {(x, y)} got {px} near {near}"
+    return True, ""
+
+PW_MODULE = "/home/crowdersoup/.local/share/mise/installs/npm-playwright/1.65.0/node_modules/playwright/index.mjs"
+PW_CHROME = os.path.expanduser("~/.cache/ms-playwright/chromium-1255/chrome-linux-arm64/chrome")
+
+BROWSER_JS = r"""
+import fs from "node:fs";
+import path from "node:path";
+const { chromium } = await import("file://" + process.env.PW_MODULE);
+const [base, cookie, dir] = process.argv.slice(2);
+const browser = await chromium.launch({ headless: true, executablePath: process.env.PW_CHROME, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+const ctx = await browser.newContext();
+await ctx.addCookies([{ name: "sessionid", value: cookie, domain: "127.0.0.1", path: "/" }]);
+const page = await ctx.newPage();
+await page.goto(base + "/photos/");
+const files = fs.readdirSync(dir).sort().map((n) => path.join(dir, n));
+const nav = page.waitForNavigation({ waitUntil: "load", timeout: 240000 });
+await page.locator('input[type=file]').setInputFiles(files);
+await nav;
+const text = await page.evaluate(() => document.body.innerText);
+await browser.close();
+console.log(JSON.stringify({ text }));
+"""
+
+def tree_pids(root_pid):
+    pids = []; seen = set(); stack = [root_pid]
+    while stack:
+        pid = stack.pop()
+        if pid in seen: continue
+        seen.add(pid); pids.append(pid)
+        try:
+            with open(f"/proc/{pid}/task/{pid}/children") as f:
+                stack.extend(int(x) for x in f.read().split())
+        except OSError: pass
+    return pids
+
+def pid_rss_kb(pid):
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"): return int(line.split()[1])
+    except OSError: pass
+    return 0
+
+def tree_rss_kb(root_pid, workerd_only=False):
+    total = 0
+    for pid in tree_pids(root_pid):
+        if workerd_only:
+            try:
+                cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+            except OSError:
+                continue
+            if b"workerd" not in cmd.lower(): continue
+        total += pid_rss_kb(pid)
+    return total
+
 TOKEN1, TOKEN2, TOKEN3 = "P" * 43, "Q" * 43, "R" * 43
 DEVTOK = "photo-device-token-abcdefghijklmnopqrstuvwxyz"
 SEED = f"""
@@ -149,7 +304,7 @@ INSERT INTO households_householdmember (id, household_id, user_id, display_name,
  (2, 2, 2, 'Zed', '#0F766E', 'admin', NULL, 0),
  (3, 1, 3, 'Avery', '#6E7A86', 'member', NULL, 1);
 INSERT INTO django_session (session_key, session_data, expire_date) VALUES
- ('{sha256_hex(TOKEN1)}', '{{"user_id":1}}', '2099-01-01T00:00:00+00:00'),
+ ('{sha256_hex(TOKEN1)}', '{{"user_id":1,"pairing_device_code":"keep-pairing-token","place_results":[{{"name":"Denver","latitude":39.74}}]}}', '2099-01-01T00:00:00+00:00'),
  ('{sha256_hex(TOKEN2)}', '{{"user_id":2}}', '2099-01-01T00:00:00+00:00'),
  ('{sha256_hex(TOKEN3)}', '{{"user_id":3}}', '2099-01-01T00:00:00+00:00');
 INSERT INTO devices_hubdevice (id, household_id, name, token_hash, approved_at) VALUES
@@ -232,15 +387,15 @@ try:
     diffs = compare(dj.base, worker.main, [{"name": "photos empty", "path": "/photos/", "old_headers": {"cookie": dc.cookie_header()}, "new_headers": {"cookie": wc.cookie_header()}}])
     def mb_only(diffs):
         return len(diffs) == 1 and all("html" in p for p in diffs[0][1])
-    ok("photos empty page differs from Django only in the 20 vs 30 MB text", mb_only(diffs), diffs)
+    ok("photos empty page differs from Django only in the 20 vs 30 MB text and upload script", len(diffs) == 1 and all("html" in p for p in diffs[0][1]), diffs)
     rd = dc.get("/photos/"); rw = wc.get("/photos/")
     ok("manage HTML matches Django after max_mb text normalization",
-       norm_html(rd.body.replace("Up to 30 MB", "Up to 20 MB")) == norm_html(rw.body), (norm_html(rd.body)[:300], norm_html(rw.body)[:300]))
+       normalize_manage(rd.body) == normalize_manage(rw.body), (norm_html(rd.body)[:300], norm_html(rw.body)[:300]))
     r1 = wc.post_form("/photos/", {}); r2 = dc.post_form("/photos/", {})
     ok("POST /photos/ with no files redirects on both", r1.status == 302 and r1.header("location") == "/photos/" and r2.status == 302 and r2.header("location") == "/photos/", (r1.status, r1.header("location"), r2.status, r2.header("location")))
     rd = dc.get("/photos/"); rw = wc.get("/photos/")
     ok("no-files flash notice matches Django",
-       "Pick at least one photo." in rw.body and "Pick at least one photo." in rd.body and norm_html(rd.body.replace("Up to 30 MB", "Up to 20 MB")) == norm_html(rw.body), (rw.body[:500], rd.body[:500]))
+       "Pick at least one photo." in rw.body and "Pick at least one photo." in rd.body and normalize_manage(rd.body) == normalize_manage(rw.body), (rw.body[:500], rd.body[:500]))
 
     # --- metadata JPEG upload -> stored bytes have no metadata ----------------------------
     r = upload_worker(wc, [("photos", "gps.jpg", meta_jpeg, "image/jpeg")])
@@ -259,6 +414,104 @@ try:
     ok("orientation + 1920 shrink: 4000x3000 orientation 6 -> 1440x1920 and row matches",
        dims == (1440, 1920) and (row["width"], row["height"]) == (1440, 1920) and row["size"] == len(stored), (dims, row, len(stored)))
     ok("upload flash says Added 1 photo", "Added 1 photo to the slideshow." in wc.get("/photos/").body)
+
+    # --- point 5: messages only replace the messages key, preserving other session fields ----
+    sess = json.loads(db_one(worker, "SELECT session_data FROM django_session WHERE session_key=?", (sha256_hex(TOKEN1),)))
+    ok("write_messages keeps unrelated session fields after flash",
+       sess.get("pairing_device_code") == "keep-pairing-token" and sess.get("place_results") == [{"name": "Denver", "latitude": 39.74}]
+       and isinstance(sess.get("messages"), list) and len(sess["messages"]) == 0, sess)
+    r = upload_worker(wc, [("photos", "sess.png", make_png(seed=7), "image/png")])
+    sess2 = json.loads(db_one(worker, "SELECT session_data FROM django_session WHERE session_key=?", (sha256_hex(TOKEN1),)))
+    ok("a pending flash keeps unrelated session fields",
+       sess2.get("pairing_device_code") == "keep-pairing-token" and sess2.get("place_results") == [{"name": "Denver", "latitude": 39.74}]
+       and len(sess2.get("messages", [])) == 1, sess2)
+    wc.get("/photos/")
+    sess3 = json.loads(db_one(worker, "SELECT session_data FROM django_session WHERE session_key=?", (sha256_hex(TOKEN1),)))
+    ok("reading and clearing the flash keeps unrelated session fields",
+       sess3.get("pairing_device_code") == "keep-pairing-token" and sess3.get("place_results") == [{"name": "Denver", "latitude": 39.74}], sess3)
+
+    # --- point 2: EXIF orientations 1..8 stored upright (pixels and width/height) ----------
+    oriented_ok = True; oriented_why = ""
+    for o in range(1, 9):
+        src = make_oriented_jpeg(o)
+        r = upload_worker(wc, [("photos", f"ori{o}.jpg", src, "image/jpeg")])
+        f = latest_file(worker)
+        row = db_rows(worker, "SELECT width, height FROM photos_slideshowphoto ORDER BY id DESC LIMIT 1")[0]
+        good, why = check_upright(f["body"], f"orientation {o}") if f and f["body"] else (False, f"no bytes for {o}")
+        if r.status != 302 or row["width"] != 240 or row["height"] != 120 or not good:
+            oriented_ok = False; oriented_why += why + "; "; break
+        wc.get("/photos/")
+    ok("EXIF orientations 1..8 (all transforms/mirrors) stored upright with 240x120 pixels", oriented_ok, oriented_why)
+
+    # --- point 4: peak workerd memory for one 20 MB photo, delta well under 128 MB ---
+    mem20 = jpeg_padded(make_oriented_jpeg(1), 20 * 1024 * 1024)
+    ok("memory fixture is a 20 MB decodable JPEG", len(mem20) == 20 * 1024 * 1024 and Image.open(io.BytesIO(mem20)).size == (240, 120), Image.open(io.BytesIO(mem20)).size)
+    wc.get("/photos/"); time.sleep(0.3)
+    base_worker = tree_rss_kb(worker.proc.pid, workerd_only=True)
+    base_all = tree_rss_kb(worker.proc.pid)
+    peak_worker = [base_worker]; peak_all = [base_all]; stop_poll = threading.Event()
+    def poll_mem():
+        while not stop_poll.is_set():
+            r = tree_rss_kb(worker.proc.pid, workerd_only=True)
+            if r > peak_worker[0]: peak_worker[0] = r
+            ra = tree_rss_kb(worker.proc.pid)
+            if ra > peak_all[0]: peak_all[0] = ra
+            time.sleep(0.01)
+    pt = threading.Thread(target=poll_mem, daemon=True); pt.start()
+    r = upload_worker(wc, [("photos", "memory20.jpg", mem20, "image/jpeg")])
+    time.sleep(0.4)
+    stop_poll.set(); pt.join(2)
+    delta_mb = (peak_worker[0] - base_worker) / 1024.0
+    node_delta_mb = ((peak_all[0] - base_all) - (peak_worker[0] - base_worker)) / 1024.0
+    ok(f"20 MB photo peak Worker memory delta well under 128 MB ({delta_mb:.1f} MB; local Node Miniflare+sharp helper +{node_delta_mb:.1f} MB)",
+       r.status == 302 and "Added 1 photo to the slideshow." in wc.get("/photos/").body and delta_mb < 96.0, (r.status, base_worker, peak_worker[0], delta_mb, base_all, peak_all[0], node_delta_mb))
+    del mem20
+
+    # --- point 3: headless browser JS uploads 12 files one by one, shrinks >20 MB, aggregates ---
+    bdir = tempfile.mkdtemp(prefix="vhub-browser-", dir="/tmp/opencode")
+    try:
+        for i in range(10):
+            open(os.path.join(bdir, f"small-{i:02d}.png"), "wb").write(make_png(120, 80, (40 + i * 15, 60 + i * 10, 180 - i * 12), seed=i + 1))
+        big_ok = jpeg_padded(make_big_oriented_jpeg(6, 3000, 1500), 20 * 1024 * 1024 + 200_000)
+        open(os.path.join(bdir, "big-decodable.jpg"), "wb").write(big_ok)
+        big_bad = b"\xff\xd8\xff" + b"\x00" * (20 * 1024 * 1024 + 100_000)
+        open(os.path.join(bdir, "big-undecodable.jpg"), "wb").write(big_bad)
+        script = os.path.join(bdir, "browser.mjs")
+        open(script, "w").write(BROWSER_JS)
+        before_photos = db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto")
+        env = dict(os.environ, PW_MODULE=PW_MODULE, PW_CHROME=PW_CHROME)
+        cp = subprocess.run(["node", script, worker.main, TOKEN1, bdir], capture_output=True, text=True, timeout=300, env=env)
+        btxt = ""
+        if cp.returncode == 0:
+            try: btxt = json.loads(cp.stdout.strip().splitlines()[-1])["text"]
+            except Exception as e: btxt = f"bad browser output: {e} {cp.stdout[-500:]}"
+        after_photos = db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto")
+        ok("headless browser: 12 files -> summary says Added 11 photos and names the >20 MB undecodable file",
+           cp.returncode == 0 and "Added 11 photos to the slideshow." in btxt
+           and "big-undecodable.jpg is over 20 MB." in btxt and "big-decodable.jpg is over 20 MB." not in btxt
+           and "small-00.png" not in btxt and after_photos - before_photos == 11,
+           (cp.returncode, cp.stderr[-1000:], btxt[:1500], before_photos, after_photos))
+        brows = db_rows(worker, "SELECT f.body, f.filename, p.width, p.height FROM photos_slideshowphoto p JOIN _fake_vupload_files f ON f.id = p.file_id ORDER BY p.id DESC LIMIT 11")
+        brow = next((r for r in brows if (r["width"], r["height"]) == (1920, 960)), None)
+        up_ok, up_why = check_upright_size(brow["body"], 1920, 960) if brow and brow["body"] else (False, "no stored big-decodable photo")
+        ok("browser-shrunk >20 MB JPEG stored upright at 1920x960 (long side 1920)",
+           brow is not None and (brow["width"], brow["height"]) == (1920, 960) and up_ok,
+           (up_why, [(r["filename"], r["width"], r["height"]) for r in brows]))
+    finally:
+        shutil.rmtree(bdir, ignore_errors=True)
+
+    # --- point 6: Images failure is 'didn't save', logged with the real reason, no filename -
+    corrupt = make_corrupt_png()
+    before_rows = db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto")
+    r = upload_worker(wc, [("photos", "corrupt-name.png", corrupt, "image/png")])
+    body = wc.get("/photos/").body
+    logtext = open(os.path.join(worker.state, "worker.log"), errors="replace").read()
+    ok("Images decode/service failure says didn't save and does not store a row",
+       r.status == 302 and "corrupt-name.png didn&#x27;t save. Try again." in body and "corrupt-name.png: " not in body
+       and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before_rows, body[:800])
+    log_lines = [ln for ln in logtext.splitlines() if "images conversion" in ln]
+    ok("Images failure logs the real reason without the file name",
+       len(log_lines) > 0 and "corrupt-name.png" not in log_lines[-1], (log_lines[-3:], logtext[-1500:]))
 
     # --- WebP input carrying metadata -> stored clean -------------------------------------
     r = upload_worker(wc, [("photos", "meta.webp", meta_webp, "image/webp")])
@@ -427,7 +680,7 @@ try:
     ok("Worker upload works", r.status == 302 and r.header("location") == "/photos/", (r.status, r.header("location")))
     rd = dc.get("/photos/"); rw = wc.get("/photos/")
     ok("manage HTML with photo differs from Django only in max_mb",
-       norm_html(rd.body.replace("Up to 30 MB", "Up to 20 MB")) == norm_html(rw.body) and "Added 1 photo to the slideshow." in rw.body and "Added 1 photo to the slideshow." in rd.body,
+       normalize_manage(rd.body) == normalize_manage(rw.body) and "Added 1 photo to the slideshow." in rw.body and "Added 1 photo to the slideshow." in rd.body,
        (norm_html(rd.body)[-1400:], norm_html(rw.body)[-1400:]))
     wrow = db_rows(worker, "SELECT id, file_id FROM photos_slideshowphoto WHERE household_id=1")[0]
     wpid, wfid = wrow["id"], wrow["file_id"]
@@ -442,13 +695,13 @@ try:
     ok("hide POST redirects /photos/ on both", r1.status == r2.status == 302 and r1.header("location") == r2.header("location") == "/photos/", (r1.status, r1.header("location"), r2.status, r2.header("location")))
     rd = dc.get("/photos/"); rw = wc.get("/photos/")
     ok("manage HTML after hide matches Django (mod max_mb)",
-       norm_html(rd.body.replace("Up to 30 MB", "Up to 20 MB")) == norm_html(rw.body),
+       normalize_manage(rd.body) == normalize_manage(rw.body),
        (norm_html(rd.body)[-1400:], norm_html(rw.body)[-1400:]))
     r1 = wc.post_form(f"/photos/{wpid}/delete", {}); r2 = dc.post_form(f"/photos/{dpid}/delete", {})
     ok("delete POST redirects /photos/ on both", r1.status == r2.status == 302 and r1.header("location") == r2.header("location") == "/photos/")
     rd = dc.get("/photos/"); rw = wc.get("/photos/")
     ok("manage HTML after delete matches Django (mod max_mb) and says Photo deleted.",
-       "Photo deleted." in rw.body and "Photo deleted." in rd.body and norm_html(rd.body.replace("Up to 30 MB", "Up to 20 MB")) == norm_html(rw.body),
+       "Photo deleted." in rw.body and "Photo deleted." in rd.body and normalize_manage(rd.body) == normalize_manage(rw.body),
        (norm_html(rd.body)[-1000:], norm_html(rw.body)[-1000:]))
     ok("Worker row deleted from D1 and vUpload marked deleted",
        db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto WHERE id=?", (wpid,)) == 0

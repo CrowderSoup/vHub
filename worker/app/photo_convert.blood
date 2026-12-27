@@ -12,7 +12,12 @@ pub const PHOTO_MAX_UPLOAD_BYTES: i64 = 20 * 1024 * 1024
 pub const PHOTO_MAX_MB: i64 = 20
 pub const PHOTO_REQUEST_MAX_FILES: i64 = 40
 
-pub struct PhotoError { pub message: str = "" }
+fn photo_text_200(s: str) -> str {
+    if s.len() <= 200 { return s.clone() }
+    s[0..s.floor_char_boundary(200)].clone()
+}
+
+pub struct PhotoError { pub message: str = "", pub kind: str = "not_photo", pub log: str = "" }
 pub struct PhotoInfo { pub format: str = "", pub width: i64 = 0, pub height: i64 = 0 }
 pub struct DisplayCopy { pub data: Vec<u8> = [], pub width: i64 = 0, pub height: i64 = 0, pub content_type: str = "image/webp" }
 pub struct UploadPart { pub field: str = "", pub filename: str = "", pub data: Vec<u8> = [] }
@@ -111,33 +116,71 @@ fn jpeg_dimensions(d: [u8]) -> Option<(i64, i64)> {
     .None
 }
 
+/// Strict RIFF/WEBP chunk list: exact RIFF size (no bytes after the end), valid padding.
 pub fn webp_chunks(data: [u8]) -> Option<Vec<(str, u64, u64)>> {
     if data.len() < 12 || !starts_with_bytes(data, 0, "RIFF") || !starts_with_bytes(data, 8, "WEBP") { return .None }
+    let riff_size: u64 = u32_le(data, 4)
+    let end: u64 = 8 + riff_size
+    if end != data.len() || end < 12 { return .None }
     let out: Vec<(str, u64, u64)> = []
     let mut_pos: u64 = 12
-    while mut_pos + 8 <= data.len() {
+    while mut_pos < end {
+        if mut_pos + 8 > end { return .None }
         let fourcc: str = std.text.from_utf8_lossy(data[mut_pos..mut_pos + 4])
         let size: u64 = u32_le(data, mut_pos + 4)
         let start: u64 = mut_pos + 8
-        if start + size > data.len() { return .None }
+        if start + size > end { return .None }
         out.push((fourcc, start, size))
-        mut_pos = start + size + (size % 2)
+        mut_pos = start + size
+        if size % 2 == 1 {
+            if mut_pos >= end || b(data, mut_pos) != 0u8 { return .None }
+            mut_pos += 1
+        }
     }
+    if mut_pos != end { return .None }
     .Some(out)
 }
 
-fn allowed_chunk(f: str) -> bool {
-    f == "VP8 " || f == "VP8L" || f == "VP8X" || f == "ALPH" || f == "ANIM" || f == "ANMF"
+fn still_chunk(f: str) -> bool {
+    f == "VP8 " || f == "VP8L" || f == "VP8X" || f == "ALPH"
+}
+
+/// Why a WebP output is refused: metadata flags/chunks, animation, unknown or repeated image
+/// chunks, or anything after the RIFF end. None means a clean still WebP.
+pub fn webp_problem(data: [u8]) -> Option<str> {
+    let .Some(chunks) = webp_chunks(data) else { return .Some("not a strict RIFF/WEBP") }
+    let mut_i: u64 = 0
+    let vp8: u64 = 0
+    let vp8l: u64 = 0
+    let vp8x: u64 = 0
+    let alph: u64 = 0
+    for c in chunks {
+        let f = c.0.clone()
+        if f == "ANIM" || f == "ANMF" { return .Some("animated WebP") }
+        if !still_chunk(f.clone()) { return .Some("unknown chunk ${f}") }
+        if f == "VP8X" {
+            vp8x += 1
+            if vp8x > 1 { return .Some("repeated VP8X") }
+            if mut_i != 0 { return .Some("VP8X is not first") }
+            if c.2 < 10 { return .Some("short VP8X") }
+            if (b(data, c.1) & 0x2E) != 0 { return .Some("metadata or animation flag set") }
+        } else if f == "VP8 " {
+            vp8 += 1; if vp8 > 1 { return .Some("repeated VP8") }
+        } else if f == "VP8L" {
+            vp8l += 1; if vp8l > 1 { return .Some("repeated VP8L") }
+        } else if f == "ALPH" {
+            alph += 1; if alph > 1 { return .Some("repeated ALPH") }
+        }
+        mut_i += 1
+    }
+    if vp8 + vp8l != 1 { return .Some("needs exactly one image chunk") }
+    if alph > 0 && vp8 == 0 { return .Some("ALPH without VP8") }
+    .None
 }
 
 /// True when the WebP carries metadata or isn't a WebP we can vouch for.
 pub fn webp_has_metadata(data: [u8]) -> bool {
-    let .Some(chunks) = webp_chunks(data) else { return true }
-    for c in chunks {
-        if !allowed_chunk(c.0.clone()) { return true }
-        if c.0 == "VP8X" && c.2 >= 1 && (b(data, c.1) & 0x2C) != 0 { return true }
-    }
-    false
+    webp_problem(data) is .Some(_)
 }
 
 pub fn strip_webp_metadata(data: [u8]) -> Option<Vec<u8>> {
@@ -149,12 +192,12 @@ pub fn strip_webp_metadata(data: [u8]) -> Option<Vec<u8>> {
     let kept: u64 = 0
     let image_chunks: u64 = 0
     for c in chunks {
-        if !allowed_chunk(c.0.clone()) { continue }
+        if !still_chunk(c.0.clone()) { continue }
         let f = c.0; let start = c.1; let size = c.2
         out.push_str(f.clone())
         out.push_u32_le(size.to_u32())
         if f == "VP8X" && size >= 1 {
-            out.push_byte(b(data, start) & 0xD3)
+            out.push_byte(b(data, start) & 0xD1)
             let i: u64 = 1
             while i < size { out.push_byte(b(data, start + i)); i += 1 }
         } else {
@@ -163,7 +206,7 @@ pub fn strip_webp_metadata(data: [u8]) -> Option<Vec<u8>> {
         }
         if size % 2 == 1 { out.push_byte(0) }
         kept += 1
-        if f == "VP8 " || f == "VP8L" || f == "ANMF" { image_chunks += 1 }
+        if f == "VP8 " || f == "VP8L" { image_chunks += 1 }
     }
     if kept == 0 || image_chunks == 0 { return .None }
     let total: u64 = out.len() - 8
@@ -247,13 +290,16 @@ pub fn display_copy(data: Vec<u8>) -> Result<DisplayCopy, PhotoError> needs { ar
     let _ = info
     let url = "https://images.internal/v1/transform?width=1920&height=1920&fit=scale-down&format=image/webp&quality=82"
     let res = try { artery.Fetch.send(artery.Request { method: "POST", url: url, body: data.clone() })? } catch {
-        artery.BindingError { .. } => return .Err(PhotoError { message: "That file isn't a photo vHub can read." }),
+        artery.BindingError { reason } => return .Err(PhotoError { kind: "service", message: "", log: "images conversion failed: ${reason}" }),
     }
-    if res.status != 200 { return .Err(PhotoError { message: "That file isn't a photo vHub can read." }) }
+    if res.status != 200 {
+        let detail = photo_text_200(res.text_body())
+        return .Err(PhotoError { kind: "service", message: "", log: "images conversion answered ${res.status}: ${detail}" })
+    }
     let raw = res.body.view_of()
     let stripped = match strip_webp_metadata(raw) {
         .Some(v) => v,
-        .None => return .Err(PhotoError { message: "That file isn't a photo vHub can read." }),
+        .None => return .Err(PhotoError { kind: "service", message: "", log: "images output wasn't a still WebP" }),
     }
     let (w, h) = match verify_output_clean(stripped.view_of()) {
         .Ok(d) => d,
@@ -338,11 +384,25 @@ pub fn upload_name(raw: str) -> str {
 
 /// Final gate before storing: any metadata chunk or flag left is refused, not stored.
 pub fn verify_output_clean(data: [u8]) -> Result<(i64, i64), PhotoError> {
-    if webp_has_metadata(data) {
-        return .Err(PhotoError { message: "That photo kept metadata vHub can't remove." })
+    if webp_problem(data) is .Some(why) {
+        return .Err(PhotoError { kind: "metadata", message: "That photo kept metadata vHub can't remove.", log: "converted output refused: ${why}" })
     }
     let .Some((w, h)) = webp_dimensions(data) else {
-        return .Err(PhotoError { message: "That file isn't a photo vHub can read." })
+        return .Err(PhotoError { kind: "service", message: "", log: "converted output has no dimensions" })
     }
     .Ok((w, h))
+}
+
+/// Take the WebP bytes already converted by the Worker's JS photo helper: strip metadata,
+/// verify the output strictly, and report its dimensions. No second Images call.
+pub fn accept_preconverted(data: Vec<u8>) -> Result<DisplayCopy, PhotoError> {
+    let stripped = match strip_webp_metadata(data.view_of()) {
+        .Some(v) => v,
+        .None => return .Err(PhotoError { kind: "service", message: "", log: "images output wasn't a still WebP" }),
+    }
+    let (w, h) = match verify_output_clean(stripped.view_of()) {
+        .Ok(d) => d,
+        .Err(e) => return .Err(e),
+    }
+    .Ok(DisplayCopy { data: stripped, width: w, height: h, content_type: "image/webp" })
 }

@@ -62,11 +62,77 @@ pub fn manage_page_html(c: Ctx, acct: Account, is_admin: bool, photos: Vec<Photo
     }
     s.push("  </ul>\n")
     s.push("</main>\n")
-    s.push("<script>\n")
-    s.push("  document.querySelector(\"[data-upload]\").addEventListener(\"submit\", (e) => {\n")
-    s.push("    e.target.querySelector(\".uploading\").hidden = false;\n")
-    s.push("  });\n")
-    s.push("</script>\n")
+    s.push(r##"<script>
+(() => {
+  const form = document.querySelector("[data-upload]");
+  if (!form) return;
+  const input = form.querySelector("input[type=file]");
+  const uploading = form.querySelector(".uploading");
+  const token = form.querySelector("input[name=csrfmiddlewaretoken]").value;
+  const MAX = 20 * 1024 * 1024;
+  const shrink = async (file) => {
+    let bmp = null;
+    try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+    catch (e) {
+      try { bmp = await createImageBitmap(file); } catch (e2) { return null; }
+    }
+    const scale = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * scale));
+    const h = Math.max(1, Math.round(bmp.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, 0, 0, w, h);
+    if (bmp.close) bmp.close();
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
+    if (!blob || blob.size > MAX) return null;
+    const base = file.name.replace(/\.[^./\\]+$/, "");
+    return new File([blob], base + ".jpg", { type: "image/jpeg" });
+  };
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const files = Array.from(input.files || []);
+    if (!files.length) return;
+    uploading.hidden = false;
+    input.disabled = true;
+    let added = 0;
+    const problems = [];
+    try {
+      for (const original of files) {
+        let file = original;
+        if (file.size > MAX) {
+          const small = await shrink(file);
+          if (!small) { problems.push(original.name + " is over 20 MB."); continue; }
+          file = small;
+        }
+        const body = new FormData();
+        body.append("csrfmiddlewaretoken", token);
+        body.append("photos", file, file.name);
+        let out = null;
+        try {
+          const r = await fetch("/photos/", { method: "POST", body, credentials: "same-origin",
+            headers: { "X-CSRFToken": token, "X-Photo-Json": "1" } });
+          out = await r.json();
+        } catch (err) { out = null; }
+        if (!out) { problems.push(original.name + " didn't save. Try again."); continue; }
+        if (out.ok) { added += 1; }
+        else {
+          problems.push(out.error || (original.name + " didn't save. Try again."));
+          if (out.quota) break;
+        }
+      }
+      await fetch("/photos/", { method: "POST", credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRFToken": token, "X-Photo-Json": "1" },
+        body: JSON.stringify({ added, problems }) });
+      window.location.reload();
+    } finally {
+      uploading.hidden = true;
+      input.disabled = false;
+    }
+  });
+})();
+</script>"##)
     s.push("</body>\n</html>")
     s
 }

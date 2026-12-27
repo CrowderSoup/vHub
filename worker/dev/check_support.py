@@ -95,9 +95,7 @@ const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const manifest = {
   mainModule: "worker.js",
   modules: {
-    // Miniflare's Images binding makes output() async; production's returns the ImageOutput synchronously.
-    // Adapt the served copy only, never the file, so local checks exercise the worker.js bridge.
-    "worker.js": { type: "esm", contents: read("worker.js").replace("const out = img.output(", "const out = await img.output(").replace("await out.response().then((r) => r.arrayBuffer())", "await (await out.response()).arrayBuffer()") },
+    "worker.js": { type: "esm", contents: read("worker.js") },
     "build/worker.js": { type: "esm", contents: read("build/worker.js") },
     "build/shim.mjs": { type: "esm", contents: read("build/shim.mjs") },
     "build/static.js": { type: "esm", contents: read("build/static.js") },
@@ -105,6 +103,7 @@ const manifest = {
     "vendor/vsuite/js/sse.mjs": { type: "esm", contents: read("vendor/vsuite/js/sse.mjs") },
     "vendor/vsuite/js/fetch.mjs": { type: "esm", contents: read("vendor/vsuite/js/fetch.mjs") },
     "vendor/qrcode.mjs": { type: "esm", contents: read("vendor/qrcode.mjs") },
+    "photo_prep.js": { type: "esm", contents: read("photo_prep.js") },
   },
 };
 const env = {

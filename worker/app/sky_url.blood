@@ -1,0 +1,60 @@
+/// One rule for addresses a person supplies before the Worker fetches them (calendar feeds
+/// later, etc.). Internal binding hosts (vupload/images/qr/srcfetch) must never be reachable
+/// from user input; worker.js answers those inside its outbound fetch.
+namespace vhub
+
+fn sky_find_opt(s: str, needle: str) -> Option<u64> { (try s.find(needle)).ok() }
+
+/// Host part of a URL, lowercased, without userinfo, port or brackets; None when malformed.
+pub fn url_host(url: str) -> Option<str> {
+    let t = vsuite.trim(url)
+    let scheme_at: u64 = t.find("://") ?? return .None
+    let scheme = vsuite.lower(t[0..scheme_at].clone())
+    if scheme != "https" && scheme != "http" && scheme != "webcal" { return .None }
+    let rest = t[scheme_at + 3..].clone()
+    let mut_end: u64 = rest.len()
+    for mark in ["/", "?", "#"] {
+        if sky_find_opt(rest.clone(), mark) is .Some(i) && i < mut_end { mut_end = i }
+    }
+    let authority = rest[0..mut_end].clone()
+    if authority.len() == 0 || authority.contains(" ") || authority.contains("\t") || authority.contains("\n") || authority.contains("\r") { return .None }
+    let hostport: str = if authority.contains("@") {
+        let parts = authority.split("@")
+        parts[parts.len() - 1].clone()
+    } else {
+        authority.clone()
+    }
+    if hostport.len() == 0 { return .None }
+    let host: str = if hostport.starts_with("[") {
+        if sky_find_opt(hostport.clone(), "]") is .Some(close) { vsuite.lower(hostport[1..close].clone()) } else { return .None }
+    } else if hostport.contains(":") {
+        let parts = hostport.split(":")
+        vsuite.lower(parts[0].clone())
+    } else {
+        vsuite.lower(hostport.clone())
+    }
+    let trimmed: str = if host.ends_with(".") { host[0..host.len() - 1].clone() } else { host.clone() }
+    if trimmed.len() == 0 { return .None }
+    .Some(trimmed)
+}
+
+/// The internal binding hostnames worker.js answers, plus any .internal name.
+pub fn is_internal_host(host: str) -> bool {
+    let h = vsuite.lower(host.clone())
+    let t: str = if h.ends_with(".") { h[0..h.len() - 1].clone() } else { h.clone() }
+    if t == "vupload.internal" || t == "images.internal" || t == "qr.internal" || t == "srcfetch.internal" { return true }
+    if t.ends_with(".internal") || t == "internal" { return true }
+    false
+}
+
+/// A URL a person entered, ready to fetch: https only (webcal rewritten), and never an
+/// internal binding host. None means refuse.
+pub fn user_fetch_https(url: str) -> Option<str> {
+    let t: str = vsuite.trim(url)
+    let rewritten: str = if vsuite.lower(t.clone()).starts_with("webcal://") { "https://${t[9..].clone()}" } else { t.clone() }
+    if !vsuite.lower(rewritten.clone()).starts_with("https://") { return .None }
+    let .Some(host) = url_host(rewritten.clone()) else { return .None }
+    if is_internal_host(host) { return .None }
+    for i in 0..rewritten.len() { let c = rewritten.byte(i); if c <= 32u8 || c == 92u8 { return .None } }
+    .Some(rewritten)
+}
