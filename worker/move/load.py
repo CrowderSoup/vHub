@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Load a vHub Postgres export and reviewed mapping into the Worker's D1 in repeatable steps.
 
-The Worker must have LOADER_TOKEN set; pass it with --token/--token-file or LOADER_TOKEN.
+The Worker must have LOADER_TOKEN set; provide it with --token-file or LOADER_TOKEN
+(never on the command line).
 Repeating the same command after an interruption resumes: already-applied steps replay without
 writing. Verification compares every row by content in both directions before opening the app.
 """
@@ -50,12 +51,11 @@ def run_verify(caller, token, run, tables, do_open=True):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("--url", required=True)
     ap.add_argument("--dump", required=True)
     ap.add_argument("--mapping", required=True)
     ap.add_argument("--run", required=True)
-    ap.add_argument("--token", default="")
     ap.add_argument("--token-file", default="")
     ap.add_argument("--resolve", default="", help="connect target host:port:ip while keeping the URL host/SNI")
     ap.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""), help="frozen old Postgres URL for the re-export before opening (or DATABASE_URL)")

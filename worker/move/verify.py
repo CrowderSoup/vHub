@@ -17,11 +17,10 @@ def call(caller, token, path, body=None):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("--url", required=True)
     ap.add_argument("--dump", required=True)
     ap.add_argument("--run", required=True)
-    ap.add_argument("--token", default="")
     ap.add_argument("--token-file", default="")
     ap.add_argument("--resolve", default="", help="connect target host:port:ip while keeping the URL host/SNI")
     ap.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""), help="frozen old Postgres URL for the re-export before opening (or DATABASE_URL)")

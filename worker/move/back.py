@@ -231,7 +231,7 @@ def describe_cannot_go_back(d1, expected):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("--url", required=True)
     ap.add_argument("--resolve", default="")
     ap.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""))

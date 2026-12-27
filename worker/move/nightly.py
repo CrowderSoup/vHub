@@ -33,16 +33,15 @@ def call(base, token, path, body, timeout=120):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("--url", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--token", default="")
     ap.add_argument("--token-file", default="")
     ap.add_argument("--batch", type=int, default=200)
     args = ap.parse_args()
-    token = args.token or (Path(args.token_file).expanduser().read_text().strip() if args.token_file else os.environ.get("EXPORT_TOKEN", ""))
+    token = (Path(args.token_file).expanduser().read_text().strip() if args.token_file else os.environ.get("EXPORT_TOKEN", ""))
     if not token:
-        raise SystemExit("an export token is required (--token, --token-file or EXPORT_TOKEN)")
+        raise SystemExit("an export token is required (--token-file or EXPORT_TOKEN)")
     out = Path(args.out)
     (out / "tables").mkdir(parents=True, exist_ok=True)
     tables = []

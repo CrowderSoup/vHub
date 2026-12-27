@@ -31,6 +31,10 @@ WORK = tempfile.mkdtemp(prefix="vhub-end-", dir="/tmp/opencode")
 pgdata = os.path.join(WORK, "pg")
 dump = os.path.join(WORK, "dump")
 backup = os.path.join(WORK, "backup")
+tokfile = os.path.join(WORK, "loader.token")
+exptokfile = os.path.join(WORK, "export.token")
+Path(tokfile).write_text("loadtok\n")
+Path(exptokfile).write_text("exptok\n")
 pg_started = False
 worker = None
 idp = None
@@ -213,7 +217,7 @@ try:
     old_srv = ThreadingHTTPServer(("127.0.0.1", 8842), OldHandler)
     import threading as _thr
     _thr.Thread(target=old_srv.serve_forever, daemon=True).start()
-    r = run([PYTHON, "worker/move/load.py", "--url", "http://127.0.0.1:8842", "--dump", dump, "--mapping", map_full, "--run", "old", "--token", "loadtok"], timeout=30)
+    r = run([PYTHON, "worker/move/load.py", "--url", "http://127.0.0.1:8842", "--dump", dump, "--mapping", map_full, "--run", "old", "--token-file", tokfile], timeout=30)
     old_srv.shutdown(); old_srv.server_close()
     ok("1: load refuses an old Django-like server before sending begin/step data",
        r.returncode != 0 and "not the new vHub Worker" in (r.stdout + r.stderr) and all(p != "/_load/begin" and not p.startswith("/_load/step") for _m, p in old_requests), (r.stderr[-500:], old_requests))
@@ -228,10 +232,21 @@ try:
     old_requests.clear()
     imp = ThreadingHTTPServer(("127.0.0.1", 8842), ImpostorHandler)
     _thr.Thread(target=imp.serve_forever, daemon=True).start()
-    r = run([PYTHON, "worker/move/load.py", "--url", "http://127.0.0.1:8842", "--dump", dump, "--mapping", map_full, "--run", "old2", "--token", "loadtok"], timeout=30)
+    r = run([PYTHON, "worker/move/load.py", "--url", "http://127.0.0.1:8842", "--dump", dump, "--mapping", map_full, "--run", "old2", "--token-file", tokfile], timeout=30)
     imp.shutdown(); imp.server_close()
     ok("1: load refuses a 200 HTML impostor before sending begin/step data",
        r.returncode != 0 and not any(m == "POST" for m, _p in old_requests), (r.stderr[-500:], old_requests))
+
+    # --- Fix 6: loader/export tokens are never command-line arguments ---
+    for script, extra in [("worker/move/load.py", ["--dump", dump, "--mapping", map_full, "--run", "tok"]),
+                          ("worker/move/verify.py", ["--dump", dump, "--run", "run1", "--database-url", dburl]),
+                          ("worker/move/nightly.py", ["--out", backup])]:
+        r = run([PYTHON, script, "--url", "http://127.0.0.1:9", *extra, "--token", "should-reject"], timeout=20)
+        ok(f"6: {Path(script).name} rejects --token on the command line",
+           r.returncode != 0 and "unrecognized arguments: --token" in (r.stderr + r.stdout), (r.returncode, r.stderr[-300:]))
+    r = run([PYTHON, "worker/move/load.py", "--url", "http://127.0.0.1:9", "--dump", dump, "--mapping", map_full, "--run", "notok"],
+            env={"LOADER_TOKEN": "", "LOADER_TOKEN_FILE": ""}, timeout=20)
+    ok("6: load refuses with no --token-file and no LOADER_TOKEN", r.returncode != 0 and "loader token is required" in (r.stderr + r.stdout), r.stderr[-300:])
 
     # --- missing mapping stops the load; app gates closed; fixing and rerunning resets cleanly ---
     worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}")
@@ -239,7 +254,7 @@ try:
     ok("1: Worker status identifies itself and the closed state", st0.status == 200 and st0.json.get("service") == "vhub-worker" and st0.json.get("open") is False, st0.body[:200])
     reset_vup_good()
     def load_cmd(mapping=map_full, extra=()):
-        return run([PYTHON, "worker/move/load.py", "--url", worker.main, "--dump", dump, "--mapping", mapping, "--run", "run1", "--token", "loadtok", "--database-url", dburl, *extra], timeout=180)
+        return run([PYTHON, "worker/move/load.py", "--url", worker.main, "--dump", dump, "--mapping", mapping, "--run", "run1", "--token-file", tokfile, "--database-url", dburl, *extra], timeout=180)
     r = load_cmd(map_missing)
     failed_json = r.stderr + r.stdout
     ok("A: an account not mentioned in the mapping stops the load and lists it",
@@ -307,7 +322,7 @@ try:
     ok("B: export route is 404 with wrong token", r.status == 404, r.status)
 
     # --- nightly export outside Cloudflare, restore into empty DB ---
-    r = run([PYTHON, "worker/move/nightly.py", "--url", worker.main, "--out", backup, "--token", "exptok"], timeout=60)
+    r = run([PYTHON, "worker/move/nightly.py", "--url", worker.main, "--out", backup, "--token-file", exptokfile], timeout=60)
     ok("B: nightly export pulls all tables from D1 to external dump", r.returncode == 0 and "nightly export:" in r.stdout, r.stdout + r.stderr)
     restored = os.path.join(WORK, "restored.sqlite")
     r = run([PYTHON, "worker/move/restore.py", "--dump", backup, "--check-empty-db", restored], timeout=60)
@@ -319,7 +334,7 @@ try:
     r = load_cmd(map_full, ["--no-verify"])
     ok("A: load without verify stops loaded and closed", r.returncode == 0 and worker.get("/hub/").status == 503, r.stdout + r.stderr)
     db_exec(worker, "UPDATE boards_stroke SET points = '[1,2]' WHERE id = 700")
-    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token-file", tokfile, "--database-url", dburl], timeout=120)
     ok("A: verification detects a changed row and refuses to open", r.returncode != 0 and "boards_stroke" in (r.stderr + r.stdout), r.stderr + r.stdout)
     st = db_rows(worker, "SELECT status FROM vhub_move_state")[0]["status"]
     ok("A: app remains closed after failed verification", st == "failed" and worker.get("/hub/").status == 503, st)
@@ -332,17 +347,17 @@ try:
     r = load_cmd(map_full, ["--no-open"])
     ok("2: load --no-open verifies D1 and leaves the app closed", r.returncode == 0 and "open skipped" in r.stdout and worker.get("/hub/").status == 503, r.stdout + r.stderr)
     psql_run("UPDATE households_household SET name = 'Changed after dump' WHERE id = 200", dburl, pb_bin)
-    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token-file", tokfile, "--database-url", dburl], timeout=120)
     ok("2: a changed old-DB row stops opening before open is called",
        r.returncode != 0 and "frozen Postgres changed since the dump" in (r.stderr + r.stdout) and "households_household.rows differ" in (r.stderr + r.stdout)
        and worker.get("/hub/").status == 503, r.stderr[-600:])
     psql_run("UPDATE households_household SET name = 'Secret Family' WHERE id = 200", dburl, pb_bin)
     psql_run("SELECT setval(pg_get_serial_sequence('users_user','id'), 999, true)", dburl, pb_bin)
-    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token-file", tokfile, "--database-url", dburl], timeout=120)
     ok("2: a changed old-DB sequence stops opening", r.returncode != 0 and "users_user.sequence differs" in (r.stderr + r.stdout) and worker.get("/hub/").status == 503, r.stderr[-600:])
     psql_run("SELECT setval(pg_get_serial_sequence('users_user','id'), 150, true)", dburl, pb_bin)
-    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
-    ok("2: matching fresh export allows open", r.returncode == 0 and "opened:" in r.stdout and worker.get("/hub/").status != 503, r.stdout + r.stderr)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--database-url", dburl], env={"LOADER_TOKEN": "loadtok"}, timeout=120)
+    ok("2: matching fresh export allows open (token from environment)", r.returncode == 0 and "opened:" in r.stdout and worker.get("/hub/").status != 503, r.stdout + r.stderr)
     worker.stop(); worker = None
 
     # --- Fix 3: every photo file must exist, be ready and owned by its household in vUpload ---
@@ -352,7 +367,7 @@ try:
     worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}")
     r = load_cmd(map_full, ["--no-open"])
     ok("3: load --no-open reaches verified/closed with photo faults present", r.returncode == 0 and worker.get("/hub/").status == 503, r.stdout + r.stderr)
-    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token-file", tokfile, "--database-url", dburl], timeout=120)
     out_all = r.stdout + r.stderr
     ok("3: open refuses when a photo file is pending, missing or owned by another household",
        r.returncode != 0 and "photo files are not ready" in out_all and '"photo_id": 400' in out_all and '"photo_id": 401' in out_all
@@ -361,9 +376,9 @@ try:
        any(f == FID1.lower() for f, _a in VUP_GETS) and any(f == FID2.lower() for f, _a in VUP_GETS), VUP_GETS)
     VUP_FILES[FID1] = {"id": FID1, "owner": "household:200", "status": "ready"}
     del VUP_FILES[FID2.lower()]  # old known fault: file missing in vUpload
-    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl], timeout=120)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token-file", tokfile, "--database-url", dburl], timeout=120)
     ok("3: an unconfirmed known old photo fault still refuses open", r.returncode != 0 and "vUpload GET file answered HTTP 404" in (r.stdout + r.stderr), r.stderr[-500:])
-    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token", "loadtok", "--database-url", dburl, "--confirm-old-fault", "401"], timeout=120)
+    r = run([PYTHON, "worker/move/verify.py", "--url", worker.main, "--dump", dump, "--run", "run1", "--token-file", tokfile, "--database-url", dburl, "--confirm-old-fault", "401"], timeout=120)
     ok("3: confirming an old known photo fault by id allows open", r.returncode == 0 and "opened:" in r.stdout and worker.get("/hub/").status != 503, r.stdout + r.stderr)
     worker.stop(); worker = None
 

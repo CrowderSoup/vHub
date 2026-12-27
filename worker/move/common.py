@@ -90,10 +90,10 @@ class Caller:
 
 
 def token_from(args, env_name="LOADER_TOKEN"):
+    """Read a token only from --token-file or the environment; never from arguments."""
     import os
-    tok = getattr(args, "token", "") or ""
-    if tok:
-        return tok  # removed from CLI in the token fix; kept for an explicit env override only
+    if getattr(args, "token", None):
+        raise SystemExit("a token on the command line is not accepted; use --token-file or " + env_name)
     tf = getattr(args, "token_file", "") or ""
     if tf:
         from pathlib import Path

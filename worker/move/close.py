@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Caller, token_from
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(allow_abbrev=False)
     ap.add_argument("--url", required=True)
     ap.add_argument("--resolve", default="")
     ap.add_argument("--token-file", default=os.environ.get("LOADER_TOKEN_FILE", ""))
