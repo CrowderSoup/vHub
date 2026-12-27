@@ -78,15 +78,27 @@ installOutboundFetch({
 		if (url.hostname === "images.internal") {
 			const body = init.body ? await new Response(init.body).arrayBuffer() : (typeof input === "string" || input instanceof URL ? new ArrayBuffer(0) : await input.arrayBuffer());
 			const q = url.searchParams;
-			let img = envSingleton.IMAGES.input(body);
+			const stream = new ReadableStream({
+				start(controller) {
+					controller.enqueue(new Uint8Array(body));
+					controller.close();
+				},
+			});
+			let img = envSingleton.IMAGES.input(stream);
 			img = img.transform({
 				width: Number(q.get("width") ?? 1920),
 				height: Number(q.get("height") ?? 1920),
 				fit: q.get("fit") ?? "scale-down",
 			});
-			const out = img.output({ format: q.get("format") ?? "image/webp", quality: Number(q.get("quality") ?? 82) });
-			const buf = await out.response().then((r) => r.arrayBuffer());
-			return new Response(buf, { status: 200, headers: { "content-type": q.get("format") ?? "image/webp" } });
+			const out = await img.output({
+				format: q.get("format") ?? "image/webp",
+				quality: Number(q.get("quality") ?? 82),
+				anim: false,
+			});
+			const res = await out.response();
+			const buf = await res.arrayBuffer();
+			const type = res.headers.get("content-type") ?? (res.ok ? (q.get("format") ?? "image/webp") : "text/plain; charset=utf-8");
+			return new Response(buf, { status: res.status, headers: { "content-type": type } });
 		}
 		return undefined;
 	},
