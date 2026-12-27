@@ -230,9 +230,81 @@ Current pipeline `apps/photos/processing.py:13-56`, called per uploaded file in
 
 **Workers options:**
 
-1. **Cloudflare Images / Images binding (recommended candidate if exact needs
-   verified)**: Worker accepts multipart/stream, sends bytes to the Images binding
-   (`env.IMAGES.input(stream).transform({ width: 1920, height: 1920, fit: "scale-down" }).output({ format: "webp", quality: 82 })` or equivalent supported API; verify current binding options) and stores resulting WebP via vUpload/R2; use Cloudflare Images also to strip metadata. Must verify experimentally before committing: HEIC/HEIF input decoding support, MPO handling, auto EXIF orientation, whether output metadata (EXIF/XMP/ICC) is stripped, exact max-dimension scale-down semantics (no upscale), output WebP quality/dimensions/alpha behavior, per-request size/time limits for 30 MiB/64M-pixel inputs, and whether storing output in vUpload/R2 is possible without exposing Cloudflare Images originals. Cloudflare Images *delivery* transformations alone are not enough because vHub must not retain originals with EXIF and must serve stable `/photos/<id>.webp` through access control; use the binding/conversion step then persist only display copy in R2/vUpload, keep `SlideshowPhoto.width/height/size` from actual output. If Images lacks HEIC, keep HEIC fallback (largest gap).
+1. **Cloudflare Images (recommended: Images binding for conversion, store only the
+   WebP output in vUpload/R2)** — visual equivalence is sufficient; byte-for-byte
+   equality with Pillow is not required. Official docs read 2026-12-26:
+
+   - **Input formats/limits** ([Limits and formats](https://developers.cloudflare.com/images/get-started/limits/)):
+     Images accepts PNG, JPEG, GIF (including animations), WebP (including
+     animations), SVG, AVIF (Enterprise), **HEIC**, and TIFF (first page). The
+     Images binding is the relevant path: “the maximum input size for `.input()` is
+     20 MB” (same page, “Limits for the Images binding”). Our current upload limit
+     is **30 MiB** (`PHOTO_MAX_UPLOAD_BYTES`, `settings.py:219`), which is over the
+     binding’s 20 MB cap. The remote-images limits table says 100 MB file size,
+     100 MP area (excluding animated GIFs), and 12,000 px dimension excluding
+     WebP/AVIF; hosted images 10 MB, 100 MP, same dimension rules. Our Pillow
+     `Image.MAX_IMAGE_PIXELS` rejects over **64,000,000 pixels** (64 MP)
+     (`processing.py:20`); 64 MP is below 100 MP, so vHub must keep its own 64 MP
+     check (and reject SVGs/GIF/TIFF/AVIF to retain `ACCEPTED_FORMATS`) rather than
+     rely on Cloudflare’s larger limits. For 30 MiB inputs we need a decision in
+     `QUESTIONS.md`: lower the accepted upload size/pre-convert client-side below
+     20 MB or use a fallback converter for files between 20 MB and 30 MiB.
+   - **EXIF rotation**: the [Features page](https://developers.cloudflare.com/images/optimization/features/#metadata)
+     (`metadata`) states: “When supported by the source format, Cloudflare applies
+     embedded color information and orientation before filtering output metadata.”
+     Re-encoding through `.transform({fit:"scale-down", width:1920, height:1920})`
+     (or `.transform({width:1920, height:1920, fit:"scale-down"})`; `fit` default
+     is `scale-down` and never upscales) therefore applies EXIF orientation before
+     output; verify with an orientation-6 fixture that output pixels are upright
+     and dimensions swap as Pillow does (4000×3000 -> 1440×1920).
+   - **Metadata removal in WebP output**: Features page `metadata` documents:
+     default `copyright` “Preserves C2PA metadata and the EXIF copyright tag, and
+     discards all other EXIF, XMP, and IPTC-IIM metadata”; `none` “Discards all
+     C2PA, EXIF, XMP, and IPTC-IIM metadata”; `keep` preserves more. It also says
+     “The `metadata` parameter is available through the URL interface, `cf.image`
+     subrequests, and preset variants. **The Images binding does not expose this
+     parameter.**” Because the binding output API only exposes `format`, `quality`
+     and `anim` ([Images binding page](https://developers.cloudflare.com/images/optimization/binding/#outputoptions)),
+     the binding alone cannot explicitly request `metadata=none`; its default
+     filtering should discard GPS/camera EXIF/XMP but may preserve C2PA/EXIF
+     copyright under the default policy. To guarantee vHub’s “no EXIF/ICC”
+     promise, use a `cf.image` subrequest/URL-interface transformation with
+     `metadata=none` (and `format=webp`), or verify the binding output has no EXIF
+     (including copyright) and strip/verify before storing. Cloudflare will not
+     generate Content Credentials when absent; metadata filtering is only applied
+     when re-encoded (binding/transform does re-encode). This is a concrete
+     verification item in `QUESTIONS.md`.
+   - **Quality/format**: [Images binding `.output()`](https://developers.cloudflare.com/images/optimization/binding/#outputoptions)
+     accepts `format: "image/webp"` and `quality`; [Features `quality`](https://developers.cloudflare.com/images/optimization/features/#quality--q)
+     says default 85, accepts fixed integers 1–100 or perceptual levels
+     (`high`/`medium-high`/`medium-low`/`low`) for JPEG/WebP/AVIF. Set
+     `quality: 82` to match vHub’s `WEBP_QUALITY=82` (encoder output will differ
+     slightly; visual equivalence accepted). Use `.info()` if needed for
+     format/width/height/size; `.info()` is free. `fit=scale-down` with width/height
+     1920 matches “at most 1920 px on long side, never upscale”.
+   - **Price** ([Images pricing](https://developers.cloudflare.com/images/pricing/)):
+     Images Free plan includes up to **5,000 unique transformations/month**; past
+     that new transformations return error `9422` (cached ones continue). Images
+     Paid includes first 5,000 unique transformations then **$0.50 per 1,000
+     unique transformations/month**; billing counts each unique source image +
+     transformation parameters once per calendar month, and format/quality do not
+     affect uniqueness; images stored in Images add $5/100,000 stored/month and
+     $1/100,000 delivered/month, while transforming an image stored outside Images
+     (e.g. R2) bills only Images Transformed. Using the binding counts each
+     `.input()`/`.transform()`/`.output()` call as a unique transformation; calls
+     to `.info()` are free. vHub converts each uploaded photo once and stores the
+     resulting WebP in vUpload/R2 (served by vHub, not via Images delivery URLs),
+     so cost ≈ one transformation per uploaded photo; the Free plan covers ~5,000
+     uploads/month before Paid’s $0.50/1,000. R2 storage/delivery is billed
+     separately.
+   - **Other constraints**: binding input is capped at 20 MB; HTML response from
+     `.response()` sets Content-Type from output format (cannot override), so copy
+     bytes to vUpload/R2 and serve `/photos/<id>.webp` through vHub as today.
+     Convert output must be stored as the display copy; do not keep the original.
+     Run server-side validation (size/64 MP/format) before/after Images because
+     clients can bypass the form. Converting output bytes in Worker memory is
+     feasible for ≤20 MB inputs; Workers have 128 MB RAM, so process one file at a
+     time and stream/cap request bodies.
 2. **Client-side conversion (partial/hybrid, not sufficient alone)**:
    browser `createImageBitmap`/`canvas`/`toBlob("image/webp", 0.82)` can decode
    JPEG/PNG/WebP in modern phone browsers, scales longest edge to 1920 with
@@ -246,14 +318,15 @@ Current pipeline `apps/photos/processing.py:13-56`, called per uploaded file in
    pre-step for JPEG/PNG/WebP with server validation and server fallback, never the
    sole pipeline; preserve field widths/sizes and limits. It also changes UX
    (uploading converted bytes, name still `photo-*.webp`).
-3. **Dedicated conversion service / container**: if Images binding can't meet HEIC
-   + metadata + exact 1920/WebP requirements, keep a small stateless container or
+3. **Dedicated conversion service / container**: if the documented binding
+   limitations (20 MB input cap vs vHub's 30 MiB; binding not exposing
+   `metadata=none`) are unacceptable, keep a small stateless container or
    Worker-side Wasm decoder (libheif/WebP) invoked by vHub Worker; or run the
-   existing Python/Pillow service as a Worker Service Binding if allowed by
-   architecture; this preserves exact behavior (`THUMBNAIL`/quality) and can be
-   load-balanced/cached. Workers themselves have no Pillow/HEIC C library and
-   bundling WASM has CPU/memory (128 MB) limits; a 30 MiB 12 MP HEIC decode in a
-   Worker isolate is risky.
+   existing Python/Pillow service as a Service Binding if allowed by architecture;
+   this preserves exact behavior (`THUMBNAIL`/quality) and can be load-balanced/
+   cached. Workers themselves have no Pillow/HEIC C library and bundling WASM has
+   CPU/memory (128 MB) limits; a 20 MB/64 MP HEIC decode in a Worker isolate is
+   risky.
 
 Also parse multipart without Django's disk spill: Workers `request.formData()`
 buffers bodies in memory (128 MB memory limit; up to 40×30 MB can blow either way;

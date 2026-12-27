@@ -52,23 +52,7 @@ status says what was run vs only read.
   rows after a short TTL, and ensure claim still hands it out once. If an existing
   code client only cares about the cookie, this is transparent.
 
-## 4. `/pair/poll` accepts GET and mutates pairing state/sets the device cookie — Read
-
-- Where: `apps/devices/views.py:45-59` has no `@require_POST` (unlike
-  `is_post`-style guarded views elsewhere); `pairing.claim()` (`pairing.py:73-89`)
-  changes status to `claimed`, clears `pending_token`, and the view sets the
-  `vhub_device` cookie on `approved`. CSRF middleware only protects unsafe methods;
-  a top-level cross-site GET navigates with cookies (SameSite=Lax) and can trigger
-  claim/cookie setting. The browser template always POSTs with CSRF
-  (`templates/devices/pair.html:22`).
-- Show (by inspection/repro): with a session containing an approved request, GET
-  `/pair/poll` executes the same `claim()` branch and returns `{"status":
-  "approved"}` plus `Set-Cookie: vhub_device=...`; only POST sends `X-CSRFToken`.
-  No test currently asserts GET is rejected.
-- Right behaviour: require POST + CSRF on `/pair/poll` (return 405 on GET), as the
-  template intended; keep JSON shape/cookie for POST.
-
-## 5. Erased/cleared board strokes and old clear batches are only purged when someone presses Clear — Verified
+## 4. Erased/cleared board strokes and old clear batches are only purged when someone presses Clear — Verified
 
 - Where: `apps/boards/models.py:141-143` defines `purge()` deleting strokes with
   `deleted_at < now-7d`, but the only caller is `Board.clear()` at `:115`. There is
@@ -86,29 +70,36 @@ status says what was run vs only read.
   batch) and/or at read/change time, and make `last_cleared()` ignore batches older
   than `PURGE_AFTER` (verify `deleted_at` of batch). Keep the 7-day restore guarantee.
 
-## 6. Board creation and board-limit checks have race conditions — Read
+## 5. Board creation and board-limit checks have race conditions — Read
+
+Re-checked against `apps/boards/models.py` (model methods; no view/middleware
+guard changes this): `Board.for_household` does `filter().first()` then `create()`
+with no unique constraint on `household_id` in the model or Postgres schema
+(`boards_board` has only PK + household FK index). Home (`hub/views.py:71`) and the
+Board page (`boards/views.py:67`) call it; idle’s `_fresh_board` only reads
+(`hub/views.py:189-194`), it does not create.
 
 - Where: `apps/boards/models.py:51-54` `Board.for_household` does
   `filter(household=...).first()` then `create(household=...)` with no uniqueness
-  constraint on `household_id`; two simultaneous first requests (Home/Board/idle
-  all call it) can create two `Board` rows, after which `.first()` silently picks
-  one and the other is orphaned. Also `add_stroke` checks `MAX_STROKES` at `:77`
-  and `restore_strokes` at `:99` **before** acquiring the row lock in
-  `_next_revision()` (`:63`), so concurrent requests can both pass the count check
-  and exceed 3000 visible strokes; a concurrent retry with same `client_id` can
-  pass the `existing` check and then hit the unique constraint as an uncaught
-  `IntegrityError` (500) instead of returning the existing stroke.
-- Show (reasoned; not reproduced in a thread test): anonymous/authorized concurrent
-  GET `/hub/` on a new household can both create boards (no unique constraint in
+  constraint on `household_id`; two simultaneous first requests (Home/Board) can
+  create two `Board` rows, after which `.first()` silently picks one and the other
+  is orphaned. Also `add_stroke` checks `MAX_STROKES` at `:77` and `restore_strokes`
+  at `:99` **before** acquiring the row lock in `_next_revision()` (`:63`), so
+  concurrent requests can both pass the count check and exceed 3000 visible
+  strokes; a concurrent retry with same `client_id` can pass the `existing` check
+  and then hit the unique constraint as an uncaught `IntegrityError` (500) instead
+  of returning the existing stroke.
+- Show (reasoned; not reproduced in a thread test): concurrent GET `/hub/` and
+  `/hub/board/` on a new household can both create boards (no unique constraint in
   Postgres schema); interleave two `add_stroke` calls with visible count 2999 and
-  both can insert. Tests only run sequentially.
+  both can insert. Existing tests run sequentially.
 - Right behaviour: enforce at most one board per household (unique index/insert-or-
   ignore/DO) or lock; perform idempotency and limit checks inside the same
   serialized transaction/DO after acquiring the board lock; catch unique conflict
   and return existing. The proposed D1 schema in `DATA.md` adds a unique index as a
   suggestion.
 
-## 7. Uploaded photo can be orphaned in vUpload (quota leak) if complete or DB save fails — Verified (failure path)
+## 6. Uploaded photo can be orphaned in vUpload (quota leak) if complete or DB save fails — Verified (failure path)
 
 - Where: `apps/photos/views.py:63-84` calls `store.put(...)`; `store.py:77-97`
   performs create → PUT to Spaces → `POST complete`, and only returns `file_id`
