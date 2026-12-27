@@ -1,0 +1,135 @@
+namespace vhub
+
+fn ascii(mut b: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() { b.push_byte(s.byte(i)) }
+}
+fn u32le(mut b: std.bytes.Bytes, n: u64) {
+    b.push_byte((n & 255).to_u8()); b.push_byte(((n >> 8) & 255).to_u8())
+    b.push_byte(((n >> 16) & 255).to_u8()); b.push_byte(((n >> 24) & 255).to_u8())
+}
+fn u16le(mut b: std.bytes.Bytes, n: u64) {
+    b.push_byte((n & 255).to_u8()); b.push_byte(((n >> 8) & 255).to_u8())
+}
+fn chunk(mut b: std.bytes.Bytes, fourcc: str, payload: [u8]) {
+    ascii(mut b, fourcc)
+    u32le(mut b, payload.len())
+    for x in payload { b.push_byte(x) }
+    if payload.len() % 2 == 1 { b.push_byte(0) }
+}
+
+fn make_webp(with_meta: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    ascii(mut b, "RIFF"); u32le(mut b, 0); ascii(mut b, "WEBP")
+    let vp8x: [u8; 10] = [if with_meta { 0x3Eu8 } else { 0x10u8 }, 0, 0, 0, 23, 0, 0, 23, 0, 0]
+    chunk(mut b, "VP8X", vp8x)
+    let vp8: [u8; 10] = [0, 0, 0, 0x9D, 0x01, 0x2A, 24, 0, 24, 0]
+    chunk(mut b, "VP8 ", vp8)
+    if with_meta {
+        chunk(mut b, "EXIF", [1, 2, 3, 4])
+        chunk(mut b, "XMP ", [5, 6, 7, 8])
+        chunk(mut b, "ICCP", [9, 10])
+        chunk(mut b, "C2PA", [11, 12, 13, 14, 15])
+    }
+    b.into_vec()
+}
+
+test "webp metadata chunks are detected, stripped and verified, keeping dimensions" {
+    let dirty = make_webp(true)
+    assert webp_has_metadata(dirty)
+    assert webp_dimensions(dirty) == .Some((24, 24))
+    // Refusal: metadata left in an output is rejected before it can be stored.
+    match verify_output_clean(dirty) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.message == "That photo kept metadata vHub can't remove.",
+    }
+    let .Some(clean) = strip_webp_metadata(dirty) else { assert false; return }
+    match verify_output_clean(clean) {
+        .Ok(d) => assert d.0 == 24 && d.1 == 24,
+        .Err(_) => assert false,
+    }
+    assert !webp_has_metadata(clean)
+    assert webp_dimensions(clean) == .Some((24, 24))
+    // No EXIF/XMP/ICCP/C2PA fourcc remains.
+    for tag in ["EXIF", "XMP ", "ICCP", "C2PA"] {
+        assert find_bytes(clean, std.bytes.of_str(tag), 0) is .None
+    }
+    // VP8X metadata flag bits cleared; alpha/animation bits kept.
+    assert clean[20] == 0x12
+    // RIFF size field matches the rebuilt length.
+    let size: u64 = clean[4].to_u64() + clean[5].to_u64() * 256 + clean[6].to_u64() * 65536 + clean[7].to_u64() * 16777216
+    assert size == clean.len() - 8
+    let good = make_webp(false)
+    assert !webp_has_metadata(good)
+    assert strip_webp_metadata(good) is .Some(_)
+    assert webp_has_metadata([1, 2, 3]) == true
+    assert strip_webp_metadata([1, 2, 3]) is .None
+}
+
+test "photo format sniffing and validation messages" {
+    assert sniff_format([255, 216, 255, 224]) == "JPEG"
+    assert sniff_format([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]) == "PNG"
+    assert sniff_format(std.bytes.of_str("RIFFxxxxWEBP")) == "WEBP"
+    assert sniff_format(std.bytes.of_str("GIF89a....")) == "GIF"
+    assert sniff_format(std.bytes.of_str("II*\u{0}.xxxx")) == "TIFF"
+    assert sniff_format(std.bytes.of_str("\u{0}\u{0}\u{0}\u{c}ftypheic....")) == "HEIF"
+    assert sniff_format(std.bytes.of_str("hello")) == ""
+    // GIF rejected with Django's wording; junk is unreadable.
+    match validate_photo(std.bytes.of_str("GIF89a....").view_of()) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.message == "GIF isn't a photo format vHub takes.",
+    }
+    match validate_photo(std.bytes.of_str("not a photo").view_of()) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.message == "That file isn't a photo vHub can read.",
+    }
+    // A minimal PNG IHDR with dimensions is accepted.
+    let png = std.bytes.Bytes.new()
+    png.push_byte(137); png.push_byte(80); png.push_byte(78); png.push_byte(71); png.push_byte(13); png.push_byte(10); png.push_byte(26); png.push_byte(10)
+    png.push_byte(0); png.push_byte(0); png.push_byte(0); png.push_byte(13)
+    ascii(mut png, "IHDR")
+    png.push_byte(0); png.push_byte(0); png.push_byte(1); png.push_byte(44) // width 300
+    png.push_byte(0); png.push_byte(0); png.push_byte(0); png.push_byte(200) // height 200
+    match validate_photo(png.view_of()) {
+        .Ok(i) => assert i.width == 300 && i.height == 200 && i.format == "PNG",
+        .Err(_) => assert false,
+    }
+    // Minimal JPEG SOF0: width 400, height 300.
+    let jpg = std.bytes.Bytes.new()
+    jpg.push_byte(255); jpg.push_byte(216); jpg.push_byte(255); jpg.push_byte(192)
+    jpg.push_byte(0); jpg.push_byte(10); jpg.push_byte(8)
+    jpg.push_byte(1); jpg.push_byte(44) // 300
+    jpg.push_byte(1); jpg.push_byte(144) // 400
+    jpg.push_byte(1); jpg.push_byte(1); jpg.push_byte(17); jpg.push_byte(0)
+    match validate_photo(jpg.view_of()) {
+        .Ok(i) => assert i.width == 400 && i.height == 300 && i.format == "JPEG",
+        .Err(_) => assert false,
+    }
+    // PNG over 64 MP refused.
+    let big = std.bytes.Bytes.new()
+    big.push_byte(137); big.push_byte(80); big.push_byte(78); big.push_byte(71); big.push_byte(13); big.push_byte(10); big.push_byte(26); big.push_byte(10)
+    big.push_byte(0); big.push_byte(0); big.push_byte(0); big.push_byte(13)
+    ascii(mut big, "IHDR")
+    big.push_byte(0); big.push_byte(0); big.push_byte(39); big.push_byte(16) // 10000
+    big.push_byte(0); big.push_byte(0); big.push_byte(39); big.push_byte(16) // 10000 -> 100 MP
+    match validate_photo(big.view_of()) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.message == "That file isn't a photo vHub can read.",
+    }
+}
+
+test "multipart/form-data file parsing and upload names" {
+    let body = std.bytes.Bytes.new()
+    ascii(mut body, "--bnd\r\nContent-Disposition: form-data; name=\"csrfmiddlewaretoken\"\r\n\r\nTOKEN\r\n")
+    ascii(mut body, "--bnd\r\nContent-Disposition: form-data; name=\"photos\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n")
+    body.push_byte(1); body.push_byte(2); body.push_byte(3)
+    ascii(mut body, "\r\n--bnd\r\nContent-Disposition: form-data; name=\"photos\"; filename=\"../b.jpg\"\r\n\r\n")
+    body.push_byte(255); body.push_byte(0); body.push_byte(255)
+    ascii(mut body, "\r\n--bnd--\r\n")
+    let parts = parse_multipart_files(body.view_of(), "multipart/form-data; boundary=\"bnd\"")
+    assert parts.len() == 2
+    assert parts[0].field == "photos" && parts[0].filename == "a.png" && parts[0].data.len() == 3
+    assert parts[1].filename == "../b.jpg" && parts[1].data.len() == 3
+    assert upload_name("../b.jpg") == "b.jpg"
+    assert upload_name("C:\\Users\\me\\c.webp") == "c.webp"
+    assert parse_multipart_files(body.view_of(), "multipart/form-data").len() == 0
+}

@@ -1,0 +1,72 @@
+/// photos/manage.html rendered with the same base layout, account nav and messages as Django.
+namespace vhub
+
+pub struct Flash { pub tag: str = "", pub text: str = "" }
+pub struct PhotoRow {
+    pub id: i64 = 0
+    pub uploaded_by_id: Option<i64> = .None
+    pub file_id: str = ""
+    pub width: i64 = 0
+    pub height: i64 = 0
+    pub size: i64 = 0
+    pub is_hidden: bool = false
+}
+
+fn pesc(s: str) -> str { vsuite.html_escape(s) }
+
+fn csrf_field(token: str) -> str {
+    "<input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"${pesc(token)}\">"
+}
+
+pub fn manage_page_html(c: Ctx, acct: Account, is_admin: bool, photos: Vec<PhotoRow>, messages: Vec<Flash>, max_mb: i64) -> str {
+    let s: str = page_base_head("Photos · vHub", "", "")
+    s.push("<body class=\"\" hx-headers='{\"X-CSRFToken\": \"${pesc(c.csrf)}\"}'>\n")
+    s.push("<main class=\"page\">\n")
+    s.push("  <nav class=\"account-nav\" aria-label=\"vHub\">\n")
+    s.push("  <a href=\"/hub/\">Hub</a>\n")
+    s.push("  <a href=\"/photos/\" aria-current=\"page\">Photos</a>\n")
+    s.push("  <a href=\"/household/\">Household</a>\n")
+    s.push("  <form method=\"post\" action=\"/logout/\">${csrf_field(c.csrf)}<button type=\"submit\">Sign out</button></form>\n")
+    s.push("</nav>\n")
+    s.push("  <header class=\"page-head\"><h1>Slideshow photos</h1></header>\n")
+    for m in messages {
+        s.push("  <p class=\"notice ${pesc(m.tag)}\" role=\"status\">${pesc(m.text)}</p>\n")
+    }
+    s.push("  <form class=\"upload\" method=\"post\" enctype=\"multipart/form-data\" data-upload>\n")
+    s.push("    ${csrf_field(c.csrf)}\n")
+    s.push("    <label class=\"button primary\">\n")
+    s.push("      Add photos\n")
+    s.push("      <input type=\"file\" name=\"photos\" accept=\"image/jpeg,image/png,image/webp,image/heic,image/heif,.heic,.heif\" multiple required hidden onchange=\"this.form.requestSubmit()\">\n")
+    s.push("    </label>\n")
+    s.push("    <p class=\"muted\">Up to ${max_mb} MB each. vHub keeps a smaller copy for the kitchen screen, without location or camera details, and doesn't keep the original.</p>\n")
+    s.push("    <p class=\"muted uploading\" hidden>Uploading…</p>\n")
+    s.push("  </form>\n")
+    s.push("  <ul class=\"photo-grid\">\n")
+    for p in photos {
+        let hidden_cls: str = if p.is_hidden { "is-hidden" } else { "" }
+        s.push("    <li class=\"${hidden_cls}\">\n")
+        s.push("      <img src=\"/photos/${p.id}.webp\" alt=\"\" loading=\"lazy\" width=\"${p.width}\" height=\"${p.height}\">\n")
+        let uploader: i64 = p.uploaded_by_id ?? 0
+        let can_change: bool = is_admin || uploader == acct.id
+        if can_change {
+            let hidden_word: str = if p.is_hidden { "Show" } else { "Hide" }
+            s.push("      <div class=\"photo-actions\">\n")
+            s.push("        <form method=\"post\" action=\"/photos/${p.id}/hide\">${csrf_field(c.csrf)}<button>${hidden_word}</button></form>\n")
+            s.push("        <form method=\"post\" action=\"/photos/${p.id}/delete\" onsubmit=\"return confirm('Delete this photo?')\">${csrf_field(c.csrf)}<button class=\"danger\">Delete</button></form>\n")
+            s.push("      </div>\n")
+        }
+        s.push("    </li>\n")
+    }
+    if photos.len() == 0 {
+        s.push("    <li class=\"muted empty\">No photos yet.</li>\n")
+    }
+    s.push("  </ul>\n")
+    s.push("</main>\n")
+    s.push("<script>\n")
+    s.push("  document.querySelector(\"[data-upload]\").addEventListener(\"submit\", (e) => {\n")
+    s.push("    e.target.querySelector(\".uploading\").hidden = false;\n")
+    s.push("  });\n")
+    s.push("</script>\n")
+    s.push("</body>\n</html>")
+    s
+}

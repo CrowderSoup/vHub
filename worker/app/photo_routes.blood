@@ -1,7 +1,273 @@
-/// Stub for S8 photos; that slice replaces this file with its routes.
+/// S8 photo routes: /photos/ (manage + upload), /photos/<id>.webp, /hide, /delete.
 namespace vhub
 
-pub fn photo_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
-    let _ = c
+const IMMUTABLE_CACHE: str = "private, max-age=31536000, immutable"
+
+fn photo_405() -> artery.Response {
+    let res = artery.Response.text(405, "")
+    res.headers.set("content-type", "text/html; charset=utf-8")
+    res.headers.set("allow", "POST")
+    res
+}
+
+fn empty_response(status: u16) -> artery.Response {
+    artery.Response { status, headers: artery.Headers.new(), body: std.bytes.Bytes.new() }
+}
+
+fn json_opt_text(v: std.json.Value, key: str) -> Option<str> { vsuite.text_at(v, key) }
+
+fn read_messages(c: Ctx) -> Vec<Flash> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let out: Vec<Flash> = []
+    let token = c.req.cookie(vsuite.session_cookie_name(c.origin)) ?? ""
+    if token.len() == 0 { return out }
+    let key = vsuite.hash_secret(token)?
+    let rows = Db.query("SELECT session_data FROM django_session WHERE session_key = ?", [vsuite.text(key)])?
+    if rows.len() != 1 { return out }
+    let data = vsuite.parsed(rows[0].text("session_data")) ?? std.json.Value.Null
+    for m in vsuite.list_at(data, "messages") ?? [] {
+        out.push(Flash { tag: vsuite.text_at(m.clone(), "tag") ?? "error", text: vsuite.text_at(m, "text") ?? "" })
+    }
+    out
+}
+
+fn write_messages(c: Ctx, msgs: Vec<Flash>) needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let token = c.req.cookie(vsuite.session_cookie_name(c.origin)) ?? ""
+    if token.len() == 0 { return }
+    let key = vsuite.hash_secret(token)?
+    let rows = Db.query("SELECT session_data FROM django_session WHERE session_key = ?", [vsuite.text(key)])?
+    if rows.len() != 1 { return }
+    let data = vsuite.parsed(rows[0].text("session_data")) ?? std.json.Value.Null
+    let uid = vsuite.int_at(data.clone(), "user_id") ?? 0
+    let auth_id = vsuite.text_at(data, "_auth_user_id") ?? "$uid"
+    let o = vsuite.Obj.new()
+    o.int("user_id", uid)
+    o.text("_auth_user_id", auth_id)
+    let items: Vec<str> = []
+    for m in msgs {
+        let mo = vsuite.Obj.new()
+        mo.text("tag", m.tag)
+        mo.text("text", m.text)
+        items.push(mo.done())
+    }
+    o.raw("messages", "[${std.text.join(items, ", ")}]")
+    let _ = Db.run("UPDATE django_session SET session_data = ? WHERE session_key = ?", [vsuite.text(o.done()), vsuite.text(key)])?
+}
+
+fn take_messages(c: Ctx) -> Vec<Flash> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let msgs = read_messages(c.clone())?
+    if msgs.len() > 0 { write_messages(c, [])? }
+    msgs
+}
+
+fn add_messages(c: Ctx, new_ones: Vec<Flash>) needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    if new_ones.len() == 0 { return }
+    let all = read_messages(c.clone())?
+    for f in new_ones { all.push(f.clone()) }
+    write_messages(c, all)?
+}
+
+fn photo_from_row(r: artery.Row) -> PhotoRow {
+    let uploader: Option<i64> = if r.is_null("uploaded_by_id") { .None } else { .Some(r.int("uploaded_by_id")) }
+    PhotoRow {
+        id: r.int("id"), uploaded_by_id: uploader, file_id: r.text("file_id"),
+        width: r.int("width"), height: r.int("height"), size: r.int("size"),
+        is_hidden: r.int("is_hidden") == 1,
+    }
+}
+
+fn load_photos(household_id: i64) -> Vec<PhotoRow> needs { Db } fails { artery.BindingError } {
+    let out: Vec<PhotoRow> = []
+    let rows = Db.query("SELECT id, uploaded_by_id, file_id, width, height, size, is_hidden FROM photos_slideshowphoto WHERE household_id = ? ORDER BY created_at DESC, id DESC", [vsuite.int(household_id)])?
+    for r in rows { out.push(photo_from_row(r)) }
+    out
+}
+
+fn find_photo(household_id: i64, id: i64) -> Option<PhotoRow> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT id, uploaded_by_id, file_id, width, height, size, is_hidden FROM photos_slideshowphoto WHERE id = ? AND household_id = ?", [vsuite.int(id), vsuite.int(household_id)])?
+    if rows.len() == 1 { .Some(photo_from_row(rows[0].clone())) } else { .None }
+}
+
+fn can_change(access: HubAccess, photo: PhotoRow, acct: Account) -> bool {
+    if access.membership is .Some(m) && m.role == "admin" { return true }
+    let uid: i64 = photo.uploaded_by_id ?? 0
+    uid > 0 && uid == acct.id
+}
+
+fn path_photo_id(path: str, suffix: str, digits_start: u64) -> Option<i64> {
+    if !path.starts_with("/photos/") || !path.ends_with(suffix.clone()) { return .None }
+    let end: u64 = path.len() - suffix.len()
+    if end <= digits_start { return .None }
+    let mid = path[digits_start..end].clone()
+    for i in 0..mid.len() { let c = mid.byte(i); if c < 48u8 || c > 57u8 { return .None } }
+    let .Some(n) = int_opt(mid) else { return .None }
+    .Some(n)
+}
+
+fn upload_photo(c: Ctx, access: HubAccess, acct: Account) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
+    let ct = c.req.header("content-type") ?? ""
+    let parts = parse_multipart_files(c.req.body.view_of(), ct)
+    let files: Vec<UploadPart> = []
+    for p in parts { if p.field == "photos" && p.filename.len() > 0 { files.push(p.clone()) } }
+    if files.len() == 0 {
+        let msg = Flash { tag: "error", text: "Pick at least one photo." }
+        add_messages(c.clone(), [msg])?
+        return vsuite.go("/photos/")
+    }
+    if files.len().to_i64() > PHOTO_REQUEST_MAX_FILES {
+        let res = artery.Response.text(400, "Too many files.\n")
+        return res
+    }
+    let mut_added: i64 = 0
+    let problems: Vec<str> = []
+    for part in files {
+        let name = upload_name(part.filename.clone())
+        if part.data.len().to_i64() > PHOTO_MAX_UPLOAD_BYTES {
+            problems.push("${name} is over ${PHOTO_MAX_MB} MB.")
+            continue
+        }
+        let copy = match display_copy(part.data.clone()) {
+            .Ok(c) => c,
+            .Err(e) => {
+                problems.push("${name}: ${e.message}")
+                continue
+            }
+        }
+        let owner = "household:${access.household.id}"
+        let put = vupload_put(owner, "photo-${c.now}.webp", "image/webp", copy.data.clone())
+        let file_id: str = match put {
+            .Ok(id) => id,
+            .Err(e) => {
+                if e.code == "quota_exceeded" {
+                    problems.push("The household's photo space is full. Delete some photos first.")
+                    break
+                }
+                problems.push("${name} didn't save. Try again.")
+                continue
+            }
+        }
+        let inserted = try {
+            let _ = Db.run("INSERT INTO photos_slideshowphoto (household_id, uploaded_by_id, file_id, width, height, size, is_hidden, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)", [vsuite.int(access.household.id), vsuite.int(acct.id), vsuite.text(file_id.clone()), vsuite.int(copy.width), vsuite.int(copy.height), vsuite.int(copy.data.len().to_i64()), vsuite.text(vsuite.iso(c.now))])?
+            true
+        } catch { artery.BindingError { .. } => false }
+        if !inserted {
+            // BUGS #6: the bytes were stored but the row wasn't; remove the orphan.
+            let _ = delete_file(file_id)
+            problems.push("${name} didn't save. Try again.")
+            continue
+        }
+        mut_added += 1
+    }
+    let flashes: Vec<Flash> = []
+    if mut_added > 0 {
+        let plural: str = if mut_added != 1 { "s" } else { "" }
+        flashes.push(Flash { tag: "success", text: "Added ${mut_added} photo${plural} to the slideshow." })
+    }
+    for p in problems { flashes.push(Flash { tag: "error", text: p.clone() }) }
+    add_messages(c.clone(), flashes)?
+    vsuite.go("/photos/")
+}
+
+fn render_manage(c: Ctx, access: HubAccess, acct: Account) -> artery.Response needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let msgs = take_messages(c.clone())?
+    let photos = load_photos(access.household.id)?
+    let is_admin: bool = if access.membership is .Some(m) { m.role == "admin" } else { false }
+    let html = manage_page_html(c.clone(), acct, is_admin, photos, msgs, PHOTO_MAX_MB)
+    html_response(200, html)
+}
+
+fn serve_image(c: Ctx, id: i64) -> artery.Response needs { Db, Files, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
+    let access = match require_hub(c.clone())? {
+        .Ok(a) => a,
+        .Err(res) => return res,
+    }
+    let .Some(photo) = find_photo(access.household.id, id)? else { return artery.Response.not_found() }
+    let etag = "\"${photo.file_id}\""
+    let inm = c.req.header("if-none-match") ?? ""
+    if inm == etag {
+        let res = empty_response(304)
+        res.headers.set("etag", etag)
+        res.headers.set("cache-control", IMMUTABLE_CACHE)
+        return res
+    }
+    let download = match vupload_open(photo.file_id.clone()) {
+        .Ok(d) => d,
+        .Err(e) => {
+            if e.status == 404 || e.code == "not_found" { return artery.Response.not_found() }
+            return empty_response(502)
+        }
+    }
+    let h = artery.Headers.new()
+    h.set("content-type", "image/webp")
+    h.set("etag", etag)
+    h.set("cache-control", IMMUTABLE_CACHE)
+    if download.length is .Some(n) { h.set("content-length", "$n") }
+    artery.Response { status: 200, headers: h, body: std.bytes.Bytes.from_vec(download.data) }
+}
+
+fn toggle_hidden(c: Ctx, id: i64) -> artery.Response needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    let access = match require_household(c.clone())? {
+        .Ok(a) => a,
+        .Err(res) => return res,
+    }
+    let acct = c.account.clone() ?? Account {}
+    let .Some(photo) = find_photo(access.household.id, id)? else { return artery.Response.not_found() }
+    if !can_change(access, photo.clone(), acct) { return artery.Response.not_found() }
+    let _ = Db.run("UPDATE photos_slideshowphoto SET is_hidden = 1 - is_hidden WHERE id = ? AND household_id = ?", [vsuite.int(id), vsuite.int(access.household.id)])?
+    vsuite.go("/photos/")
+}
+
+
+fn delete_photo(c: Ctx, id: i64) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
+    let access = match require_household(c.clone())? {
+        .Ok(a) => a,
+        .Err(res) => return res,
+    }
+    let acct = c.account.clone() ?? Account {}
+    let .Some(photo) = find_photo(access.household.id, id)? else { return artery.Response.not_found() }
+    if !can_change(access.clone(), photo.clone(), acct) { return artery.Response.not_found() }
+    match delete_file(photo.file_id.clone()) {
+        .Err(e) => {
+            let _ = e
+            let msg = Flash { tag: "error", text: "That photo couldn't be deleted. Try again." }
+            add_messages(c.clone(), [msg])?
+            return vsuite.go("/photos/")
+        }
+        .Ok(_) => {}
+    }
+    let _ = Db.run("DELETE FROM photos_slideshowphoto WHERE id = ? AND household_id = ?", [vsuite.int(id), vsuite.int(access.household.id)])?
+    let msg = Flash { tag: "success", text: "Photo deleted." }
+    add_messages(c.clone(), [msg])?
+    vsuite.go("/photos/")
+}
+
+pub fn photo_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, artery.Crypto, artery.Fetch, artery.Vars, artery.RequestData } fails { artery.BindingError } {
+    let path = c.path.clone()
+    if path == "/photos/" {
+        let access = match require_household(c.clone())? {
+            .Ok(a) => a,
+            .Err(res) => return .Some(res),
+        }
+        let acct = c.account.clone() ?? Account {}
+        if c.method == "POST" {
+            return .Some(upload_photo(c.clone(), access, acct)?)
+        }
+        return .Some(render_manage(c.clone(), access, acct)?)
+    }
+    if !path.starts_with("/photos/") { return .None }
+    // /photos/<int>.webp
+    if path.ends_with(".webp") {
+        let .Some(id) = path_photo_id(path.clone(), ".webp", 8) else { return .None }
+        return .Some(serve_image(c.clone(), id)?)
+    }
+    if path.ends_with("/hide") {
+        let .Some(id) = path_photo_id(path.clone(), "/hide", 8) else { return .None }
+        if c.method != "POST" { return .Some(photo_405()) }
+        return .Some(toggle_hidden(c.clone(), id)?)
+    }
+    if path.ends_with("/delete") {
+        let .Some(id) = path_photo_id(path.clone(), "/delete", 8) else { return .None }
+        if c.method != "POST" { return .Some(photo_405()) }
+        return .Some(delete_photo(c.clone(), id)?)
+    }
     .None
 }

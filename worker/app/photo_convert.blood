@@ -1,0 +1,348 @@
+/// Photo upload validation, multipart parsing, the Cloudflare Images binding call (through
+/// worker.js's images.internal bridge), and WebP metadata stripping/verification. No metadata
+/// from the original may survive: output chunks are rebuilt without EXIF/XMP/IPTC/ICC/C2PA and
+/// checked again before storing.
+namespace vhub
+
+pub const PHOTO_MAX_EDGE: i64 = 1920
+pub const PHOTO_QUALITY: i64 = 82
+pub const PHOTO_MAX_PIXELS: i64 = 64_000_000
+/// Cloudflare Images binding input cap is 20 MB; larger uploads are refused clearly.
+pub const PHOTO_MAX_UPLOAD_BYTES: i64 = 20 * 1024 * 1024
+pub const PHOTO_MAX_MB: i64 = 20
+pub const PHOTO_REQUEST_MAX_FILES: i64 = 40
+
+pub struct PhotoError { pub message: str = "" }
+pub struct PhotoInfo { pub format: str = "", pub width: i64 = 0, pub height: i64 = 0 }
+pub struct DisplayCopy { pub data: Vec<u8> = [], pub width: i64 = 0, pub height: i64 = 0, pub content_type: str = "image/webp" }
+pub struct UploadPart { pub field: str = "", pub filename: str = "", pub data: Vec<u8> = [] }
+
+fn b(data: [u8], i: u64) -> u8 { if i < data.len() { data[i] } else { 0u8 } }
+fn u16_be(d: [u8], i: u64) -> u64 { b(d, i).to_u64() * 256 + b(d, i + 1).to_u64() }
+fn u32_be(d: [u8], i: u64) -> u64 { (u16_be(d, i) << 16) | u16_be(d, i + 2) }
+fn u16_le(d: [u8], i: u64) -> u64 { b(d, i).to_u64() + b(d, i + 1).to_u64() * 256 }
+fn u32_le(d: [u8], i: u64) -> u64 { u16_le(d, i) | (u16_le(d, i + 2) << 16) }
+fn u24_le(d: [u8], i: u64) -> u64 { b(d, i).to_u64() + b(d, i + 1).to_u64() * 256 + b(d, i + 2).to_u64() * 65536 }
+
+pub fn find_bytes(hay: [u8], needle: [u8], from: u64) -> Option<u64> {
+    let n: u64 = needle.len()
+    if n == 0 || hay.len() < n { return .None }
+    let last: u64 = hay.len() - n
+    let mut_i: u64 = from
+    while mut_i <= last {
+        if hay[mut_i] == needle[0] {
+            let ok: bool = true
+            let mut_j: u64 = 1
+            while mut_j < n {
+                if hay[mut_i + mut_j] != needle[mut_j] { ok = false; break }
+                mut_j += 1
+            }
+            if ok { return .Some(mut_i) }
+        }
+        mut_i += 1
+    }
+    .None
+}
+
+fn starts_with_bytes(data: [u8], i: u64, s: str) -> bool {
+    let sb = std.bytes.of_str(s)
+    if i + sb.len() > data.len() { return false }
+    for j in 0..sb.len() { if data[i + j] != sb[j] { return false } }
+    true
+}
+
+fn brand_ok(data: [u8], i: u64) -> bool {
+    if i + 4 > data.len() { return false }
+    let b0: str = std.text.from_utf8_lossy(data[i..i + 4])
+    for x in ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"] { if b0 == x { return true } }
+    false
+}
+
+pub fn sniff_format(data: [u8]) -> str {
+    if data.len() >= 3 && b(data, 0) == 255u8 && b(data, 1) == 216u8 && b(data, 2) == 255u8 { return "JPEG" }
+    if data.len() >= 8 && b(data, 0) == 137u8 && starts_with_bytes(data, 1, "PNG\r\n\u{1a}\n") { return "PNG" }
+    if data.len() >= 12 && starts_with_bytes(data, 0, "RIFF") && starts_with_bytes(data, 8, "WEBP") { return "WEBP" }
+    if data.len() >= 12 && starts_with_bytes(data, 4, "ftyp") {
+        if brand_ok(data, 8) { return "HEIF" }
+        let b0: str = std.text.from_utf8_lossy(data[8..12])
+        if b0 == "avif" || b0 == "avis" || b0 == "mif1" { return "AVIF" }
+        let size: u64 = u32_be(data, 0)
+        let end: u64 = if size > 16 && size <= data.len() { size } else { data.len() }
+        let mut_pos: u64 = 16
+        while mut_pos + 4 <= end {
+            if brand_ok(data, mut_pos) { return "HEIF" }
+            mut_pos += 4
+        }
+        return "AVIF"
+    }
+    if data.len() >= 6 && (starts_with_bytes(data, 0, "GIF87a") || starts_with_bytes(data, 0, "GIF89a")) { return "GIF" }
+    if data.len() >= 4 && ((b(data, 0) == 73u8 && b(data, 1) == 73u8 && b(data, 2) == 42u8 && b(data, 3) == 0u8) || (b(data, 0) == 77u8 && b(data, 1) == 77u8 && b(data, 2) == 0u8 && b(data, 3) == 42u8)) { return "TIFF" }
+    if data.len() >= 2 && b(data, 0) == 66u8 && b(data, 1) == 77u8 { return "BMP" }
+    ""
+}
+
+fn is_jpeg_sof(m: u8) -> bool {
+    m == 192u8 || m == 193u8 || m == 194u8 || m == 195u8 || m == 197u8 || m == 198u8 || m == 199u8 || m == 201u8 || m == 202u8 || m == 203u8 || m == 205u8 || m == 206u8 || m == 207u8
+}
+
+fn jpeg_dimensions(d: [u8]) -> Option<(i64, i64)> {
+    let mut_i: u64 = 2
+    while mut_i + 3 < d.len() {
+        if d[mut_i] != 255u8 { mut_i += 1; continue }
+        let mut_skip: u64 = 0
+        while mut_i + mut_skip < d.len() && d[mut_i + mut_skip] == 255u8 { mut_skip += 1 }
+        if mut_i + mut_skip >= d.len() { return .None }
+        let m: u8 = d[mut_i + mut_skip]
+        let pos: u64 = mut_i + mut_skip + 1
+        if m == 216u8 || m == 1u8 || (m >= 208u8 && m <= 215u8) { mut_i = pos; continue }
+        if m == 217u8 || m == 218u8 { return .None }
+        if pos + 2 > d.len() { return .None }
+        let len: u64 = u16_be(d, pos)
+        if len < 2 || pos + len > d.len() { return .None }
+        if is_jpeg_sof(m) {
+            if len < 7 { return .None }
+            let h: i64 = u16_be(d, pos + 3).to_i64()
+            let w: i64 = u16_be(d, pos + 5).to_i64()
+            if w <= 0 || h <= 0 { return .None }
+            return .Some((w, h))
+        }
+        mut_i = pos + len
+    }
+    .None
+}
+
+pub fn webp_chunks(data: [u8]) -> Option<Vec<(str, u64, u64)>> {
+    if data.len() < 12 || !starts_with_bytes(data, 0, "RIFF") || !starts_with_bytes(data, 8, "WEBP") { return .None }
+    let out: Vec<(str, u64, u64)> = []
+    let mut_pos: u64 = 12
+    while mut_pos + 8 <= data.len() {
+        let fourcc: str = std.text.from_utf8_lossy(data[mut_pos..mut_pos + 4])
+        let size: u64 = u32_le(data, mut_pos + 4)
+        let start: u64 = mut_pos + 8
+        if start + size > data.len() { return .None }
+        out.push((fourcc, start, size))
+        mut_pos = start + size + (size % 2)
+    }
+    .Some(out)
+}
+
+fn allowed_chunk(f: str) -> bool {
+    f == "VP8 " || f == "VP8L" || f == "VP8X" || f == "ALPH" || f == "ANIM" || f == "ANMF"
+}
+
+/// True when the WebP carries metadata or isn't a WebP we can vouch for.
+pub fn webp_has_metadata(data: [u8]) -> bool {
+    let .Some(chunks) = webp_chunks(data) else { return true }
+    for c in chunks {
+        if !allowed_chunk(c.0.clone()) { return true }
+        if c.0 == "VP8X" && c.2 >= 1 && (b(data, c.1) & 0x2C) != 0 { return true }
+    }
+    false
+}
+
+pub fn strip_webp_metadata(data: [u8]) -> Option<Vec<u8>> {
+    let .Some(chunks) = webp_chunks(data) else { return .None }
+    let out = std.bytes.Bytes.new()
+    out.push_str("RIFF")
+    out.push_u32_le(0u32)
+    out.push_str("WEBP")
+    let kept: u64 = 0
+    let image_chunks: u64 = 0
+    for c in chunks {
+        if !allowed_chunk(c.0.clone()) { continue }
+        let f = c.0; let start = c.1; let size = c.2
+        out.push_str(f.clone())
+        out.push_u32_le(size.to_u32())
+        if f == "VP8X" && size >= 1 {
+            out.push_byte(b(data, start) & 0xD3)
+            let i: u64 = 1
+            while i < size { out.push_byte(b(data, start + i)); i += 1 }
+        } else {
+            let i: u64 = 0
+            while i < size { out.push_byte(b(data, start + i)); i += 1 }
+        }
+        if size % 2 == 1 { out.push_byte(0) }
+        kept += 1
+        if f == "VP8 " || f == "VP8L" || f == "ANMF" { image_chunks += 1 }
+    }
+    if kept == 0 || image_chunks == 0 { return .None }
+    let total: u64 = out.len() - 8
+    let bytes: Vec<u8> = out.into_vec()
+    bytes[4] = (total & 255).to_u8()
+    bytes[5] = ((total >> 8) & 255).to_u8()
+    bytes[6] = ((total >> 16) & 255).to_u8()
+    bytes[7] = ((total >> 24) & 255).to_u8()
+    .Some(bytes)
+}
+
+pub fn webp_dimensions(data: [u8]) -> Option<(i64, i64)> {
+    let .Some(chunks) = webp_chunks(data) else { return .None }
+    let mut_w: i64 = 0
+    let mut_h: i64 = 0
+    for c in chunks {
+        let start = c.1
+        if c.0 == "VP8X" && c.2 >= 10 {
+            let w: i64 = 1 + u24_le(data, start + 4).to_i64()
+            let h: i64 = 1 + u24_le(data, start + 7).to_i64()
+            return .Some((w, h))
+        }
+        if c.0 == "VP8 " && c.2 >= 10 && mut_w == 0 {
+            let w: i64 = (u16_le(data, start + 6) & 0x3FFF).to_i64()
+            let h: i64 = (u16_le(data, start + 8) & 0x3FFF).to_i64()
+            if w > 0 && h > 0 { mut_w = w; mut_h = h }
+        }
+        if c.0 == "VP8L" && c.2 >= 5 && mut_w == 0 {
+            let bits: u64 = u32_le(data, start + 1)
+            let w: i64 = 1 + (bits & 0x3FFF).to_i64()
+            let h: i64 = 1 + ((bits >> 14) & 0x3FFF).to_i64()
+            if w > 0 && h > 0 { mut_w = w; mut_h = h }
+        }
+    }
+    if mut_w > 0 && mut_h > 0 { .Some((mut_w, mut_h)) } else { .None }
+}
+
+fn heif_dimensions(data: [u8]) -> Option<(i64, i64)> {
+    let needle = std.bytes.of_str("ispe")
+    let mut_from: u64 = 0
+    let mut_best_w: i64 = 0
+    let mut_best_h: i64 = 0
+    let mut_best_area: i64 = 0
+    while find_bytes(data, needle, mut_from) is .Some(at) {
+        if at + 16 <= data.len() {
+            let w: i64 = u32_be(data, at + 8).to_i64()
+            let h: i64 = u32_be(data, at + 12).to_i64()
+            let area: i64 = w * h
+            if w > 0 && h > 0 && area > mut_best_area { mut_best_w = w; mut_best_h = h; mut_best_area = area }
+        }
+        mut_from = at + 4
+    }
+    if mut_best_w > 0 { .Some((mut_best_w, mut_best_h)) } else { .None }
+}
+
+pub fn validate_photo(data: [u8]) -> Result<PhotoInfo, PhotoError> {
+    let format = sniff_format(data)
+    let unreadable = "That file isn't a photo vHub can read."
+    if format == "" { return .Err(PhotoError { message: unreadable }) }
+    if !(format == "JPEG" || format == "PNG" || format == "WEBP" || format == "HEIF") {
+        return .Err(PhotoError { message: "${format} isn't a photo format vHub takes." })
+    }
+    let dims: Option<(i64, i64)> = if format == "JPEG" { jpeg_dimensions(data) }
+        else if format == "PNG" {
+            if data.len() >= 24 && starts_with_bytes(data, 12, "IHDR") { .Some((u32_be(data, 16).to_i64(), u32_be(data, 20).to_i64())) } else { .None }
+        }
+        else if format == "WEBP" { webp_dimensions(data) }
+        else { heif_dimensions(data) }
+    let .Some((w, h)) = dims else { return .Err(PhotoError { message: unreadable }) }
+    if w <= 0 || h <= 0 || w * h > PHOTO_MAX_PIXELS { return .Err(PhotoError { message: unreadable }) }
+    .Ok(PhotoInfo { format, width: w, height: h })
+}
+
+/// Convert through the Images binding bridge (width/height 1920 scale-down, WebP q82), strip
+/// every metadata chunk and verify none remains. Output dimensions come from the WebP header.
+pub fn display_copy(data: Vec<u8>) -> Result<DisplayCopy, PhotoError> needs { artery.Fetch } {
+    let info = match validate_photo(data.view_of()) {
+        .Ok(i) => i,
+        .Err(e) => return .Err(e),
+    }
+    let _ = info
+    let url = "https://images.internal/v1/transform?width=1920&height=1920&fit=scale-down&format=image/webp&quality=82"
+    let res = try { artery.Fetch.send(artery.Request { method: "POST", url: url, body: data.clone() })? } catch {
+        artery.BindingError { .. } => return .Err(PhotoError { message: "That file isn't a photo vHub can read." }),
+    }
+    if res.status != 200 { return .Err(PhotoError { message: "That file isn't a photo vHub can read." }) }
+    let raw = res.body.view_of()
+    let stripped = match strip_webp_metadata(raw) {
+        .Some(v) => v,
+        .None => return .Err(PhotoError { message: "That file isn't a photo vHub can read." }),
+    }
+    let (w, h) = match verify_output_clean(stripped.view_of()) {
+        .Ok(d) => d,
+        .Err(e) => return .Err(e),
+    }
+    .Ok(DisplayCopy { data: stripped, width: w, height: h, content_type: "image/webp" })
+}
+
+// --- multipart/form-data ---------------------------------------------------------------------
+
+fn find_opt(s: str, needle: str) -> Option<u64> { (try s.find(needle)).ok() }
+
+fn header_attr(headers: str, key: str) -> Option<str> {
+    let low = vsuite.lower(headers)
+    let mark = "${key}=\""
+    if find_opt(low, mark.clone()) is .Some(at) {
+        let start = at + mark.len()
+        let rest = headers[start..].clone()
+        if find_opt(rest.clone(), "\"") is .Some(end) { return .Some(rest[0..end].clone()) }
+    }
+    .None
+}
+
+pub fn multipart_boundary(content_type: str) -> Option<str> {
+    for part in content_type.split(";") {
+        let p = part.trim()
+        if vsuite.lower(p.clone()).starts_with("boundary=") {
+            let v = p[9..].trim().clone()
+            if v.len() >= 2 && v.starts_with("\"") && v.ends_with("\"") { return .Some(v[1..v.len() - 1].clone()) }
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+/// All file parts of a multipart form (parts with a filename), in order.
+pub fn parse_multipart_files(body: [u8], content_type: str) -> Vec<UploadPart> {
+    let out: Vec<UploadPart> = []
+    let .Some(boundary) = multipart_boundary(content_type) else { return out }
+    let delim = std.bytes.of_str("--${boundary}")
+    let sep = std.bytes.of_str("\r\n\r\n")
+    let crlf = std.bytes.of_str("\r\n")
+    let .Some(first) = find_bytes(body, delim.view_of(), 0) else { return out }
+    let mut_pos: u64 = first + delim.len()
+    while mut_pos < body.len() {
+        if mut_pos + 2 <= body.len() && b(body, mut_pos) == 45u8 && b(body, mut_pos + 1) == 45u8 { break }
+        if mut_pos + 2 <= body.len() && b(body, mut_pos) == 13u8 && b(body, mut_pos + 1) == 10u8 { mut_pos += 2 }
+        let .Some(hend) = find_bytes(body, sep.view_of(), mut_pos) else { break }
+        let head_text = std.text.from_utf8_lossy(body[mut_pos..hend])
+        let data_start: u64 = hend + 4
+        // find \r\n--boundary
+        let marker = std.bytes.Bytes.new()
+        marker.push_str("\r\n--")
+        marker.push_str(boundary.clone())
+        let .Some(rel) = find_bytes(body, marker.view_of(), data_start) else { break }
+        let data_end = rel
+        let field = header_attr(head_text.clone(), "name") ?? ""
+        let filename = header_attr(head_text, "filename") ?? ""
+        if filename.len() > 0 {
+            let data: Vec<u8> = if data_end > data_start { body[data_start..data_end].to_vec() } else { [] }
+            out.push(UploadPart { field, filename, data })
+        }
+        mut_pos = data_end + crlf.len()
+        // at --boundary after the CRLF we skipped; next loop checks after delimiter
+        if mut_pos + delim.len() <= body.len() && find_bytes(body, delim.view_of(), mut_pos) is .Some(at) && at == mut_pos {
+            mut_pos += delim.len()
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// Base name, truncated to 100 UTF-8 bytes as Django's upload.name[:100] after basename.
+pub fn upload_name(raw: str) -> str {
+    let mut_s: str = raw.clone()
+    if mut_s.contains("\\") { let parts = mut_s.split("\\"); mut_s = parts[parts.len() - 1].clone() }
+    if mut_s.contains("/") { let parts = mut_s.split("/"); mut_s = parts[parts.len() - 1].clone() }
+    if mut_s.len() > 100 { mut_s = mut_s[0..mut_s.floor_char_boundary(100)].clone() }
+    mut_s.clone()
+}
+
+/// Final gate before storing: any metadata chunk or flag left is refused, not stored.
+pub fn verify_output_clean(data: [u8]) -> Result<(i64, i64), PhotoError> {
+    if webp_has_metadata(data) {
+        return .Err(PhotoError { message: "That photo kept metadata vHub can't remove." })
+    }
+    let .Some((w, h)) = webp_dimensions(data) else {
+        return .Err(PhotoError { message: "That file isn't a photo vHub can read." })
+    }
+    .Ok((w, h))
+}

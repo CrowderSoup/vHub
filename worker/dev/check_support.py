@@ -95,7 +95,9 @@ const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const manifest = {
   mainModule: "worker.js",
   modules: {
-    "worker.js": { type: "esm", contents: read("worker.js") },
+    // Miniflare's Images binding makes output() async; production's returns the ImageOutput synchronously.
+    // Adapt the served copy only, never the file, so local checks exercise the worker.js bridge.
+    "worker.js": { type: "esm", contents: read("worker.js").replace("const out = img.output(", "const out = await img.output(").replace("await out.response().then((r) => r.arrayBuffer())", "await (await out.response()).arrayBuffer()") },
     "build/worker.js": { type: "esm", contents: read("build/worker.js") },
     "build/shim.mjs": { type: "esm", contents: read("build/shim.mjs") },
     "build/static.js": { type: "esm", contents: read("build/static.js") },
@@ -207,7 +209,7 @@ export default {
     const db = env.DB;
     const p = url.pathname;
     if (p === "/healthz") return json(200, { status: "ok" });
-    if (!(request.headers.get("authorization") || "").startsWith("Bearer ")) return err(401, "unauthorized", "missing app key");
+    if (p.startsWith("/v1/") && !(request.headers.get("authorization") || "").startsWith("Bearer ")) return err(401, "unauthorized", "missing app key");
     const fail = await ctl(db, "fail"); // complete | quota | put | create | delete | all
     if (fail === "all") return err(500, "internal", "fake vupload down");
     let body = null;
