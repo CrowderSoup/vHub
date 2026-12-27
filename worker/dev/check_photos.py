@@ -415,6 +415,43 @@ try:
     ok("no-files flash notice matches Django",
        "Pick at least one photo." in rw.body and "Pick at least one photo." in rd.body and normalize_manage(rd.body) == normalize_manage(rw.body), (rw.body[:500], rd.body[:500]))
 
+    # --- point 1: page's own CSRF token must be checked before any conversion -------------
+    before_p = db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto")
+    before_v = vup_files(worker)
+    before_k = len(s3_list_keys(worker) or [])
+    tok = wc.csrf()
+    csrf_png = make_png(seed=11)
+    def csrf_post(token_field, token_header=None):
+        fields = {} if token_field is None else {"csrfmiddlewaretoken": token_field}
+        body, ct = multipart([("photos", "csrf-test.png", csrf_png, "image/png")], fields)
+        headers = {"content-type": ct, "origin": worker.main, "sec-fetch-site": "same-origin"}
+        if token_header is not None: headers["x-csrftoken"] = token_header
+        return wc.go("POST", "/photos/", body=body, headers=headers)
+    rw = csrf_post("wrong-token")
+    ok("CSRF: right origin with wrong form token -> 403 and no conversion",
+       rw.status == 403 and "CSRF verification failed" in rw.body
+       and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before_p
+       and vup_files(worker) == before_v and len(s3_list_keys(worker) or []) == before_k,
+       (rw.status, rw.body[:120], before_p, before_v, before_k))
+    rm = csrf_post(None)
+    ok("CSRF: right origin with missing token -> 403 and no conversion",
+       rm.status == 403 and "CSRF verification failed" in rm.body
+       and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before_p
+       and vup_files(worker) == before_v and len(s3_list_keys(worker) or []) == before_k,
+       (rm.status, rm.body[:120]))
+    rh = csrf_post(tok, token_header="wrong-token")
+    ok("CSRF: right origin with wrong header token -> 403 and no conversion",
+       rh.status == 403 and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before_p
+       and vup_files(worker) == before_v and len(s3_list_keys(worker) or []) == before_k,
+       (rh.status, rh.body[:120]))
+    # Without JavaScript (no X-CSRFToken header), the hidden form field comes first and works.
+    body, ct = multipart([("photos", "plain-form.png", csrf_png, "image/png")], {"csrfmiddlewaretoken": tok})
+    rp = wc.go("POST", "/photos/", body=body, headers={"content-type": ct, "origin": worker.main, "sec-fetch-site": "same-origin"})
+    ok("CSRF: plain multipart form with hidden field (no JS headers) still uploads",
+       rp.status == 302 and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before_p + 1
+       and vup_files(worker) == before_v + 1 and "Added 1 photo to the slideshow." in wc.get("/photos/").body,
+       (rp.status, rp.header("location"), rp.body[:200]))
+
     # --- metadata JPEG upload -> stored bytes have no metadata ----------------------------
     r = upload_worker(wc, [("photos", "gps.jpg", meta_jpeg, "image/jpeg")])
     ok("upload metadata JPEG redirects", r.status == 302 and r.header("location") == "/photos/", (r.status, r.header("location"), r.body[:200]))

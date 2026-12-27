@@ -21,19 +21,6 @@ function cleanHeaders(headers) {
   return h;
 }
 
-function cookieValue(cookie, name) {
-  for (const part of (cookie || "").split(";")) {
-    const i = part.indexOf("=");
-    if (i < 0) continue;
-    if (part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
-  }
-  return "";
-}
-
-function csrfToken(cookie) {
-  return cookieValue(cookie, "__Host-csrftoken") || cookieValue(cookie, "csrftoken");
-}
-
 function uploadName(raw) {
   let s = String(raw ?? "");
   const slash = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
@@ -219,7 +206,7 @@ function indexOfBytes(hay, needle, from = 0) {
   return -1;
 }
 
-async function parseMultipart(request, boundary, env, maxBody) {
+async function parseMultipart(request, boundary, env, maxBody, auth) {
   const reader = request.body.getReader();
   const delim = enc.encode("\r\n--" + boundary);
   const first = enc.encode("--" + boundary);
@@ -237,6 +224,13 @@ async function parseMultipart(request, boundary, env, maxBody) {
   let fileParts = 0;
   const files = [];
   let current = null;
+  const endFieldPart = async () => {
+    if (fieldFilename === null && fieldName === "csrfmiddlewaretoken" && !auth.checked) {
+      const tok = fieldTooBig ? "" : dec.decode(fieldData);
+      if (!(await auth.ensure(tok))) return false;
+    }
+    return true;
+  };
 
   const writeSafe = async (st, chunk) => {
     if (!st.writer || !chunk.length) return;
@@ -289,6 +283,7 @@ async function parseMultipart(request, boundary, env, maxBody) {
       if (fileParts > 40) { tooMany = true; current = null; return; }
     }
     if (fieldFilename !== null && fieldName === "photos") {
+      if (!auth.checked && !(await auth.ensure(""))) { current = null; return; }
       const name = uploadName(fieldFilename);
       current = { name, status: "head", head: new Uint8Array(0), count: 0, tooBig: false, problem: "", log: "", writer: null, imagePromise: null, writeError: "" };
       files.push(current);
@@ -303,7 +298,7 @@ async function parseMultipart(request, boundary, env, maxBody) {
     fieldData = concat(fieldData, chunk);
   };
   const endPart = async () => {
-    if (!current) return;
+    if (!current) { await endFieldPart(); return; }
     const st = current;
     if (st.status === "head") {
       const v = validateHead(st.head, true);
@@ -344,6 +339,7 @@ async function parseMultipart(request, boundary, env, maxBody) {
         headersText = dec.decode(buf.subarray(0, idx));
         buf = buf.subarray(idx + 4);
         await startPart(headersText);
+        if (auth.failed) return;
         state = "data";
         continue;
       }
@@ -353,6 +349,7 @@ async function parseMultipart(request, boundary, env, maxBody) {
           const chunk = buf.subarray(0, idx);
           if (current) await fileData(current, chunk); else fieldBytes(chunk);
           await endPart();
+          if (auth.failed) return;
           buf = buf.subarray(idx + delim.length);
           state = "after";
           continue;
@@ -380,21 +377,35 @@ async function parseMultipart(request, boundary, env, maxBody) {
         buf = concat(buf, value);
       }
       await process(false);
+      if (auth.failed) { try { await reader.cancel(); } catch {} break; }
       if (tooMany) { try { await reader.cancel(); } catch {} break; }
     }
-    if (!tooBig) await process(true);
+    if (!auth.failed && !tooBig) await process(true);
   } finally {
     try { reader.releaseLock(); } catch {}
   }
+  if (auth.failed) return { auth: auth.response, tooLarge: false, tooMany: false, files: [] };
   if (tooBig) return { tooLarge: true, tooMany: false, files: [] };
   if (tooMany) return { tooLarge: false, tooMany: true, files: [] };
   return {
     tooLarge: false,
     tooMany: false,
+    auth: null,
     files: files.map((f) => f.ok
       ? { name: f.name, ok: true, data: f.b64 }
       : { name: f.name, ok: false, problem: f.problem, log: f.log || "" }),
   };
+}
+
+async function photoPreflight(request, env, ctx, app, now, token) {
+  const pre = new Headers(cleanHeaders(request.headers));
+  pre.delete("content-type");
+  pre.delete("content-length");
+  pre.set("x-vhub-now", now);
+  pre.set("x-vhub-photo-preflight", "1");
+  if (token === null) pre.delete("x-csrftoken");
+  else pre.set("x-csrftoken", token);
+  return app.fetch(new Request(request.url, { method: "POST", headers: pre }), env, ctx);
 }
 
 export async function handlePhotoMultipart(request, env, ctx, app, maxBody) {
@@ -407,23 +418,36 @@ export async function handlePhotoMultipart(request, env, ctx, app, maxBody) {
   if (!boundary) return null;
   const now = String(Math.floor(Date.now() / 1000));
   const clean = cleanHeaders(request.headers);
-  const csrf = csrfToken(request.headers.get("cookie") || "");
-  const pre = new Headers(clean);
-  pre.set("x-vhub-now", now);
-  pre.set("x-vhub-photo-preflight", "1");
-  if (csrf) pre.set("x-csrftoken", decodeURIComponent(csrf));
-  const checked = await app.fetch(new Request(request.url, { method: "POST", headers: pre }), env, ctx);
-  if (checked.status !== 204) return checked;
+  const headerToken = request.headers.has("x-csrftoken") ? (request.headers.get("x-csrftoken") ?? "") : null;
+  const auth = {
+    token: headerToken,
+    checked: false,
+    failed: false,
+    response: null,
+    async ensure(tok) {
+      if (this.checked) return true;
+      const res = await photoPreflight(request, env, ctx, app, now, tok);
+      if (res.status !== 204) { this.failed = true; this.response = res; return false; }
+      this.token = tok;
+      this.checked = true;
+      return true;
+    },
+  };
+  if (auth.token !== null && !(await auth.ensure(auth.token))) return auth.response;
   let parsed;
   try {
-    parsed = await parseMultipart(request, boundary, env, maxBody);
+    parsed = await parseMultipart(request, boundary, env, maxBody, auth);
   } catch (e) {
     console.error("vhub photo prep failed:", e?.stack ?? e);
     const h = cleanHeaders(request.headers);
+    h.delete("content-type");
+    h.delete("content-length");
     h.set("x-vhub-now", now);
-    if (csrf) h.set("x-csrftoken", decodeURIComponent(csrf));
+    if (auth.token !== null) h.set("x-csrftoken", auth.token);
+    else h.delete("x-csrftoken");
     return app.fetch(new Request(request.url, { method: "POST", headers: h, body: "" }), env, ctx);
   }
+  if (parsed.auth) return parsed.auth;
   if (parsed.tooLarge) return tooLarge();
   if (parsed.tooMany) return new Response("Too many files.\n", { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
   const forward = new Headers(clean);
@@ -432,6 +456,6 @@ export async function handlePhotoMultipart(request, env, ctx, app, maxBody) {
   forward.set("content-type", "application/json");
   forward.set("x-vhub-now", now);
   forward.set("x-vhub-photo-preconverted", "1");
-  if (csrf) forward.set("x-csrftoken", decodeURIComponent(csrf));
+  forward.set("x-csrftoken", auth.token ?? "");
   return app.fetch(new Request(request.url, { method: "POST", headers: forward, body: JSON.stringify({ files: parsed.files }) }), env, ctx);
 }
