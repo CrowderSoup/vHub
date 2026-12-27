@@ -655,45 +655,6 @@ fn end_status(c: Ctx) -> artery.Response needs { Db } fails { artery.BindingErro
     end_json(200, o.done())
 }
 
-fn end_export_cols(table: str) -> Option<Vec<str>> {
-    if end_source_cols(table.clone()) is .Some(c) { return .Some(c) }
-    if table == "django_session" { return .Some(["session_key", "session_data", "expire_date"]) }
-    if table == "devices_pairingrequest" { return .Some(["id", "device_code_hash", "user_code", "status", "pending_token", "device_id", "created_at", "expires_at"]) }
-    if table == "pair_failures" { return .Some(["user_id", "failures", "expires_at"]) }
-    if table == "src_cache_entries" { return .Some(["key", "value", "present", "fresh_until", "keep_until", "failed_until", "refresh_until", "refresh_token", "expires_at", "updated_at"]) }
-    if table == "src_cache_generations" { return .Some(["household_id", "generation"]) }
-    if table == "src_fixture_task_overrides" { return .Some(["household_id", "task_id", "status", "completed_today"]) }
-    if table == "src_fixture_item_checked" { return .Some(["household_id", "list_id", "item_id", "checked"]) }
-    if table == "src_fixture_added_items" { return .Some(["household_id", "list_id", "item_id", "text", "sort_order"]) }
-    if table == "vhub_move_state" { return .Some(["id", "status", "run", "manifest_hash", "tables_json", "detail", "updated_at"]) }
-    if table == "vhub_move_account_map" { return .Some(["account_id", "kind", "issuer", "sub", "updated_at"]) }
-    .None
-}
-
-fn end_export_page(c: Ctx) -> artery.Response needs { Db, artery.Vars, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
-    let v = end_body_json(c.clone())
-    let table = end_str_field(v.clone(), "table")
-    let offset = end_i64_field(v.clone(), "offset")
-    let mut_limit = end_i64_field(v.clone(), "limit")
-    if mut_limit <= 0 || mut_limit > 1000 { mut_limit = 200 }
-    if offset < 0 { return end_error(400, "bad offset") }
-    let .Some(cols) = end_export_cols(table.clone()) else { return end_token_404() }
-    let parts: Vec<str> = []
-    for col in cols.clone() { parts.push("\"${col}\"") }
-    let cols_sql = std.text.join(parts, ", ")
-    let rows = Db.query("SELECT json_array(${cols_sql}) AS __j FROM \"${table}\" ORDER BY rowid LIMIT ${mut_limit} OFFSET ${offset}", [])?
-    let jp: Vec<str> = []
-    for r in rows.clone() { jp.push(vsuite.quoted(r.text("__j"))) }
-    let cp: Vec<str> = []
-    for col in cols.clone() { cp.push(vsuite.quoted(col)) }
-    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("table", table.clone()); o.raw("columns", "[${std.text.join(cp, ",")}]")
-    o.raw("rows", "[${std.text.join(jp, ",")}]")
-    o.bool("done", rows.len().to_i64() < mut_limit)
-    o.int("count", rows.len().to_i64())
-    end_ok(o.done())
-}
-
-
 fn end_ops_json_rows(rows: Vec<artery.Row>, fields: Vec<str>) -> str {
     let parts: Vec<str> = []
     for r in rows.clone() {
@@ -888,11 +849,6 @@ pub fn end_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, 
         if !end_token_ok("x-ops-key", "OPS_KEY", c.clone())? { return .Some(end_token_404()) }
         if c.method != "POST" { return .Some(end_error(405, "method not allowed")) }
         return .Some(end_ops(c.clone())?)
-    }
-    if c.path == "/_export/page" || c.path == "/_export" {
-        if !end_token_ok("x-export-token", "EXPORT_TOKEN", c.clone())? { return .Some(end_token_404()) }
-        if c.method != "POST" { return .Some(end_error(405, "method not allowed")) }
-        return .Some(end_export_page(c.clone())?)
     }
     .None
 }

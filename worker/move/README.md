@@ -18,10 +18,17 @@ an empty table whose sequence is past zero).
   Before open, normal requests get `503`; load routes refuse once the app has been opened.
 - `verify.py` — re-run content verification and open, or `--no-open` to stop verified/closed.
 - `spec.py` — shared table definitions, mapping parser and canonical hashes.
-- `nightly.py` — external nightly backup (`EXPORT_TOKEN`, protected `/_export/page`) that walks
-  every application table and writes `manifest.json` + `tables/*.jsonl`.
-- `restore.py` — proves a nightly dump loads into an empty SQLite database created from
-  `migrations/*.sql`, verifying every table by content both ways.
+- `nightly.py` — optional local fetch of the Worker-written latest R2 export using the vSuite
+  common backup read-only client (`BACKUP_S3_*`); verifies it with common `check_export.py`.
+- `restore.py` — checks the FORMAT.md export with common `check_export.py`, loads every table
+  into an empty SQLite database created from `migrations/*.sql`, restores `sequences` into
+  `sqlite_sequence` (including empty tables and deleted high ids), and verifies every table by
+  content both ways.
+- The Worker cron (`0 3 * * *`) writes a consistent snapshot export in `vSuite-blood/common/backup/FORMAT.md`
+  layout to the `vhub-files` R2 bucket under `exports/<run>/` and `exports/latest.json`, with read-back
+  verification before publishing and retention of 30 days plus the newest three verified runs.
+  `vhub_export_snapshot_rows` (migration 0008) holds one statement's snapshot and is paged by PK keyset
+  (`ord > after`, never OFFSET); missing rows/tables fail the export and leave the previous latest.
 
 ## Mapping file
 
@@ -52,10 +59,13 @@ DATABASE_URL=postgresql://... ../.venv/bin/python move/load.py --url http://127.
 DATABASE_URL=postgresql://... ../.venv/bin/python move/verify.py --url http://127.0.0.1:8790 --dump /tmp/vhub-dump \
   --run move-YYYY-MM-DD --token-file ~/.vhub-loader-token --no-open
 
-EXPORT_TOKEN=... python3 move/nightly.py --url https://hub.crowder.cloud --out /backups/vhub-$(date +%F)
+BACKUP_S3_ENDPOINT=... BACKUP_S3_ACCESS_KEY_ID=... BACKUP_S3_SECRET_ACCESS_KEY=... \
+  python3 move/nightly.py --bucket vhub-files --out /backups/vhub-$(date +%F)
 python3 move/restore.py --dump /backups/vhub-$(date +%F) --check-empty-db /tmp/vhub-restore.sqlite
+# The home server fetches the same latest verified export via vSuite-blood/common/backup/backup.py
+# (`vhub` enabled in apps.json); restore.py uses the same FORMAT.md export root.
 ```
 
 `dev/check_end.py` runs the full rehearsal: throwaway Postgres -> export -> load (missing mapping
-stops; interrupted run resumes) -> verify/open -> paired screen at old address -> nightly export
--> restore into an empty database -> corrupt-row verification failure keeps the app closed.
+stops; interrupted run resumes) -> verify/open -> paired screen at old address -> Worker cron export to R2/check_export/home-server fetch/
+restore next ids/consistency/failure/retention -> corrupt-row verification failure keeps the app closed.

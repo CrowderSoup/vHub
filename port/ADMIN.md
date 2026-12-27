@@ -26,8 +26,11 @@ python3 worker/ops/vhub-ops.py revoke-invite <invite_id>  # cancel an open invit
 ```
 
 Other daily jobs:
-- Nightly backup (outside Cloudflare) and restore proof:
-  `EXPORT_TOKEN=... python3 worker/move/nightly.py --url "$VHUB_URL" --out /backups/vhub-$(date +%F)`
+- Nightly backup: the Worker cron (`0 3 * * *`) writes a verified `FORMAT.md` export to the
+  `vhub-files` R2 bucket (`exports/latest.json`, 30-day plus newest-three retention), read back
+  before publishing; the home server's `vSuite-blood/common/backup/backup.py` fetches it (vhub is
+  enabled in its `apps.json`). To fetch/verify locally and prove restore:
+  `BACKUP_S3_ENDPOINT=... BACKUP_S3_ACCESS_KEY_ID=... BACKUP_S3_SECRET_ACCESS_KEY=... python3 worker/move/nightly.py --bucket vhub-files --out /backups/vhub-$(date +%F)`
   then `python3 worker/move/restore.py --dump /backups/vhub-YYYY-MM-DD --check-empty-db /tmp/vhub-restore.sqlite`.
 - Household names/people/roles, chores mapping, lists, calendars, weather and photos stay in the
   normal household/settings pages (admins already manage them there); no admin page is needed.

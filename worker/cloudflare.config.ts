@@ -17,7 +17,10 @@ export default defineConfig({
 		entrypoint: "./worker.js",
 		// One Durable Object per household for live fingerprints/SSE; exported class name Live.
 		exports: { HubLive: exports.durableObject({ storage: "sqlite" }) },
-		triggers: [{ type: "scheduled", schedule: "* * * * *" }],
+		triggers: [
+			{ type: "scheduled", schedule: "* * * * *" },
+			{ type: "scheduled", schedule: "0 3 * * *" },
+		],
 		workersDev: false,
 		previewUrls: false,
 		env: {
@@ -44,7 +47,6 @@ export default defineConfig({
 			SENTRY_ENVIRONMENT: bindings.text(process.env.SENTRY_ENVIRONMENT || (dev ? "development" : "production")),
 			SENTRY_RELEASE: bindings.text(process.env.SENTRY_RELEASE || ""),
 			LOADER_TOKEN: bindings.secret(),
-			EXPORT_TOKEN: bindings.secret(),
 			OPS_KEY: bindings.secret(),
 			...(dev ? {
 				DEV: bindings.text("1"),
@@ -55,7 +57,6 @@ export default defineConfig({
 				VUPLOAD_APP_KEY: bindings.text(process.env.VUPLOAD_APP_KEY || "dev-vupload-key"),
 				SENTRY_DSN: bindings.text(process.env.SENTRY_DSN || ""),
 				LOADER_TOKEN: bindings.text(process.env.LOADER_TOKEN || ""),
-				EXPORT_TOKEN: bindings.text(process.env.EXPORT_TOKEN || ""),
 				OPS_KEY: bindings.text(process.env.OPS_KEY || ""),
 				FIXED_NOW: bindings.text(process.env.FIXED_NOW || ""),
 				VTODO_API_TOKEN: bindings.text(process.env.VTODO_API_TOKEN || ""),

@@ -1,10 +1,11 @@
 """S11 A/B checks: reuse the made-up Postgres rehearsal fixture, export, load into D1 in
 repeatable steps, verify row-by-row, open the gate, paired screen at old address, mapping
 coverage, corruption refusal, interrupted resume, and nightly backup restoration."""
-import datetime as dt, glob, hashlib, http.client, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time, uuid
+import datetime as dt, glob, hashlib, hmac, http.client, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time, urllib.parse, uuid
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); APP = os.path.dirname(ROOT); CROWDER = os.path.dirname(APP)
+COMMON_CHECK = os.path.join(CROWDER, "vSuite-blood", "common", "backup", "check_export.py")
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(CROWDER, "vSuite-blood", "common", "dev"))
 from local import Server, Client
 PYTHON = os.path.join(APP, ".venv/bin/python")
@@ -156,6 +157,90 @@ class SSEStream:
         try: self.resp.close(); self.conn.close()
         except Exception: pass
 
+class S3Client:
+    def __init__(self, endpoint, bucket, access="test-access", secret="test-secret", region="auto"):
+        self.endpoint = endpoint.rstrip("/"); self.bucket = bucket
+        self.access, self.secret, self.region = access, secret, region
+    def _enc(self, v): return urllib.parse.quote(str(v), safe="-_.~")
+    def _request(self, method, key=None, body=b"", ctype=None, query=None):
+        query = query or {}
+        base = urllib.parse.urlsplit(self.endpoint)
+        path = base.path.rstrip("/") + "/" + self._enc(self.bucket) + (("/" + "/".join(self._enc(x) for x in key.split("/"))) if key is not None else "")
+        now = time.gmtime(); amz_date = time.strftime("%Y%m%dT%H%M%SZ", now); date = amz_date[:8]
+        ph = hashlib.sha256(body).hexdigest()
+        hdrs = {"host": base.netloc, "x-amz-content-sha256": ph, "x-amz-date": amz_date}
+        if ctype: hdrs["content-type"] = ctype
+        names = sorted(hdrs)
+        canon_headers = "".join(f"{k}:{hdrs[k].strip()}\n" for k in names)
+        pairs = sorted((self._enc(k), self._enc(v)) for k, v in query.items())
+        canon_query = "&".join(f"{k}={v}" for k, v in pairs)
+        signed = ";".join(names)
+        canon = "\n".join([method, path, canon_query, canon_headers, signed, ph])
+        scope = f"{date}/{self.region}/s3/aws4_request"
+        sts = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canon.encode()).hexdigest()])
+        k = hmac.new(("AWS4" + self.secret).encode(), date.encode(), hashlib.sha256).digest()
+        for part in (self.region, "s3", "aws4_request"): k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+        sig = hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()
+        hdrs["Authorization"] = f"AWS4-HMAC-SHA256 Credential={self.access}/{scope}, SignedHeaders={signed}, Signature={sig}"
+        if method == "HEAD": hdrs["Content-Length"] = "0"
+        target = path + (("?" + "&".join(f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(v, safe='-_.~')}" for k, v in pairs)) if canon_query else "")
+        c = http.client.HTTPConnection(base.hostname, base.port or (443 if base.scheme == "https" else 80), timeout=30)
+        c.request(method, target, body=body if method not in ("GET", "HEAD") else None, headers=hdrs)
+        r = c.getresponse(); raw = r.read() if method != "HEAD" else b""; st = r.status; hs = r.getheaders(); c.close()
+        return S3Resp(st, hs, raw)
+    def put(self, key, data, ctype="application/octet-stream"): return self._request("PUT", key, data, ctype)
+    def get(self, key): return self._request("GET", key)
+    def head(self, key): return self._request("HEAD", key)
+    def delete(self, key): return self._request("DELETE", key)
+    def list(self):
+        keys = []; token = None
+        while True:
+            q = {"list-type": "2"}
+            if token: q["continuation-token"] = token
+            r = self._request("GET", None, query=q)
+            if r.status != 200: raise RuntimeError(f"list {self.bucket}: {r.status} {r.body[:200]}")
+            import re
+            keys += [k.replace("&amp;", "&") for k in re.findall(r"<Key>(.*?)</Key>", r.body)]
+            if "<IsTruncated>true</IsTruncated>" not in r.body: break
+            m = re.search(r"<NextContinuationToken>(.*?)</NextContinuationToken>", r.body)
+            token = m.group(1) if m else None
+            if not token: break
+        return keys
+
+class S3Resp:
+    def __init__(self, status, headers, raw): self.status, self.headers, self.raw = status, headers, raw
+    @property
+    def body(self): return self.raw.decode("utf-8", "replace")
+
+def s3_for(server):
+    return S3Client(f"http://127.0.0.1:{server.port}/cdn-cgi/local/r2/s3", "vhub-files")
+
+def r2_env(server):
+    return {"BACKUP_S3_ENDPOINT": f"http://127.0.0.1:{server.port}/cdn-cgi/local/r2/s3",
+            "BACKUP_S3_REGION": "auto", "BACKUP_S3_ACCESS_KEY_ID": "test-access", "BACKUP_S3_SECRET_ACCESS_KEY": "test-secret"}
+
+def fetch_export_root(s3, root):
+    if os.path.isdir(root): shutil.rmtree(root)
+    for k in s3.list():
+        if not k.startswith("exports/"): continue
+        dest = os.path.join(root, *k.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f: f.write(s3.get(k).raw)
+    return root
+
+def export_manifest(root):
+    latest = json.load(open(os.path.join(root, "exports/latest.json")))
+    manifest = json.load(open(os.path.join(root, latest["manifest"])))
+    return latest, manifest
+
+def export_table_rows(root, manifest, table):
+    t = next(t for t in manifest["tables"] if t["table"] == table)
+    rows = []
+    for p in t["pieces"]:
+        for line in open(os.path.join(root, *p["key"].split("/")), encoding="utf-8").read().splitlines():
+            if line.strip(): rows.append(json.loads(line))
+    return rows
+
 def write_mapping(path, entries, issuer="https://id.crowder.cloud"):
     Path(path).write_text(json.dumps({"issuer": issuer, "accounts": entries}, indent=2))
 
@@ -238,10 +323,10 @@ try:
        r.returncode != 0 and not any(m == "POST" for m, _p in old_requests), (r.stderr[-500:], old_requests))
 
     # --- Fix 6: loader/export tokens are never command-line arguments ---
-    for script, extra in [("worker/move/load.py", ["--dump", dump, "--mapping", map_full, "--run", "tok"]),
-                          ("worker/move/verify.py", ["--dump", dump, "--run", "run1", "--database-url", dburl]),
+    for script, extra in [("worker/move/load.py", ["--url", "http://127.0.0.1:9", "--dump", dump, "--mapping", map_full, "--run", "tok"]),
+                          ("worker/move/verify.py", ["--url", "http://127.0.0.1:9", "--dump", dump, "--run", "run1", "--database-url", dburl]),
                           ("worker/move/nightly.py", ["--out", backup])]:
-        r = run([PYTHON, script, "--url", "http://127.0.0.1:9", *extra, "--token", "should-reject"], timeout=20)
+        r = run([PYTHON, script, *extra, "--token", "should-reject"], timeout=20)
         ok(f"6: {Path(script).name} rejects --token on the command line",
            r.returncode != 0 and "unrecognized arguments: --token" in (r.stderr + r.stdout), (r.returncode, r.stderr[-300:]))
     r = run([PYTHON, "worker/move/load.py", "--url", "http://127.0.0.1:9", "--dump", dump, "--mapping", map_full, "--run", "notok"],
@@ -321,12 +406,43 @@ try:
     r = worker.request("POST", "/_export/page", body={"table": "users_user", "offset": 0, "limit": 5}, headers={"x-export-token": "wrong"})
     ok("B: export route is 404 with wrong token", r.status == 404, r.status)
 
-    # --- nightly export outside Cloudflare, restore into empty DB ---
-    r = run([PYTHON, "worker/move/nightly.py", "--url", worker.main, "--out", backup, "--token-file", exptokfile], timeout=60)
-    ok("B: nightly export pulls all tables from D1 to external dump", r.returncode == 0 and "nightly export:" in r.stdout, r.stdout + r.stderr)
+    # --- Fix 5: Worker cron writes a verified FORMAT.md export to R2, home server fetches it, restore gives next ids ---
+    r = worker.request("POST", "/_dev/scheduled", body="{}", headers={"content-type": "application/json"})
+    ok("5: Worker scheduled export succeeds and writes the nightly export to R2", r.status == 200 and "ok" in r.body, (r.status, r.body[:300]))
+    export_main = os.path.join(WORK, "export_main")
+    s3main = s3_for(worker); fetch_export_root(s3main, export_main)
+    chk = subprocess.run([sys.executable, COMMON_CHECK, export_main, "--prefix", "exports/", "--app", "vhub"], capture_output=True, text=True, timeout=60)
+    ok("5: export passes common check_export.py CLI following FORMAT.md", chk.returncode == 0 and "export ok: run=" in chk.stdout, (chk.returncode, chk.stdout, chk.stderr))
+    latest_m, man_m = export_manifest(export_main)
+    seq_rows = export_table_rows(export_main, man_m, "sequences")
+    seqmap = {x["name"]: x for x in seq_rows}
+    ok("5: manifest uses distinct version 2 row_digest/file_sha256/manifest_sha256 fields",
+       man_m.get("version") == 2 and latest_m.get("manifest_sha256") == hashlib.sha256(open(os.path.join(export_main, latest_m["manifest"]), "rb").read()).hexdigest()
+       and all("row_digest" in t and "sha256" not in t for t in man_m["tables"])
+       and all("file_sha256" in p and "sha256" not in p for t in man_m["tables"] for p in t["pieces"]), man_m.get("version"))
+    ok("5: export includes sequences ahead of MAX(id), including an empty table's sequence",
+       seqmap.get("users_user_id_seq") == {"name": "users_user_id_seq", "last_value": 150, "is_called": True}
+       and seqmap.get("account_emailaddress_id_seq") == {"name": "account_emailaddress_id_seq", "last_value": 77, "is_called": True}
+       and len(seq_rows) == 13, (seqmap.get("users_user_id_seq"), seqmap.get("account_emailaddress_id_seq"), len(seq_rows)))
+    ok("5: export contains every application table and rows needed for a full restore",
+       set(t["table"] for t in man_m["tables"]) == set(["users_user", "socialaccount_socialaccount", "account_emailaddress", "households_household", "households_householdmember", "households_householdlist", "households_householdinvite", "photos_slideshowconfig", "photos_slideshowphoto", "devices_hubdevice", "boards_board", "boards_stroke", "calendars_calendarsource", "django_session", "devices_pairingrequest", "pair_failures", "src_cache_entries", "src_cache_generations", "src_fixture_task_overrides", "src_fixture_item_checked", "src_fixture_added_items", "vhub_move_state", "vhub_move_account_map", "sequences"]), [t["table"] for t in man_m["tables"]])
+    r = run([PYTHON, "worker/move/nightly.py", "--out", backup, "--bucket", "vhub-files"], env=r2_env(worker), timeout=60)
+    ok("5: home-server backup code fetches and verifies the R2 export", r.returncode == 0 and "nightly export: run=" in r.stdout, r.stdout + r.stderr)
     restored = os.path.join(WORK, "restored.sqlite")
     r = run([PYTHON, "worker/move/restore.py", "--dump", backup, "--check-empty-db", restored], timeout=60)
-    ok("B: nightly export loads into an empty database and verifies every row by content", r.returncode == 0 and "restore ok:" in r.stdout, r.stdout + r.stderr)
+    ok("5: restore checks the export, loads every table and verifies content and sequences", r.returncode == 0 and "restore ok:" in r.stdout, r.stdout + r.stderr)
+    try:
+        c = sqlite3.connect(restored)
+        c.execute("INSERT INTO users_user (password,username,first_name,last_name,email,is_active,date_joined) VALUES ('','restored-next','R','','restored-next@example.com',1,'2025-01-01T00:00:00+00:00')")
+        next_uid = c.execute("SELECT id FROM users_user WHERE username='restored-next'").fetchone()[0]
+        c.execute("INSERT INTO account_emailaddress (email,verified,\"primary\",user_id) VALUES ('restored-next@example.com',1,1,?)", (next_uid,))
+        next_eid = c.execute("SELECT id FROM account_emailaddress WHERE email='restored-next@example.com'").fetchone()[0]
+        c.commit(); c.close()
+    except Exception as e:
+        next_uid = next_eid = -1
+        ok("5: restored database next id check", False, repr(e))
+    ok("5: restored database hands out the next ids from source sequences (users 151, empty email 78)",
+       next_uid == 151 and next_eid == 78, (next_uid, next_eid))
     worker.stop(); worker = None
 
     # --- verification failure: corrupt D1 row before verify -> app refuses to open ---
@@ -524,6 +640,127 @@ s=SessionStore(); s[SESSION_KEY]=str(u.pk); s[BACKEND_SESSION_KEY]="django.contr
             try: os.killpg(dj_proc.pid, signal.SIGKILL)
             except Exception: pass
     worker.stop(); worker = None
+
+    # --- Fix 5 (deep): consistent snapshot without OFFSET skips/dupes, missing data fails, retention, restore next ids ---
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}", export_pause=300)
+    db_exec(worker, "INSERT INTO vhub_move_state (id, status, run, manifest_hash, tables_json, detail, updated_at) VALUES (1,'open','run1','','[]','','2026-12-26T00:00:00Z')")
+    db_exec(worker, "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 250) INSERT INTO users_user (id,password,username,first_name,last_name,email,is_active,date_joined) SELECT x,'','user-'||x,'First'||x,'Last'||x,'u'||x||'@example.com',1,'2025-01-01T00:00:00+00:00' FROM n")
+    db_exec(worker, "DELETE FROM users_user WHERE id = 250")
+    db_exec(worker, "UPDATE sqlite_sequence SET seq = 500 WHERE name = 'users_user'")
+    db_exec(worker, "INSERT INTO sqlite_sequence (name, seq) VALUES ('account_emailaddress', 77)")
+    expected_users = {r["id"]: r for r in db_rows(worker, "SELECT id, first_name, username FROM users_user")}
+    result5 = {}
+    def run_export5():
+        result5["r"] = worker.request("POST", "/_dev/scheduled", body="{}", headers={"content-type": "application/json"})
+    th5 = threading.Thread(target=run_export5); th5.start()
+    saw_snapshot = False
+    deadline5 = time.time() + 8
+    while time.time() < deadline5:
+        try:
+            if db_rows(worker, "SELECT COUNT(*) AS n FROM vhub_export_snapshot_rows")[0]["n"] > 0:
+                saw_snapshot = True; break
+        except Exception: pass
+        time.sleep(0.02)
+    # Writes after the snapshot while the Worker is still paging/publishing pieces.
+    db_exec(worker, "UPDATE users_user SET first_name = 'CHANGED AFTER SNAPSHOT' WHERE id = 1")
+    db_exec(worker, "DELETE FROM users_user WHERE id = 10")
+    db_exec(worker, "INSERT INTO users_user (id, password, username, first_name, last_name, email, is_active, date_joined) VALUES (300,'','late-user','Late','User','late@example.com',1,'2025-01-01T00:00:00+00:00')")
+    th5.join(30)
+    r5 = result5.get("r")
+    ok("5: export pauses after its one-statement snapshot and succeeds", saw_snapshot and r5 is not None and r5.status == 200, (saw_snapshot, r5 and (r5.status, r5.body[:300])))
+    s3five = s3_for(worker)
+    exp5 = os.path.join(WORK, "export_fix5"); fetch_export_root(s3five, exp5)
+    chk5 = subprocess.run([sys.executable, COMMON_CHECK, exp5, "--prefix", "exports/", "--app", "vhub"], capture_output=True, text=True, timeout=60)
+    ok("5: consistent snapshot export passes check_export.py", chk5.returncode == 0 and "export ok: run=" in chk5.stdout, (chk5.returncode, chk5.stdout, chk5.stderr))
+    _l5, man5 = export_manifest(exp5)
+    got_users5 = export_table_rows(exp5, man5, "users_user")
+    got_ids5 = [r["id"] for r in got_users5]
+    ok("5: export is exactly the snapshot (no OFFSET skip/duplication of concurrent update/delete/insert)",
+       len(got_users5) == len(expected_users) == 249 and sorted(got_ids5) == sorted(expected_users)
+       and len(set(got_ids5)) == 249 and next(r for r in got_users5 if r["id"] == 1)["first_name"] == "First1"
+       and next(r for r in got_users5 if r["id"] == 10)["first_name"] == "First10"
+       and 300 not in set(got_ids5), (len(got_users5), len(set(got_ids5)), 300 in set(got_ids5)))
+    seqmap5 = {x["name"]: x for x in export_table_rows(exp5, man5, "sequences")}
+    ok("5: snapshot includes users_user sequence 500 and empty-email sequence 77",
+       seqmap5.get("users_user_id_seq") == {"name": "users_user_id_seq", "last_value": 500, "is_called": True}
+       and seqmap5.get("account_emailaddress_id_seq") == {"name": "account_emailaddress_id_seq", "last_value": 77, "is_called": True}, (seqmap5.get("users_user_id_seq"), seqmap5.get("account_emailaddress_id_seq")))
+    ok("5: snapshot rows are cleaned after export", db_rows(worker, "SELECT COUNT(*) AS n FROM vhub_export_snapshot_rows")[0]["n"] == 0)
+    restored5 = os.path.join(WORK, "restored_fix5.sqlite")
+    rr5 = run([PYTHON, "worker/move/restore.py", "--dump", exp5, "--check-empty-db", restored5], timeout=60)
+    ok("5: restore loads the consistent snapshot and verifies everything", rr5.returncode == 0 and "restore ok:" in rr5.stdout, rr5.stdout + rr5.stderr)
+    try:
+        c5 = sqlite3.connect(restored5)
+        c5.execute("INSERT INTO users_user (password,username,first_name,last_name,email,is_active,date_joined) VALUES ('','next-after-restore','N','','n@example.com',1,'2025-01-01T00:00:00+00:00')")
+        next_uid5 = c5.execute("SELECT id FROM users_user WHERE username='next-after-restore'").fetchone()[0]
+        c5.execute("INSERT INTO account_emailaddress (email,verified,\"primary\",user_id) VALUES ('new-email@example.com',1,1,?)", (next_uid5,))
+        next_eid5 = c5.execute("SELECT id FROM account_emailaddress WHERE email='new-email@example.com'").fetchone()[0]
+        c5.commit(); c5.close()
+    except Exception as e:
+        next_uid5 = next_eid5 = -1
+        ok("5: deep restored next id check", False, repr(e))
+    ok("5: restored DB continues users at 501 (sequence 500) and empty email at 78 (sequence 77)",
+       next_uid5 == 501 and next_eid5 == 78, (next_uid5, next_eid5))
+    # Missing/corrupt data is a failure, not an end marker.
+    exp5bad = os.path.join(WORK, "export_fix5_bad"); shutil.copytree(exp5, exp5bad)
+    _lb, manb = export_manifest(exp5bad)
+    users_t = next(t for t in manb["tables"] if t["table"] == "users_user")
+    os.unlink(os.path.join(exp5bad, *users_t["pieces"][0]["key"].split("/")))
+    rb5 = run([PYTHON, "worker/move/restore.py", "--dump", exp5bad, "--check-empty-db", os.path.join(WORK, "bad_fix5.sqlite")], timeout=60)
+    ok("5: restore fails on missing piece data (never treated as end)", rb5.returncode != 0 and "missing" in (rb5.stdout + rb5.stderr).lower(), rb5.stderr[-400:])
+    # Missing source table fails the Worker export, cleans partial keys and keeps the previous latest.
+    latest_before5 = s3five.get("exports/latest.json").raw
+    keys_before5 = set(s3five.list())
+    db_exec(worker, "ALTER TABLE vhub_move_account_map RENAME TO vhub_move_account_map_bak")
+    rf5 = worker.request("POST", "/_dev/scheduled", body="{}", headers={"content-type": "application/json"})
+    db_exec(worker, "ALTER TABLE vhub_move_account_map_bak RENAME TO vhub_move_account_map")
+    keys_after5 = set(s3five.list())
+    ok("5: a missing source table fails the Worker export and leaves the previous verified latest/keys",
+       rf5.status == 500 and "vhub_move_account_map" in rf5.body and s3five.get("exports/latest.json").raw == latest_before5
+       and keys_after5 == keys_before5 and db_rows(worker, "SELECT COUNT(*) AS n FROM vhub_export_snapshot_rows")[0]["n"] == 0,
+       (rf5.status, rf5.body[:300], keys_after5 ^ keys_before5))
+    # Retention: 30 days plus newest three verified runs; old pieces+manifest deleted together, latest stays.
+    T_RET = 1900000000000
+    def seed_export_run(run, created_ms):
+        piece = b'{"id":1}\n'
+        pkey = f"exports/{run}/toy.0.ndjson"
+        assert s3five.put(pkey, piece, "application/x-ndjson").status in (200, 201, 204)
+        created = dt.datetime.fromtimestamp(created_ms / 1000, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        m = {"version": 2, "run": run, "created_at": created, "rows": 1,
+             "tables": [{"table": "toy", "rows": 1, "row_digest": "a" * 64,
+                         "pieces": [{"key": pkey, "rows": 1, "bytes": len(piece), "file_sha256": hashlib.sha256(piece).hexdigest()}]}]}
+        mb = json.dumps(m, separators=(",", ":")).encode(); mkey = f"exports/{run}/manifest.json"
+        assert s3five.put(mkey, mb, "application/json").status in (200, 201, 204)
+        return {pkey, mkey}
+    deleted_runs = {}; kept_runs = {}
+    for off in [40, 39, 38, 37, 36]:
+        rname = f"retention-old-{off}"
+        ks = seed_export_run(rname, T_RET - off * 86400 * 1000)
+        if off == 36: kept_runs[rname] = ks
+        else: deleted_runs[rname] = ks
+    recent_run = "retention-recent"
+    kept_runs[recent_run] = seed_export_run(recent_run, T_RET - 1 * 86400 * 1000)
+    keys_before_ret = set(s3five.list())
+    rret = worker.request("POST", "/_dev/scheduled", body=json.dumps({"now_ms": T_RET}), headers={"content-type": "application/json"})
+    keys_after_ret = set(s3five.list())
+    ret_latest = json.loads(s3five.get("exports/latest.json").body)
+    ok("5: retention keeps 30 days plus newest 3 verified runs and deletes old run pieces+manifests together",
+       rret.status == 200 and all(ks.isdisjoint(keys_after_ret) for ks in deleted_runs.values())
+       and all(ks.issubset(keys_after_ret) for ks in kept_runs.values())
+       and "exports/latest.json" in keys_after_ret
+       and ret_latest["run"] != "retention-recent" and s3five.head(ret_latest["manifest"]).status == 200,
+       (rret.status, rret.body[:200], sorted(set().union(*deleted_runs.values()) & keys_after_ret)[:5],
+        sorted(set().union(*kept_runs.values()) - keys_after_ret)[:5], ret_latest))
+    # Latest new run still passes common check_export after retention.
+    exp5ret = os.path.join(WORK, "export_fix5_ret"); fetch_export_root(s3five, exp5ret)
+    chkret = subprocess.run([sys.executable, COMMON_CHECK, exp5ret, "--prefix", "exports/", "--app", "vhub"], capture_output=True, text=True, timeout=60)
+    ok("5: new latest export after retention passes check_export.py", chkret.returncode == 0 and ret_latest["run"] in chkret.stdout, (chkret.returncode, chkret.stdout, chkret.stderr))
+    worker.stop(); worker = None
+    shutil.rmtree(exp5, ignore_errors=True); shutil.rmtree(exp5bad, ignore_errors=True); shutil.rmtree(exp5ret, ignore_errors=True)
+    shutil.rmtree(backup, ignore_errors=True)
+    try: os.unlink(restored); os.unlink(restored5)
+    except OSError: pass
+    try: os.unlink(os.path.join(WORK, "bad_fix5.sqlite"))
+    except OSError: pass
 
     # --- Fix 2: one REPEATABLE READ transaction spans all tables (concurrent update not seen) ---
     psql_run("INSERT INTO users_user (password, is_superuser, username, first_name, last_name, email, is_staff, is_active, date_joined) SELECT '', false, 'txuser' || g, '', '', 'tx' || g || '@example.com', false, true, now() FROM generate_series(1, 50000) g", dburl, pb_bin)

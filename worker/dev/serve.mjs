@@ -33,6 +33,7 @@ const exportToken = opt("--export-token", process.env.EXPORT_TOKEN ?? "");
 const fixedNow = opt("--fixed-now", process.env.FIXED_NOW ?? "");
 const opsKey = opt("--ops-key", process.env.OPS_KEY ?? "");
 const vuploadFake = opt("--vupload-fake", process.env.VUPLOAD_FAKE_URL ?? "");
+const exportPauseMs = opt("--export-pause", process.env.EXPORT_PAUSE_MS ?? "0");
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const configIssues = configProblems({
 	DEV: dev ? "1" : "0", HUB_SOURCE: hubSource, VTODO_API_URL: vtodoUrl, VTODO_API_TOKEN: vtodoToken,
@@ -63,7 +64,7 @@ const manifest = {
 };
 const env = {
 	DB: { type: "d1", id: "00000000-0000-4000-8000-000000000000" },
-	FILES: { type: "r2", name: "vhub-files" },
+	FILES: { type: "r2", name: "vhub-files", dev: { experimentalS3Credentials: { accessKeyId: "test-access", secretAccessKey: "test-secret" } } },
 	MAIN_ORIGIN: { type: "text", value: mainOrigin },
 	OLD_ORIGIN: { type: "text", value: oldOrigin },
 	ISSUER: { type: "text", value: issuer },
@@ -80,6 +81,7 @@ const env = {
 	FIXED_NOW: { type: "text", value: fixedNow },
 	OPS_KEY: { type: "text", value: opsKey },
 	VUPLOAD_FAKE_URL: { type: "text", value: vuploadFake },
+	EXPORT_PAUSE_MS: { type: "text", value: exportPauseMs },
 	SIGNUP_OPEN: { type: "text", value: signupOpen },
 	DEV: { type: "text", value: dev ? "1" : "0" },
 	HUB_SOURCE: { type: "text", value: hubSource },

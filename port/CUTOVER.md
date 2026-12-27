@@ -15,7 +15,7 @@ python3 dev/check_end.py             # throwaway Postgres export -> D1 load/veri
 ```
 - Provision D1 `vhub`, R2 `vhub-files`, vUpload Service binding/App key, Images binding and the
   Worker routes/secrets (`SIGNING_KEY`, `OIDC_CLIENT_SECRET`, `VTODO_API_TOKEN`,
-  `VJOURNAL_API_TOKEN`, `LOADER_TOKEN`, `EXPORT_TOKEN`, `OPS_KEY`, optional `RESEND_KEY`,
+  `VJOURNAL_API_TOKEN`, `LOADER_TOKEN`, `OPS_KEY`, optional `RESEND_KEY`,
   `SENTRY_DSN`, `VTODO_API_URL`, `VJOURNAL_API_URL`, origins and issuer per `ADDRESSES.md`).
 - Review the cross-app Antigen mapping file: every `users_user` id must be mentioned (linked
   `sub` or explicit `unlinked: true`); an unmentioned account stops the load. Antigen issuer must
@@ -23,8 +23,10 @@ python3 dev/check_end.py             # throwaway Postgres export -> D1 load/veri
 - Confirm vUpload holds the bytes for every `photos_slideshowphoto.file_id`; the move copies
   metadata/ids only. Verify a test paired-screen cookie and a test Antigen sign-in against the
   staged Worker.
-- Apply D1 schema once: `cd worker && npx wrangler d1 migrations apply vhub --remote` (0001–0007;
-  migrations are numbered and run once).
+- Apply D1 schema once: `cd worker && npx wrangler d1 migrations apply vhub --remote` (0001–0008;
+  migrations are numbered and run once). The Worker cron (`0 3 * * *`) writes verified nightly
+  `FORMAT.md` exports to `vhub-files` `exports/` (retention 30 days + newest three); the home
+  backup already has `vhub` enabled in `vSuite-blood/common/backup/apps.json`.
 
 ## 1. Freeze and final export (write pause starts)
 
