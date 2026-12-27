@@ -12,6 +12,29 @@ pub service HubLive {
     fn stats(obj: artery.Durable) -> str fails { artery.BindingError };
 }
 
+fn live_report(message: str) -> () needs { artery.Fetch } fails { artery.BindingError } {
+    let o = vsuite.Obj.new()
+    o.text("message", message)
+    let req = artery.Request { method: "POST", url: "https://report.internal/live", body: std.bytes.of_str(o.done()) }
+    req.headers.set("content-type", "application/json")
+    let res = artery.Fetch.send(req)?
+    let _ = res.status
+    ()
+}
+
+fn live_report_safe(message: str) -> () needs { artery.Fetch, artery.host.Sys } {
+    let out: Option<()> = try {
+        live_report(message)?
+        .Some(())
+    } catch {
+        artery.BindingError { reason } => {
+            let _ = artery.host.log("vhub live report failed: ${reason}")
+            .None
+        }
+    }
+    let _ = out
+}
+
 pub layer HubLive.Live: HubLive needs { artery.Sockets, artery.Storage, Db, artery.Fetch, artery.Crypto, artery.Vars, artery.host.Sys } {
     fn init(obj: artery.Durable) fails { artery.BindingError } { vsuite.live_init(obj)? }
     fn on_connect(obj: artery.Durable, socket: artery.Socket) fails { artery.BindingError } {
@@ -53,23 +76,27 @@ pub layer HubLive.Live: HubLive needs { artery.Sockets, artery.Storage, Db, arte
         } catch {
             artery.BindingError { reason } => {
                 mut_failed = true
-                let _ = artery.host.log("vhub live alarm failed for household ${mut_hid}: ${reason}")
+                let msg = "vhub live alarm failed for household ${mut_hid}: ${reason}"
+                let _ = artery.host.log(msg.clone())
+                live_report_safe(msg)
                 .None
             }
         }
         let _ = check
         let socks_opt: Option<Vec<artery.Socket>> = try { .Some(artery.Sockets.sockets(obj)?) } catch {
             artery.BindingError { reason } => {
-                let _ = artery.host.log("vhub live alarm could not list sockets: ${reason}")
+                let msg = "vhub live alarm could not list sockets: ${reason}"
+                let _ = artery.host.log(msg.clone())
+                live_report_safe(msg)
                 .None
             }
         }
         // Always set the next alarm, even after an error; failures back off longer.
         let delay: u64 = if mut_failed { 15000u64 } else { 10000u64 }
         if socks_opt is .Some(socks) && socks.len() == 0 {
-            try { obj.cancel_alarm()? } catch { artery.BindingError { reason } => { let _ = artery.host.log("vhub live alarm cancel failed: ${reason}") } }
+            try { obj.cancel_alarm()? } catch { artery.BindingError { reason } => { let msg = "vhub live alarm cancel failed: ${reason}"; let _ = artery.host.log(msg.clone()); live_report_safe(msg) } }
         } else {
-            try { obj.set_alarm_in(delay)? } catch { artery.BindingError { reason } => { let _ = artery.host.log("vhub live alarm reschedule failed: ${reason}") } }
+            try { obj.set_alarm_in(delay)? } catch { artery.BindingError { reason } => { let msg = "vhub live alarm reschedule failed: ${reason}"; let _ = artery.host.log(msg.clone()); live_report_safe(msg) } }
         }
     }
     fn publish(obj: artery.Durable, channel: str, text: str) -> i64 fails { artery.BindingError } {

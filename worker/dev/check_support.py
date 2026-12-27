@@ -96,6 +96,8 @@ const manifest = {
   mainModule: "worker.js",
   modules: {
     "worker.js": { type: "esm", contents: read("worker.js") },
+    "env_check.js": { type: "esm", contents: read("env_check.js") },
+    "report.js": { type: "esm", contents: read("report.js") },
     "build/worker.js": { type: "esm", contents: read("build/worker.js") },
     "build/shim.mjs": { type: "esm", contents: read("build/shim.mjs") },
     "build/static.js": { type: "esm", contents: read("build/static.js") },

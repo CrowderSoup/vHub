@@ -25,6 +25,9 @@ const vtodoToken = opt("--vtodo-token", process.env.VTODO_API_TOKEN || "");
 const vjournalUrl = opt("--vjournal-url", process.env.VJOURNAL_API_URL || "");
 const vjournalToken = opt("--vjournal-token", process.env.VJOURNAL_API_TOKEN || "");
 const hubSource = opt("--hub-source", process.env.HUB_SOURCE || (dev ? "fixture" : ""));
+const sentryDsn = opt("--sentry-dsn", process.env.SENTRY_DSN ?? "");
+const sentryEnvironment = opt("--sentry-environment", process.env.SENTRY_ENVIRONMENT ?? "production");
+const sentryRelease = opt("--sentry-release", process.env.SENTRY_RELEASE ?? "");
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const configIssues = configProblems({
 	DEV: dev ? "1" : "0", HUB_SOURCE: hubSource, VTODO_API_URL: vtodoUrl, VTODO_API_TOKEN: vtodoToken,
@@ -42,6 +45,7 @@ const manifest = {
 	modules: {
 		"worker.js": { type: "esm", contents: read("worker.js") },
 		"env_check.js": { type: "esm", contents: read("env_check.js") },
+		"report.js": { type: "esm", contents: read("report.js") },
 		"photo_prep.js": { type: "esm", contents: read("photo_prep.js") },
 		"build/worker.js": { type: "esm", contents: read("build/worker.js") },
 		"build/shim.mjs": { type: "esm", contents: read("build/shim.mjs") },
@@ -63,6 +67,9 @@ const env = {
 	SIGNING_KEY: { type: "text", value: signingKey },
 	RESEND_KEY: { type: "text", value: resendKey },
 	MAIL_FROM: { type: "text", value: "vHub <hub@email.crowder.cloud>" },
+	SENTRY_DSN: { type: "text", value: sentryDsn },
+	SENTRY_ENVIRONMENT: { type: "text", value: sentryEnvironment },
+	SENTRY_RELEASE: { type: "text", value: sentryRelease },
 	SIGNUP_OPEN: { type: "text", value: signupOpen },
 	DEV: { type: "text", value: dev ? "1" : "0" },
 	HUB_SOURCE: { type: "text", value: hubSource },

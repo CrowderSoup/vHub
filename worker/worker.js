@@ -1,13 +1,13 @@
 // vHub's Worker entry: Artery's app plus static files, body caps, the vUpload/Images binding
 // bridges, scheduled dispatch and the styled 500 page. S0 owns this file.
-import app from "./build/worker.js";
+import app, { HubLive as HubLiveBase } from "./build/worker.js";
 import { files } from "./build/static.js";
 import { installOutboundFetch } from "./vendor/vsuite/js/fetch.mjs";
 import qrcode from "./vendor/qrcode.mjs";
 import { handlePhotoMultipart } from "./photo_prep.js";
 import { openSse } from "./vendor/vsuite/js/sse.mjs";
 import { configProblems } from "./env_check.js";
-export { HubLive } from "./build/worker.js";
+import { reportError } from "./report.js";
 
 // Outbound fetch: common safe wrapper (no redirects, bounded time), plus two internal
 // addresses Blood's artery.Fetch can call:
@@ -15,11 +15,20 @@ export { HubLive } from "./build/worker.js";
 //   https://images.internal/v1/transform?... -> env.IMAGES binding output (format/quality)
 const MAX_BODY = 31 * 1024 * 1024;
 let envSingleton = null;
-installOutboundFetch({
+const directFetch = installOutboundFetch({
 	timeoutMs: 15_000,
 	before: async (input, init, realFetch) => {
 		let url;
 		try { url = new URL(typeof input === "string" || input instanceof URL ? input : input.url); } catch { return undefined; }
+		if (url.hostname === "report.internal") {
+			let info = {};
+			try {
+				const raw = init?.body ? await new Response(init.body).text() : "{}";
+				info = JSON.parse(raw || "{}");
+			} catch {}
+			await reportError(envSingleton, { source: "live", message: info.message ?? "live object error" }, realFetch);
+			return new Response("ok\n", { status: 202, headers: { "content-type": "text/plain" } });
+		}
 		if (url.hostname === "d1batch.internal") {
 			// Atomic D1 batch for multi-statement writes (RULES "Storage").
 			const raw = init?.body ? await new Response(init.body).text() : "{}";
@@ -143,6 +152,13 @@ installOutboundFetch({
 	},
 });
 
+export class HubLive extends HubLiveBase {
+	constructor(ctx, env) {
+		super(ctx, env);
+		envSingleton = env;
+	}
+}
+
 const PAGE_500 = `<!doctype html>
 <html lang="en">
 <head>
@@ -218,11 +234,55 @@ function configRefusal(env, where) {
 	});
 }
 
+async function reportRequest(env, detail) {
+	await reportError(env, {
+		source: "request", error: detail.error, message: detail.message,
+		method: detail.method, path: detail.path, status: detail.status ?? 500,
+	}, directFetch);
+}
+
+async function runScheduled(env, ctx) {
+	envSingleton = env;
+	const problems = configProblems(env);
+	if (problems.length) {
+		const err = new Error(`vHub is not configured: ${problems.join("; ")}`);
+		console.error(`vhub: refusing scheduled work: ${problems.join("; ")}`);
+		await reportError(env, { source: "job", error: err, method: "POST", path: "/scheduled", status: 500 }, directFetch);
+		throw err;
+	}
+	const paths = ["/__internal/core/tidy", "/__internal/src/refresh", "/__internal/vup/sweep"];
+	const failed = [];
+	for (const path of paths) {
+		try {
+			const res = await app.fetch(new Request(`${env.MAIN_ORIGIN}${path}`, { method: "POST", headers: { "x-vhub-internal": "1", "content-type": "application/json" }, body: "{}" }), env, ctx);
+			if (res.status >= 500) {
+				const err = new Error(`scheduled job ${path} answered ${res.status}`);
+				console.error(`vhub timer: ${path} answered ${res.status}`);
+				await reportError(env, { source: "job", error: err, method: "POST", path, status: res.status }, directFetch);
+				failed.push(path);
+			}
+		} catch (e) {
+			console.error(`vhub timer: ${path} failed:`, e?.message ?? e);
+			await reportError(env, { source: "job", error: e, method: "POST", path, status: 500 }, directFetch);
+			failed.push(path);
+		}
+	}
+	if (failed.length) throw new Error(`vHub scheduled jobs failed: ${failed.join(", ")}`);
+}
+
 async function handle(request, env, ctx) {
 	envSingleton = env;
 	const refused = configRefusal(env, "request");
 	if (refused) return refused;
 	const url = new URL(request.url);
+	if (env.DEV === "1" && request.method === "POST" && url.pathname === "/_dev/scheduled") {
+		try {
+			await runScheduled(env, ctx);
+			return new Response("ok\n", { status: 200, headers: { "content-type": "text/plain" } });
+		} catch (e) {
+			return new Response(`failed: ${e?.message ?? e}\n`, { status: 500, headers: { "content-type": "text/plain" } });
+		}
+	}
 	if (url.pathname.startsWith("/static/")) return staticFile(request, url.pathname.slice(8));
 	if (env.MAIN_ORIGIN.startsWith("https://") && url.protocol === "http:") {
 		if (request.method !== "GET" && request.method !== "HEAD") return new Response("Use https.\n", { status: 403, headers: { "content-type": "text/plain; charset=utf-8" } });
@@ -287,6 +347,7 @@ async function handle(request, env, ctx) {
 		}
 	} catch (e) {
 		console.error("vhub: request failed:", e?.stack ?? e);
+		await reportRequest(env, { error: e, method: request.method, path: url.pathname });
 		return page500();
 	}
 	let out = new Headers(response.headers);
@@ -297,6 +358,7 @@ async function handle(request, env, ctx) {
 	if (!out.has("x-frame-options")) out.set("x-frame-options", "DENY");
 	if (env.MAIN_ORIGIN.startsWith("https://")) out.set("strict-transport-security", "max-age=31536000");
 	if (response.status === 500) {
+		await reportRequest(env, { message: `HTTP 500 for ${request.method} ${url.pathname}`, method: request.method, path: url.pathname });
 		const body = await response.text();
 		if (body.includes("Internal Server Error") || body.length === 0) return page500();
 		return new Response(body, { status: 500, headers: out });
@@ -310,20 +372,6 @@ export default {
 		return handle(request, env, ctx);
 	},
 	async scheduled(event, env, ctx) {
-		envSingleton = env;
-		const problems = configProblems(env);
-		if (problems.length) {
-			console.error(`vhub: refusing scheduled work: ${problems.join("; ")}`);
-			throw new Error(`vHub is not configured: ${problems.join("; ")}`);
-		}
-		const paths = ["/__internal/core/tidy", "/__internal/src/refresh", "/__internal/vup/sweep"];
-		for (const path of paths) {
-			try {
-				const res = await app.fetch(new Request(`${env.MAIN_ORIGIN}${path}`, { method: "POST", headers: { "x-vhub-internal": "1", "content-type": "application/json" }, body: "{}" }), env, ctx);
-				if (res.status >= 500) console.error(`vhub timer: ${path} answered ${res.status}`);
-			} catch (e) {
-				console.error(`vhub timer: ${path} failed:`, e?.message ?? e);
-			}
-		}
+		await runScheduled(env, ctx);
 	},
 };
