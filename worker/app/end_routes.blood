@@ -262,6 +262,19 @@ fn end_begin(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch,
     end_ok(o.done())
 }
 
+/// Give up a load that was started but never opened, so that a newer export can be loaded.
+/// One statement decides it; the next begin empties the tables, as after a failed load.
+fn end_reset(c: Ctx) -> artery.Response needs { Db } fails { artery.BindingError } {
+    let run = end_str_field(end_body_json(c.clone()), "run")
+    let .Some(st) = end_state()? else { return end_error(409, "no move has been started") }
+    if st.status == "open" || st.status == "closed" { return end_error(409, "the new app has been opened; reset is refused") }
+    if st.run != run { return end_error(409, "run does not match the move") }
+    let done = Db.run("UPDATE vhub_move_state SET status = 'failed', detail = 'reset: another export will be loaded', updated_at = ? WHERE id = 1 AND run = ? AND status IN ('loading', 'loaded', 'verified', 'failed')", [vsuite.text(vsuite.iso(c.now)), vsuite.text(run.clone())])?
+    if done.changes != 1 { return end_error(409, "the move changed meanwhile; nothing was reset") }
+    let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", "failed"); o.text("run", run)
+    end_ok(o.done())
+}
+
 fn end_step(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
     let v = end_body_json(c.clone())
     let run = end_str_field(v.clone(), "run")
@@ -636,9 +649,10 @@ fn end_open(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, 
     if end_open_photos(confirmed)? is .Some(bad) { return bad }
     let stmts: Vec<DbStmt> = [
         DbStmt { sql: "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) SELECT m.issuer, m.sub, ?1, ?1, '{}', m.account_id FROM vhub_move_account_map m WHERE m.kind = 'linked' AND NOT EXISTS (SELECT 1 FROM socialaccount_socialaccount s WHERE s.provider = m.issuer AND s.uid = m.sub AND s.user_id = m.account_id)", params: [vsuite.text(now.clone())] },
-        DbStmt { sql: "UPDATE vhub_move_state SET status = 'open', detail = '', updated_at = ? WHERE id = 1 AND run = ?", params: [vsuite.text(now), vsuite.text(run.clone())] },
+        DbStmt { sql: "UPDATE vhub_move_state SET status = 'open', detail = '', updated_at = ? WHERE id = 1 AND run = ? AND status = 'verified'", params: [vsuite.text(now), vsuite.text(run.clone())] },
     ]
     let res = db_batch(stmts)?
+    if res.len() < 2 || res[1].changes != 1 { return end_error(409, "the move changed while it was being opened; nothing was opened") }
     let linked: i64 = if res.len() > 0 { res[0].changes } else { 0 }
     let o = vsuite.Obj.new(); o.bool("ok", true); o.text("status", "open"); o.int("linked", linked)
     end_ok(o.done())
@@ -875,6 +889,7 @@ pub fn end_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, 
         }
         if c.method != "POST" { return .Some(end_error(405, "method not allowed")) }
         if c.path == "/_load/begin" { return .Some(end_begin(c.clone())?) }
+        if c.path == "/_load/reset" { return .Some(end_reset(c.clone())?) }
         if c.path == "/_load/step" { return .Some(end_step(c.clone())?) }
         if c.path == "/_load/finish" { return .Some(end_finish(c.clone())?) }
         if c.path == "/_load/verify" { return .Some(end_verify(c.clone())?) }

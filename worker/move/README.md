@@ -16,6 +16,8 @@ an empty table whose sequence is past zero).
   verifies every row by content in both directions, seeds `sqlite_sequence` from the Postgres
   sequences, links Antigen accounts from `--mapping`, and only then opens the app (`/_load/open`).
   Before open, normal requests get `503`; load routes refuse once the app has been opened.
+- `reset.py` — gives up a started load (`--run` names it) so a newer export can be loaded; refused
+  once the app has been opened, also when it is closed again.
 - `verify.py` — re-run content verification and open, or `--no-open` to stop verified/closed.
 - `spec.py` — shared table definitions, mapping parser and canonical hashes.
 - `nightly.py` — optional local fetch of the Worker-written latest R2 export using the vSuite

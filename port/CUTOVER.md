@@ -12,17 +12,18 @@ cd vHub-blood/worker
 node ../../vSuite-blood/common/tools/run.mjs blood test vhub
 python3 dev/check_core.py            # plus check_pair/source/calendar/hub/household/idle/live/end/contract/screens/ops
 python3 dev/check_end.py             # throwaway Postgres export -> D1 load/verify -> nightly restore
+python3 dev/check_review.py          # the whole move and way back with development off, through the real pages
 ```
 - Provision D1 `vhub`, R2 `vhub-files`, vUpload Service binding/App key, Images binding and the
   Worker routes/secrets (`SIGNING_KEY`, `OIDC_CLIENT_SECRET`, `VTODO_API_TOKEN`,
   `VJOURNAL_API_TOKEN`, `LOADER_TOKEN`, `OPS_KEY`, optional `RESEND_KEY`,
   `SENTRY_DSN`, `VTODO_API_URL`, `VJOURNAL_API_URL`, origins and issuer per `ADDRESSES.md`).
-- Review the cross-app Antigen mapping file: every `users_user` id must be mentioned (linked
 - Sign-up is open (`SIGNUP_OPEN` is `1`, the default in `cloudflare.config.ts`), because newly invited
   people have no account yet. Leave `VHUB_SIGNUP_OPEN` unset when deploying; `0` keeps them out. An
   account without a household or an invite sees nothing.
 - Until the load is opened every page answers `503`, also before the load has started. Nothing a
   visitor does opens the app.
+- Review the cross-app Antigen mapping file: every `users_user` id must be mentioned (linked
   `sub` or explicit `unlinked: true`); an unmentioned account stops the load. Antigen issuer must
   be the Worker's `ISSUER`.
 - Confirm vUpload holds the bytes for every `photos_slideshowphoto.file_id`; the move copies
@@ -70,6 +71,11 @@ DATABASE_URL=postgresql://... ../.venv/bin/python move/verify.py --url "https://
 - `begin`/`step` are repeatable: if the laptop or connection drops, rerun the same command and it
   replays completed steps (`--stop-after N` rehearses interruption). Do not change the dump/run
   mid-load.
+- To load a **newer export** after a load was started, give the started one up first, then run `load.py`
+  with the new dump and a new `--run`:
+  `../.venv/bin/python move/reset.py --url ... --resolve ... --run <started run> --token-file ~/.vhub-loader-token`.
+  The app stays closed and the next load empties the half-loaded tables. Once the app has been opened,
+  also after `close`, both reset and load are refused; there is no force option.
 - `finish` refuses missing mapping accounts with a list and leaves the app closed; fix the mapping
   and rerun (the failed run is cleared on begin). `verify` compares every row by content in both
   directions and the sequence floors. Before `open`, the command exports the frozen old Postgres
