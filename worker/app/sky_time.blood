@@ -1,0 +1,261 @@
+/// POSIX TZ parsing over the generated IANA table (sky_tz.blood), plus civil-date helpers.
+/// Blood's std has no IANA timezone database; core has no timezone binding yet.
+namespace vhub
+
+pub fn floor_div(a: i64, b: i64) -> i64 {
+    let q: i64 = a / b
+    let r: i64 = a % b
+    if r != 0 && ((r < 0) != (b < 0)) { return q - 1 }
+    q
+}
+
+pub fn floor_mod(a: i64, b: i64) -> i64 {
+    a - floor_div(a, b) * b
+}
+
+priv fn digit(c: u8) -> bool { c >= 48u8 && c <= 57u8 }
+priv fn alpha(c: u8) -> bool { (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) }
+
+priv fn parse_name(s: str, at: u64) -> (str, u64) {
+    let i: u64 = at
+    if i < s.len() && s.byte(i) == 60u8 {
+        let start: u64 = i + 1
+        while i < s.len() && s.byte(i) != 62u8 { i += 1 }
+        if i < s.len() { i += 1 }
+        return (s[start..i].clone(), i)
+    }
+    let start: u64 = i
+    while i < s.len() && alpha(s.byte(i)) { i += 1 }
+    (s[start..i].clone(), i)
+}
+
+/// Parses `[+-]hh[:mm[:ss]]`; `west` inverts the sign as POSIX zone offsets do.
+priv fn parse_clock(s: str, at: u64, west: bool) -> (i64, u64) {
+    let i: u64 = at
+    let sign: i64 = if west { -1 } else { 1 }
+    if i < s.len() && (s.byte(i) == 43u8 || s.byte(i) == 45u8) {
+        if s.byte(i) == 45u8 { sign = -sign }
+        i += 1
+    }
+    let h: i64 = 0
+    while i < s.len() && digit(s.byte(i)) {
+        h = h * 10 + (s.byte(i) - 48u8).to_i64()
+        i += 1
+    }
+    let m: i64 = 0
+    let sec: i64 = 0
+    if i < s.len() && s.byte(i) == 58u8 {
+        i += 1
+        while i < s.len() && digit(s.byte(i)) {
+            m = m * 10 + (s.byte(i) - 48u8).to_i64()
+            i += 1
+        }
+    }
+    if i < s.len() && s.byte(i) == 58u8 {
+        i += 1
+        while i < s.len() && digit(s.byte(i)) {
+            sec = sec * 10 + (s.byte(i) - 48u8).to_i64()
+            i += 1
+        }
+    }
+    (sign * (h * 3600 + m * 60 + sec), i)
+}
+
+pub struct TzDateRule {
+    pub kind: i64 = 0 // 0 Jn, 1 n, 2 Mm.w.d
+    pub a: i64 = 0
+    pub b: i64 = 0
+    pub c: i64 = 0
+    pub time_sec: i64 = 7200
+}
+
+pub struct TzRule {
+    pub std_east: i64 = 0
+    pub dst_east: i64 = 0
+    pub has_dst: bool = false
+    pub start: TzDateRule = TzDateRule {}
+    pub end: TzDateRule = TzDateRule {}
+}
+
+priv fn parse_rule(s: str, at: u64) -> (TzDateRule, u64) {
+    let i: u64 = at
+    let r: TzDateRule = TzDateRule {}
+    if i < s.len() && s.byte(i) == 77u8 {
+        i += 1
+        let m: i64 = 0
+        while i < s.len() && digit(s.byte(i)) { m = m * 10 + (s.byte(i) - 48u8).to_i64(); i += 1 }
+        if i < s.len() && s.byte(i) == 46u8 { i += 1 }
+        let w: i64 = 0
+        while i < s.len() && digit(s.byte(i)) { w = w * 10 + (s.byte(i) - 48u8).to_i64(); i += 1 }
+        if i < s.len() && s.byte(i) == 46u8 { i += 1 }
+        let d: i64 = 0
+        while i < s.len() && digit(s.byte(i)) { d = d * 10 + (s.byte(i) - 48u8).to_i64(); i += 1 }
+        r.kind = 2
+        r.a = m
+        r.b = w
+        r.c = d
+    } else if i < s.len() && s.byte(i) == 74u8 {
+        i += 1
+        let n: i64 = 0
+        while i < s.len() && digit(s.byte(i)) { n = n * 10 + (s.byte(i) - 48u8).to_i64(); i += 1 }
+        r.kind = 0
+        r.a = n
+    } else {
+        let n: i64 = 0
+        while i < s.len() && digit(s.byte(i)) { n = n * 10 + (s.byte(i) - 48u8).to_i64(); i += 1 }
+        r.kind = 1
+        r.a = n
+    }
+    if i < s.len() && s.byte(i) == 47u8 {
+        i += 1
+        let (t, next) = parse_clock(s, i, false)
+        r.time_sec = t
+        i = next
+    }
+    (r, i)
+}
+
+pub fn tz_rule(name: str) -> Option<TzRule> {
+    let .Some(s) = tz_posix(name) else { return .None }
+    let (std_name, i1) = parse_name(s.clone(), 0)
+    let _ = std_name
+    if i1 >= s.len() { return .None }
+    let (std_west, i2) = parse_clock(s.clone(), i1, true)
+    let r: TzRule = TzRule { std_east: std_west, dst_east: std_west, has_dst: false }
+    if i2 >= s.len() { return .Some(r) }
+    let (dst_name, i3) = parse_name(s.clone(), i2)
+    let _ = dst_name
+    r.has_dst = true
+    r.dst_east = r.std_east + 3600
+    let i4: u64 = i3
+    if i4 < s.len() && s.byte(i4) != 44u8 {
+        let (dst_west, next) = parse_clock(s.clone(), i4, true)
+        r.dst_east = dst_west
+        i4 = next
+    }
+    if i4 < s.len() && s.byte(i4) == 44u8 { i4 += 1 }
+    let (start, i5) = parse_rule(s.clone(), i4)
+    r.start = start
+    let i6: u64 = i5
+    if i6 < s.len() && s.byte(i6) == 44u8 {
+        let (en, _) = parse_rule(s.clone(), i6 + 1)
+        r.end = en
+    }
+    .Some(r)
+}
+
+priv fn mkdate(year: i32, m: u8, d: u8) -> std.time.Date {
+    try { std.time.date(year, std.time.Month(m), std.time.Day(d))? } catch { std.Malformed { .. } => std.time.civil_from_days(0) }
+}
+
+priv fn rule_day(r: TzDateRule, year: i32) -> std.time.Date {
+    let jan1 = mkdate(year, 1, 1)
+    let base: i64 = std.time.days_from_civil(jan1)
+    if r.kind == 0 {
+        let n: i64 = r.a
+        let leap: bool = std.time.is_leap(year)
+        let mut_n: i64 = n - 1
+        if leap && n >= 60 { mut_n += 1 }
+        return std.time.civil_from_days(base + mut_n)
+    }
+    if r.kind == 1 {
+        return std.time.civil_from_days(base + r.a)
+    }
+    let m: u8 = r.a.to_u8()
+    let first = mkdate(year, m, 1)
+    let first_days: i64 = std.time.days_from_civil(first)
+    // 1970-01-01 was Thursday; Sunday = 0.
+    let weekday: i64 = floor_mod(first_days + 4, 7)
+    let mut_day: i64 = 1 + floor_mod(r.c - weekday, 7) + 7 * (r.b - 1)
+    let last: i64 = std.time.days_in_month(year, std.time.Month(m)).to_i64()
+    if r.b == 5 && mut_day > last { mut_day -= 7 }
+    mkdate(year, m, mut_day.to_u8())
+}
+
+priv fn rule_utc(r: TzDateRule, year: i32, base_east: i64) -> i64 {
+    let d = rule_day(r, year)
+    std.time.days_from_civil(d) * 86400 + r.time_sec - base_east
+}
+
+fn year_of(epoch_sec: i64) -> i32 {
+    std.time.civil_from_days(floor_div(epoch_sec, 86400)).year
+}
+
+/// Offset east of UTC in seconds for `name` at `epoch_sec`.
+pub fn tz_offset_east(name: str, epoch_sec: i64) -> i64 {
+    let .Some(r) = tz_rule(name) else { return 0 }
+    if !r.has_dst { return r.std_east }
+    let y: i32 = year_of(epoch_sec)
+    let start: i64 = rule_utc(r.start, y, r.std_east)
+    let end: i64 = rule_utc(r.end, y, r.dst_east)
+    if start < end {
+        if epoch_sec >= start && epoch_sec < end { return r.dst_east }
+    } else {
+        if epoch_sec >= start || epoch_sec < end { return r.dst_east }
+    }
+    r.std_east
+}
+
+pub fn local_seconds(epoch_sec: i64, tz: str) -> i64 { epoch_sec + tz_offset_east(tz, epoch_sec) }
+
+pub fn local_date(epoch_sec: i64, tz: str) -> std.time.Date {
+    std.time.civil_from_days(floor_div(local_seconds(epoch_sec, tz), 86400))
+}
+
+/// A local wall-clock date/time in `tz` as epoch seconds (fold 0 for folds).
+pub fn local_epoch_sec(date: std.time.Date, hour: i64, minute: i64, second: i64, tz: str) -> i64 {
+    let naive: i64 = std.time.days_from_civil(date) * 86400 + hour * 3600 + minute * 60 + second
+    let off1: i64 = tz_offset_east(tz, naive)
+    let guess: i64 = naive - off1
+    let off2: i64 = tz_offset_east(tz, guess)
+    naive - off2
+}
+
+/// Year/month/day from a Day rule like `parse_date` (kept for tests).
+pub fn days_of(year: i32, month: u8, day: u8) -> i64 {
+    let d = mkdate(year, month, day)
+    std.time.days_from_civil(d)
+}
+
+priv fn two_digit(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+pub fn clock_time(epoch_sec: i64, tz: str) -> str {
+    let off: i64 = tz_offset_east(tz, epoch_sec)
+    let local: i64 = epoch_sec + off
+    let day: i64 = floor_div(local, 86400)
+    let sod: i64 = local - day * 86400
+    let h: i64 = sod / 3600
+    let m: i64 = (sod % 3600) / 60
+    let h12: i64 = if h % 12 == 0 { 12 } else { h % 12 }
+    "${h12}:${two_digit(m)}"
+}
+
+pub fn clock_date(epoch_sec: i64, tz: str) -> str {
+    let d = local_date(epoch_sec, tz)
+    let wd: str = match std.time.weekday(d) {
+        .Mon => "Monday",
+        .Tue => "Tuesday",
+        .Wed => "Wednesday",
+        .Thu => "Thursday",
+        .Fri => "Friday",
+        .Sat => "Saturday",
+        .Sun => "Sunday",
+    }
+    let mon: str = match d.month {
+        m if m == 1u8 => "January",
+        m if m == 2u8 => "February",
+        m if m == 3u8 => "March",
+        m if m == 4u8 => "April",
+        m if m == 5u8 => "May",
+        m if m == 6u8 => "June",
+        m if m == 7u8 => "July",
+        m if m == 8u8 => "August",
+        m if m == 9u8 => "September",
+        m if m == 10u8 => "October",
+        m if m == 11u8 => "November",
+        _ => "December",
+    }
+    "${wd}, ${mon} ${d.day.to_u64()}"
+}
+
+pub fn time_of_day_sec(h: i64, m: i64, s: i64) -> i64 { h * 3600 + m * 60 + s }

@@ -1,7 +1,14 @@
-/// Stub for S4 weather and daylight; that slice replaces this file with its routes.
+/// S4 route: GET/any /hub/weather (the hub's weather partial).
 namespace vhub
 
-pub fn sky_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
-    let _ = c
-    .None
+pub fn sky_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if c.path != "/hub/weather" { return .None }
+    let access = match require_hub(c.clone())? {
+        .Ok(a) => a,
+        .Err(res) => return .Some(res),
+    }
+    let w = weather_for_household(access.household, c.now)?
+    let html = weather_html(w)
+    let res = html_response(200, html)
+    .Some(res)
 }

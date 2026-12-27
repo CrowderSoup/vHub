@@ -1,0 +1,214 @@
+/// Civil dawn/dusk (sun 6 degrees below the horizon) for today and tomorrow, ported from the
+/// Django app's astral calls, with the fixed night-hours fallback for no place or polar days.
+/// Spans are epoch milliseconds, as hub.js reads them.
+namespace vhub
+
+const DEG: f64 = 0.017453292519943295
+
+priv fn rad(x: f64) -> f64 { x * DEG }
+priv fn deg(x: f64) -> f64 { x / DEG }
+
+pub fn refraction_at_zenith(zenith: f64) -> f64 {
+    let elevation: f64 = 90.0 - zenith
+    if elevation >= 85.0 { return 0.0 }
+    let te: f64 = rad(elevation).tan()
+    let r: f64 = if elevation > 5.0 {
+        58.1 / te - 0.07 / (te * te * te) + 0.000086 / (te * te * te * te * te)
+    } else if elevation > -0.575 {
+        let step1: f64 = -12.79 + elevation * 0.711
+        let step2: f64 = 103.4 + elevation * step1
+        let step3: f64 = -518.2 + elevation * step2
+        1735.0 + elevation * step3
+    } else {
+        -20.774 / te
+    }
+    r / 3600.0
+}
+
+priv fn sun_declination(jc: f64) -> f64 {
+    let l0: f64 = 280.46646 + jc * (36000.76983 + 0.0003032 * jc)
+    let l0m: f64 = l0 - 360.0 * (l0 / 360.0).floor()
+    let m: f64 = 357.52911 + jc * (35999.05029 - 0.0001537 * jc)
+    let mrad: f64 = rad(m)
+    let c: f64 = mrad.sin() * (1.914602 - jc * (0.004817 + 0.000014 * jc))
+        + (mrad + mrad).sin() * (0.019993 - 0.000101 * jc)
+        + (mrad + mrad + mrad).sin() * 0.000289
+    let true_long: f64 = l0m + c
+    let omega: f64 = 125.04 - 1934.136 * jc
+    let apparent: f64 = true_long - 0.00569 - 0.00478 * rad(omega).sin()
+    let seconds: f64 = 21.448 - jc * (46.815 + jc * (0.00059 - jc * 0.001813))
+    let mean_obliq: f64 = 23.0 + (26.0 + seconds / 60.0) / 60.0
+    let obliq: f64 = mean_obliq + 0.00256 * rad(omega).cos()
+    deg((rad(obliq).sin() * rad(apparent).sin()).asin())
+}
+
+priv fn eq_of_time(jc: f64) -> f64 {
+    let l0_raw: f64 = 280.46646 + jc * (36000.76983 + 0.0003032 * jc)
+    let l0: f64 = l0_raw - 360.0 * (l0_raw / 360.0).floor()
+    let e: f64 = 0.016708634 - jc * (0.000042037 + 0.0000001267 * jc)
+    let m: f64 = 357.52911 + jc * (35999.05029 - 0.0001537 * jc)
+    let omega: f64 = 125.04 - 1934.136 * jc
+    let seconds: f64 = 21.448 - jc * (46.815 + jc * (0.00059 - jc * 0.001813))
+    let mean_obliq: f64 = 23.0 + (26.0 + seconds / 60.0) / 60.0
+    let obliq: f64 = mean_obliq + 0.00256 * rad(omega).cos()
+    let y: f64 = (rad(obliq) / 2.0).tan()
+    let yy: f64 = y * y
+    let sin2l0: f64 = (2.0 * rad(l0)).sin()
+    let sinm: f64 = rad(m).sin()
+    let cos2l0: f64 = (2.0 * rad(l0)).cos()
+    let sin4l0: f64 = (4.0 * rad(l0)).sin()
+    let sin2m: f64 = (2.0 * rad(m)).sin()
+    let etime: f64 = yy * sin2l0 - 2.0 * e * sinm + 4.0 * e * yy * sinm * cos2l0
+        - 0.5 * yy * yy * sin4l0 - 1.25 * e * e * sin2m
+    deg(etime) * 4.0
+}
+
+/// Julian day at midnight UTC of `date` (astral.julian.julianday for a date).
+priv fn julianday_date(date: std.time.Date) -> f64 {
+    let mut_year: i64 = date.year.to_i64()
+    let mut_month: i64 = date.month.to_u64().to_i64()
+    let day: i64 = date.day.to_u64().to_i64()
+    if mut_month <= 2 {
+        mut_year -= 1
+        mut_month += 12
+    }
+    let a: i64 = mut_year / 100
+    let b: i64 = 2 - a + a / 4
+    (365.25 * (mut_year + 4716).to_f64().trunc()).to_i64().to_f64()
+        + (30.6001 * (mut_month + 1).to_f64()).to_i64().to_f64()
+        + day.to_f64() + b.to_f64() - 1524.5
+}
+
+/// UTC epoch milliseconds at which the sun is at `zenith` (rising or setting) on `date`,
+/// as astral.sun.time_of_transit computes it.
+pub fn time_of_transit_ms(date: std.time.Date, lat: f64, lon: f64, zenith: f64, setting: bool) -> Option<i64> {
+    let latitude: f64 = if lat > 89.8 { 89.8 } else if lat < -89.8 { -89.8 } else { lat }
+    let jd: f64 = julianday_date(date)
+    let mut_adjustment: f64 = 0.0
+    let mut_time_utc: f64 = 0.0
+    for _ in 0..2 {
+        let jc: f64 = (jd + mut_adjustment - 2451545.0) / 36525.0
+        let decl: f64 = sun_declination(jc)
+        let z: f64 = zenith + refraction_at_zenith(zenith)
+        let h: f64 = (rad(z).cos() - rad(latitude).sin() * rad(decl).sin())
+            / (rad(latitude).cos() * rad(decl).cos())
+        if h < -1.0 || h > 1.0 { return .None }
+        let mut_ha: f64 = h.acos()
+        if setting { mut_ha = -mut_ha }
+        let delta: f64 = -lon - deg(mut_ha)
+        let eqtime: f64 = eq_of_time(jc)
+        let mut_offset: f64 = delta * 4.0 - eqtime
+        if mut_offset < -720.0 { mut_offset += 1440.0 }
+        mut_time_utc = 720.0 + mut_offset
+        mut_adjustment = mut_time_utc / 1440.0
+    }
+    let d: i64 = (mut_time_utc / 1440.0).trunc().to_i64()
+    let mins: f64 = (mut_time_utc - d.to_f64() * 1440.0) * 60.0
+    let s: i64 = mins.trunc().to_i64()
+    let us: i64 = ((mins - s.to_f64()) * 1000000.0).trunc().to_i64()
+    let base_sec: i64 = (std.time.days_from_civil(date) + d) * 86400 + s
+    let ms: i64 = base_sec * 1000 + us / 1000
+    .Some(ms)
+}
+
+pub fn dawn_ms(date: std.time.Date, lat: f64, lon: f64, tz: str) -> Option<i64> {
+    let .Some(tot) = time_of_transit_ms(date, lat, lon, 96.0, false) else { return .None }
+    let mut_date = date
+    let got = local_date(floor_div(tot, 1000), tz)
+    if std.time.days_from_civil(got) != std.time.days_from_civil(date) {
+        if std.time.days_from_civil(got) < std.time.days_from_civil(date) {
+            mut_date = std.time.add_days(date, 1)
+        } else {
+            mut_date = std.time.add_days(date, -1)
+        }
+        let .Some(tot2) = time_of_transit_ms(mut_date, lat, lon, 96.0, false) else { return .None }
+        let got2 = local_date(floor_div(tot2, 1000), tz)
+        if std.time.days_from_civil(got2) != std.time.days_from_civil(date) { return .None }
+        return .Some(tot2)
+    }
+    .Some(tot)
+}
+
+pub fn dusk_ms(date: std.time.Date, lat: f64, lon: f64, tz: str) -> Option<i64> {
+    let .Some(tot) = time_of_transit_ms(date, lat, lon, 96.0, true) else { return .None }
+    let mut_date = date
+    let got = local_date(floor_div(tot, 1000), tz)
+    if std.time.days_from_civil(got) != std.time.days_from_civil(date) {
+        if std.time.days_from_civil(got) < std.time.days_from_civil(date) {
+            mut_date = std.time.add_days(date, 1)
+        } else {
+            mut_date = std.time.add_days(date, -1)
+        }
+        let .Some(tot2) = time_of_transit_ms(mut_date, lat, lon, 96.0, true) else { return .None }
+        let got2 = local_date(floor_div(tot2, 1000), tz)
+        if std.time.days_from_civil(got2) != std.time.days_from_civil(date) { return .None }
+        return .Some(tot2)
+    }
+    .Some(tot)
+}
+
+fn fixed_spans(today: std.time.Date, tz: str, night_start_sec: i64, night_end_sec: i64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    let days: Vec<std.time.Date> = [today, std.time.add_days(today, 1)]
+    if night_start_sec == night_end_sec {
+        for d in days {
+            let a: i64 = local_epoch_sec(d, 0, 0, 0, tz) * 1000
+            let b: i64 = local_epoch_sec(std.time.add_days(d, 1), 0, 0, 0, tz) * 1000
+            out.push((a, b))
+        }
+        return out
+    }
+    let ns_h: i64 = night_start_sec / 3600
+    let ns_m: i64 = (night_start_sec % 3600) / 60
+    let ns_s: i64 = night_start_sec % 60
+    let ne_h: i64 = night_end_sec / 3600
+    let ne_m: i64 = (night_end_sec % 3600) / 60
+    let ne_s: i64 = night_end_sec % 60
+    if night_end_sec < night_start_sec {
+        for d in days {
+            let a: i64 = local_epoch_sec(d, ne_h, ne_m, ne_s, tz) * 1000
+            let b: i64 = local_epoch_sec(d, ns_h, ns_m, ns_s, tz) * 1000
+            out.push((a, b))
+        }
+        return out
+    }
+    for d in days {
+        out.push((local_epoch_sec(d, 0, 0, 0, tz) * 1000, local_epoch_sec(d, ns_h, ns_m, ns_s, tz) * 1000))
+        out.push((local_epoch_sec(d, ne_h, ne_m, ne_s, tz) * 1000, local_epoch_sec(std.time.add_days(d, 1), 0, 0, 0, tz) * 1000))
+    }
+    out
+}
+
+/// Light spans (epoch milliseconds) for the household's today and tomorrow.
+pub fn light_spans_ms(lat: Option<f64>, lon: Option<f64>, tz: str, now_sec: i64, night_start_sec: i64, night_end_sec: i64) -> Vec<(i64, i64)> {
+    let today = local_date(now_sec, tz)
+    let tomorrow = std.time.add_days(today, 1)
+    if lat is .Some(la) && lon is .Some(lo) {
+        let a1 = dawn_ms(today, la, lo, tz)
+        let b1 = dusk_ms(today, la, lo, tz)
+        let a2 = dawn_ms(tomorrow, la, lo, tz)
+        let b2 = dusk_ms(tomorrow, la, lo, tz)
+        if a1 is .Some(x1) && b1 is .Some(y1) && a2 is .Some(x2) && b2 is .Some(y2) {
+            return [(x1, y1), (x2, y2)]
+        }
+    }
+    fixed_spans(today, tz, night_start_sec, night_end_sec)
+}
+
+pub fn is_dark_ms(spans: Vec<(i64, i64)>, now_ms: i64) -> bool {
+    for s in spans {
+        if s.0 <= now_ms && now_ms < s.1 { return false }
+    }
+    true
+}
+
+/// ("light"|"dark", light spans as JSON `[[start, end], ...]`) as _hub_context passes to hub.js.
+pub fn theme_and_light(lat: Option<f64>, lon: Option<f64>, tz: str, now_sec: i64, night_start_sec: i64, night_end_sec: i64) -> (str, str) {
+    let spans = light_spans_ms(lat, lon, tz, now_sec, night_start_sec, night_end_sec)
+    let parts: Vec<str> = []
+    for s in spans {
+        parts.push("[${s.0}, ${s.1}]")
+    }
+    let theme: str = if is_dark_ms(spans, now_sec * 1000) { "dark" } else { "light" }
+    (theme, "[${std.text.join(parts, ", ")}]")
+}

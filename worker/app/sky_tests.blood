@@ -1,0 +1,128 @@
+namespace vhub
+
+test "timezone offsets match IANA zones (Denver, London, Sydney, Kolkata, Tokyo)" {
+    assert tz_offset_east("America/Denver", 1795617600) == -25200
+    assert tz_offset_east("America/Denver", 1782907200) == -21600
+    assert tz_offset_east("Europe/London", 1782907200) == 3600
+    assert tz_offset_east("Australia/Sydney", 1767225600) == 39600
+    assert tz_offset_east("Asia/Kolkata", 1767225600) == 19800
+    assert tz_offset_east("Asia/Tokyo", 1767225600) == 32400
+    assert tz_offset_east("No/Such_Zone", 1767225600) == 0
+}
+
+test "daylight spans match astral for Denver (Nov 25-26 2026)" {
+    let now: i64 = 1795633200 // 2026-11-25 12:00 America/Denver
+    let spans = light_spans_ms(.Some(39.74), .Some(-104.99), "America/Denver", now, 21 * 3600, 6 * 3600)
+    assert spans.len() == 2
+    assert spans[0].0 == 1795613155641
+    assert spans[0].1 == 1795651667657
+    assert spans[1].0 == 1795699616085
+    assert spans[1].1 == 1795738045897
+    assert !is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20782), 12, 0, 0, "America/Denver") * 1000)
+    assert !is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20782), 16, 50, 0, "America/Denver") * 1000)
+    assert is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20782), 17, 30, 0, "America/Denver") * 1000)
+    assert is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20782), 23, 0, 0, "America/Denver") * 1000)
+    assert is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20783), 5, 30, 0, "America/Denver") * 1000)
+    assert !is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20783), 7, 30, 0, "America/Denver") * 1000)
+    assert !is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20783), 12, 0, 0, "America/Denver") * 1000)
+}
+
+test "daylight: fixed night hours without a place, overnight and same-day and equal" {
+    let now: i64 = 1795633200
+    let spans = light_spans_ms(.None, .None, "America/Denver", now, 21 * 3600, 6 * 3600)
+    assert spans.len() == 2
+    assert spans[0].0 == 1795611600000 // 06:00 local
+    assert spans[0].1 == 1795665600000 // 21:00 local
+    assert spans[1].0 == 1795698000000
+    assert spans[1].1 == 1795752000000
+    assert !is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20782), 20, 59, 0, "America/Denver") * 1000)
+    assert is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20782), 21, 0, 0, "America/Denver") * 1000)
+    assert is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20783), 5, 59, 0, "America/Denver") * 1000)
+    assert !is_dark_ms(spans, local_epoch_sec(std.time.civil_from_days(20783), 6, 0, 0, "America/Denver") * 1000)
+    let same = light_spans_ms(.None, .None, "America/Denver", now, 3600, 5 * 3600)
+    assert same.len() == 4
+    assert same[0].0 == local_epoch_sec(std.time.civil_from_days(20782), 0, 0, 0, "America/Denver") * 1000
+    assert same[0].1 == local_epoch_sec(std.time.civil_from_days(20782), 1, 0, 0, "America/Denver") * 1000
+    assert same[1].0 == local_epoch_sec(std.time.civil_from_days(20782), 5, 0, 0, "America/Denver") * 1000
+    assert same[1].1 == local_epoch_sec(std.time.civil_from_days(20783), 0, 0, 0, "America/Denver") * 1000
+    let equal = light_spans_ms(.None, .None, "America/Denver", now, 3600, 3600)
+    assert equal.len() == 2
+    assert !is_dark_ms(equal, now * 1000)
+}
+
+test "daylight: polar day falls back to fixed hours" {
+    let now: i64 = 1782057600 // 2026-06-21 UTC
+    let spans = light_spans_ms(.Some(69.6492), .Some(18.9553), "Europe/Oslo", now, 21 * 3600, 6 * 3600)
+    assert spans.len() == 2
+    assert spans[0].1 - spans[0].0 == 15 * 3600 * 1000
+}
+
+
+test "weather codes, moon phase and rounding match Django" {
+    let noon: i64 = 1798286400 // 2026-12-26 12:00 UTC
+    assert moon_phase(noon, .Some(39.74)) == "🌖"
+    assert moon_phase(noon, .Some(-33.86)) == "🌔"
+    let a = describe(0, true, .Some(39.74), noon)
+    assert a.0 == "☀️" && a.1 == "Clear"
+    let b = describe(0, false, .Some(39.74), noon)
+    assert b.0 == "🌖" && b.1 == "Clear"
+    let c = describe(3, true, .Some(39.74), noon)
+    assert c.0 == "☁️" && c.1 == "Cloudy"
+    let d = describe(999, true, .Some(39.74), noon)
+    assert d.0 == "🌡️" && d.1 == ""
+    assert weather_key(39.74, -104.99, "America/Denver", true) == "sky/weather/39.74:-104.99:America/Denver:1"
+    assert coord3(39.7392) == "39.739"
+    assert coord3(39.7401) == "39.74"
+    assert coord3(-104.9903) == "-104.99"
+}
+
+test "weather cache: one fetch, rounding, units and stale failure keeps the last value" {
+    provide { artery.Testing, Files.Memory } {
+        let url = "https://api.open-meteo.com/v1/forecast?latitude=39.74&longitude=-104.99&current=temperature_2m%2Cweather_code%2Cis_day&daily=weather_code%2Ctemperature_2m_max%2Ctemperature_2m_min&temperature_unit=fahrenheit&timezone=America%2FDenver&forecast_days=1"
+        artery.FetchControl.reply(url, artery.Response.json(200, "{\"current\":{\"temperature_2m\":70.5,\"weather_code\":0,\"is_day\":1},\"daily\":{\"weather_code\":[0],\"temperature_2m_max\":[75.5],\"temperature_2m_min\":[55.2]}}"))
+        let now: i64 = 1795633200
+        let w = weather_for(.Some(39.74), .Some(-104.99), "America/Denver", true, now)
+        assert w is .Some(x) && x.temp == 70 && x.high == 76 && x.low == 55 && x.unit == "F" && x.words == "Clear"
+        let w2 = weather_for(.Some(39.74), .Some(-104.99), "America/Denver", true, now + 899)
+        assert w2 is .Some(x) && x.temp == 70
+        assert artery.FetchControl.sent().len() == 1
+        // After 15 minutes a refresh fails: the last value is still shown until 6 hours.
+        artery.FetchControl.reply(url, artery.Response.text(500, "down"))
+        let w3 = weather_for(.Some(39.74), .Some(-104.99), "America/Denver", true, now + 901)
+        assert w3 is .Some(x) && x.temp == 70
+        assert artery.FetchControl.sent().len() == 2
+        // Failure backoff: another call within 5 minutes doesn't ask again.
+        let w4 = weather_for(.Some(39.74), .Some(-104.99), "America/Denver", true, now + 1000)
+        assert w4 is .Some(x) && x.temp == 70
+        assert artery.FetchControl.sent().len() == 2
+        // Celsius household uses the celsius parameter and unit.
+        let url_c = "https://api.open-meteo.com/v1/forecast?latitude=39.74&longitude=-104.99&current=temperature_2m%2Cweather_code%2Cis_day&daily=weather_code%2Ctemperature_2m_max%2Ctemperature_2m_min&temperature_unit=celsius&timezone=America%2FDenver&forecast_days=1"
+        artery.FetchControl.reply(url_c, artery.Response.json(200, "{\"current\":{\"temperature_2m\":21.4,\"weather_code\":61,\"is_day\":0},\"daily\":{\"weather_code\":[61],\"temperature_2m_max\":[25],\"temperature_2m_min\":[12]}}"))
+        let wc = weather_for(.Some(39.74), .Some(-104.99), "America/Denver", false, now)
+        assert wc is .Some(x) && x.temp == 21 && x.unit == "C" && x.words == "Rain" && x.icon == "🌧️"
+    }
+}
+
+test "weather: no place is None, failure with no old value is None and cached for 5 minutes" {
+    provide { artery.Testing, Files.Memory } {
+        let none = weather_for(.None, .None, "America/Denver", true, 1795633200)
+        assert none is .None
+        let w = weather_for(.Some(40.0), .Some(-105.0), "America/Denver", true, 1795633200)
+        assert w is .None
+        assert artery.FetchControl.sent().len() == 1
+        let again = weather_for(.Some(40.0), .Some(-105.0), "America/Denver", true, 1795633300)
+        assert again is .None
+        assert artery.FetchControl.sent().len() == 1
+    }
+}
+
+test "weather HTML partial matches templates/hub/_weather.html" {
+    let w = Weather { temp: 70, high: 75, low: 55, icon: "☀️", words: "Clear", unit: "F" }
+    let html = weather_html(.Some(w))
+    assert html.contains("<div class=\"hub-weather\" hx-get=\"/hub/weather\" hx-trigger=\"every 900s\" hx-swap=\"outerHTML\">")
+    assert html.contains("<span class=\"wx-temp\">70°</span><small>Clear · H 75° L 55°</small>")
+    let empty = weather_html(.None)
+    assert !empty.contains("wx-icon") && empty.contains("hub-weather")
+    let calm = Weather { temp: 1, high: 2, low: 3, icon: "🌡️", words: "", unit: "C" }
+    assert weather_html(.Some(calm)).contains("<small>H 2° L 3°</small>")
+}

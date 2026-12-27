@@ -1,0 +1,284 @@
+/// Weather from Open-Meteo, with the same codes/icons/moon phase, rounding, units and cache
+/// timings (fresh 15 min, failure 5 min, keep 6 h) as apps/hub/weather.py.
+namespace vhub
+
+const WEATHER_FRESH: i64 = 900
+const WEATHER_FAIL: i64 = 300
+const WEATHER_KEEP: i64 = 21600
+const NEW_MOON_SEC: i64 = 947182440 // 2000-01-06 18:14 UTC
+const SYNODIC_DAYS: f64 = 29.530588853
+
+pub struct Weather {
+    pub temp: i64 = 0
+    pub high: i64 = 0
+    pub low: i64 = 0
+    pub icon: str = ""
+    pub words: str = ""
+    pub unit: str = "F"
+}
+
+pub struct Place {
+    pub name: str = ""
+    pub label: str = ""
+    pub latitude: f64 = 0.0
+    pub longitude: f64 = 0.0
+    pub timezone: str = ""
+}
+
+fn positive_mod(x: f64, n: f64) -> f64 {
+    x - n * (x / n).floor()
+}
+
+/// The moon's phase as an emoji. South of the equator the waxing and waning pictures swap.
+pub fn moon_phase(now_sec: i64, lat: Option<f64>) -> str {
+    let when: f64 = now_sec.to_f64()
+    let age: f64 = positive_mod(((when - NEW_MOON_SEC.to_f64()) / 86400.0), SYNODIC_DAYS)
+    let idx: i64 = ((age / SYNODIC_DAYS * 8.0).round_ties_even()).to_i64() % 8
+    let mut_i: i64 = idx
+    if lat is .Some(v) && v < 0.0 {
+        mut_i = (8 - idx) % 8
+    }
+    match mut_i {
+        0 => "🌑",
+        1 => "🌒",
+        2 => "🌓",
+        3 => "🌔",
+        4 => "🌕",
+        5 => "🌖",
+        6 => "🌗",
+        _ => "🌘",
+    }
+}
+
+pub fn describe(code: i64, is_day: bool, lat: Option<f64>, now_sec: i64) -> (str, str) {
+    let icon: str = "🌡️"
+    let words: str = ""
+    if code == 0 { icon = if is_day { "☀️" } else { moon_phase(now_sec, lat) }; words = "Clear" }
+    else if code == 1 || code == 2 { icon = if is_day { "🌤️" } else { moon_phase(now_sec, lat) }; words = "Partly cloudy" }
+    else if code == 3 { icon = "☁️"; words = "Cloudy" }
+    else if code == 45 || code == 48 { icon = "🌫️"; words = "Fog" }
+    else if code == 51 || code == 53 || code == 55 || code == 56 || code == 57 { icon = if is_day { "🌦️" } else { "🌧️" }; words = "Drizzle" }
+    else if code == 61 || code == 63 || code == 65 || code == 66 || code == 67 { icon = "🌧️"; words = "Rain" }
+    else if code == 71 || code == 73 || code == 75 || code == 77 { icon = "🌨️"; words = "Snow" }
+    else if code == 80 || code == 81 || code == 82 { icon = if is_day { "🌦️" } else { "🌧️" }; words = "Showers" }
+    else if code == 85 || code == 86 { icon = "🌨️"; words = "Snow showers" }
+    else if code == 95 || code == 96 || code == 99 { icon = "⛈️"; words = "Thunderstorms" }
+    (icon, words)
+}
+
+fn round_num(x: f64) -> i64 { x.round_ties_even().to_i64() }
+
+/// 3-decimal-coordinate text as Python's round(x, 3) and str() produce it.
+fn coord3(v: f64) -> str {
+    let scaled: i64 = (v * 1000.0).round_ties_even().to_i64()
+    let neg: bool = scaled < 0
+    let a: i64 = if neg { -scaled } else { scaled }
+    let whole: i64 = a / 1000
+    let frac: i64 = a % 1000
+    let sign: str = if neg { "-" } else { "" }
+    if frac == 0 { return "${sign}${whole}" }
+    let d1: i64 = frac / 100
+    let d2: i64 = (frac % 100) / 10
+    let d3: i64 = frac % 10
+    if d3 != 0 { "${sign}${whole}.${d1}${d2}${d3}" }
+    else if d2 != 0 { "${sign}${whole}.${d1}${d2}" }
+    else { "${sign}${whole}.${d1}" }
+}
+
+pub fn weather_key(lat: f64, lon: f64, tz: str, fahrenheit: bool) -> str {
+    "sky/weather/${coord3(lat)}:${coord3(lon)}:${tz}:${if fahrenheit { "1" } else { "0" }}"
+}
+
+fn forecast_url(lat: f64, lon: f64, tz: str, fahrenheit: bool) -> str {
+    let unit: str = if fahrenheit { "fahrenheit" } else { "celsius" }
+    "https://api.open-meteo.com/v1/forecast?latitude=${coord3(lat)}&longitude=${coord3(lon)}&current=temperature_2m%2Cweather_code%2Cis_day&daily=weather_code%2Ctemperature_2m_max%2Ctemperature_2m_min&temperature_unit=${unit}&timezone=${vsuite.url_encode(tz)}&forecast_days=1"
+}
+
+fn num_at(v: std.json.Value, key: str) -> Option<f64> {
+    match vsuite.value_at(v, key) {
+        .Some(.Number { value }) => (try std.num.parse_f64(value.text)).ok(),
+        _ => .None,
+    }
+}
+
+fn list_num_at(v: std.json.Value, key: str, i: u64) -> Option<f64> {
+    let .Some(items) = vsuite.list_at(v, key) else { return .None }
+    if i >= items.len() { return .None }
+    match items[i] {
+        .Number { value } => (try std.num.parse_f64(value.text)).ok(),
+        _ => .None,
+    }
+}
+
+fn truthy(v: std.json.Value, key: str, fallback: bool) -> bool {
+    match vsuite.value_at(v, key) {
+        .None => fallback,
+        .Some(.Bool { value }) => value,
+        .Some(.Number { value }) => (try std.num.parse_i64(value.text)).ok() != .Some(0),
+        .Some(.Null) => false,
+        _ => true,
+    }
+}
+
+fn fetch_weather(lat: f64, lon: f64, tz: str, fahrenheit: bool, now: i64) -> Option<Weather> needs { artery.Fetch } {
+    let res = try { artery.fetch_url(forecast_url(lat, lon, tz, fahrenheit))? } catch { artery.BindingError { .. } => return .None }
+    if res.status != 200 { return .None }
+    let data = vsuite.parsed(res.text_body()) ?? return .None
+    let .Some(current) = vsuite.value_at(data.clone(), "current") else { return .None }
+    let .Some(daily) = vsuite.value_at(data, "daily") else { return .None }
+    let .Some(code_f) = num_at(current.clone(), "weather_code") else { return .None }
+    let .Some(temp_f) = num_at(current.clone(), "temperature_2m") else { return .None }
+    let .Some(high_f) = list_num_at(daily.clone(), "temperature_2m_max", 0) else { return .None }
+    let .Some(low_f) = list_num_at(daily, "temperature_2m_min", 0) else { return .None }
+    let code: i64 = round_num(code_f)
+    let is_day: bool = truthy(current, "is_day", true)
+    let (icon, words) = describe(code, is_day, .Some(lat), now)
+    .Some(Weather {
+        temp: round_num(temp_f), high: round_num(high_f), low: round_num(low_f),
+        icon, words, unit: if fahrenheit { "F" } else { "C" },
+    })
+}
+
+fn weather_entry_json(w: Option<Weather>, fresh_until: i64, keep_until: i64) -> str {
+    let o = vsuite.Obj.new()
+    if w is .Some(x) {
+        let wo = vsuite.Obj.new()
+        wo.int("temp", x.temp)
+        wo.int("high", x.high)
+        wo.int("low", x.low)
+        wo.text("icon", x.icon)
+        wo.text("words", x.words)
+        wo.text("unit", x.unit)
+        o.raw("value", wo.done())
+    } else {
+        o.raw("value", "null")
+    }
+    o.int("fresh_until", fresh_until)
+    o.int("keep_until", keep_until)
+    o.done()
+}
+
+fn parse_weather_entry(text: str) -> Option<(Option<Weather>, i64, i64)> {
+    let v = vsuite.parsed(text) ?? return .None
+    let fresh = vsuite.int_at(v.clone(), "fresh_until") ?? 0
+    let keep = vsuite.int_at(v.clone(), "keep_until") ?? 0
+    let value: Option<Weather> = match vsuite.value_at(v, "value") {
+        .Some(.Object { .. }) => {
+            let o = vsuite.parsed(text) ?? std.json.Value.Null
+            let .Some(wv) = vsuite.value_at(o, "value") else { return .None }
+            .Some(Weather {
+                temp: vsuite.int_at(wv.clone(), "temp") ?? 0,
+                high: vsuite.int_at(wv.clone(), "high") ?? 0,
+                low: vsuite.int_at(wv.clone(), "low") ?? 0,
+                icon: vsuite.text_at(wv.clone(), "icon") ?? "",
+                words: vsuite.text_at(wv.clone(), "words") ?? "",
+                unit: vsuite.text_at(wv, "unit") ?? "F",
+            })
+        }
+        _ => .None,
+    }
+    .Some((value, fresh, keep))
+}
+
+fn cache_get(key: str) -> Option<(Option<Weather>, i64, i64)> needs { Files } {
+    let obj = try { Files.get(key)? } catch { artery.BindingError { .. } => return .None }
+    match obj {
+        .Some(o) => parse_weather_entry(o.text()),
+        .None => .None,
+    }
+}
+
+fn cache_put(key: str, w: Option<Weather>, fresh_until: i64, keep_until: i64) needs { Files } {
+    let body: Vec<u8> = std.bytes.of_str(weather_entry_json(w, fresh_until, keep_until))
+    let _ = try { Files.put(key, body, "application/json")? } catch { artery.BindingError { .. } => return }
+}
+
+fn load_weather(key: str, lat: f64, lon: f64, tz: str, fahrenheit: bool, now: i64) -> Option<Weather> needs { Files, artery.Fetch } {
+    let got = fetch_weather(lat.clone(), lon.clone(), tz.clone(), fahrenheit, now)
+    if got is .Some(w) {
+        cache_put(key.clone(), .Some(w.clone()), now + WEATHER_FRESH, now + WEATHER_KEEP)
+        return .Some(w)
+    }
+    let old = cache_get(key.clone())
+    let mut_keep: i64 = 0
+    let mut_value: Option<Weather> = .None
+    if old is .Some(e) {
+        mut_keep = e.2
+        if e.0 is .Some(w) && now < e.2 { mut_value = .Some(w) }
+    }
+    if mut_value is .Some(w) {
+        cache_put(key.clone(), .Some(w.clone()), now + WEATHER_FAIL, mut_keep)
+        return .Some(w)
+    }
+    cache_put(key.clone(), .None, now + WEATHER_FAIL, 0)
+    .None
+}
+
+/// Weather for a household's coordinates, with the Django cache timings. Stale-but-kept values
+/// are refreshed inline (core has no waitUntil); the stale value is still what this call returns.
+pub fn weather_for(lat: Option<f64>, lon: Option<f64>, tz: str, fahrenheit: bool, now: i64) -> Option<Weather> needs { Files, artery.Fetch } {
+    if lat is .None || lon is .None { return .None }
+    let la = lat ?? 0.0
+    let lo = lon ?? 0.0
+    let key = weather_key(la, lo, tz.clone(), fahrenheit)
+    let entry = cache_get(key.clone())
+    let mut_use = true
+    if entry is .Some(e) && e.0 is .Some(_) && now >= e.2 { mut_use = false }
+    if !mut_use || entry is .None {
+        return load_weather(key, la, lo, tz, fahrenheit, now)
+    }
+    let e = entry ?? (.None, 0, 0)
+    if now >= e.1 {
+        let _ = load_weather(key, la, lo, tz, fahrenheit, now)
+    }
+    e.0
+}
+
+fn first_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match vsuite.value_at(v, key) {
+        .Some(.Number { value }) => (try std.num.parse_f64(value.text)).ok(),
+        .Some(.Str { value }) => (try std.num.parse_f64(value.clone())).ok(),
+        _ => .None,
+    }
+}
+
+/// Up to five places matching a town name; a failure to reach Open-Meteo fails the call.
+pub fn find_places(query: str) -> Vec<Place> needs { artery.Fetch } fails { artery.BindingError } {
+    let collapsed = vsuite.collapse_ws(query)
+    let cut: u64 = if collapsed.len() > 80 { collapsed.floor_char_boundary(80) } else { collapsed.len() }
+    let q: str = collapsed[0..cut].clone()
+    if q.len() < 2 { return [] }
+    let url = "https://geocoding-api.open-meteo.com/v1/search?name=${vsuite.url_encode(q)}&count=5&language=en&format=json"
+    let res = artery.fetch_url(url)?
+    if res.status != 200 { fail artery.BindingError { binding: "open-meteo", reason: "geocoding answered ${res.status}" } }
+    let data = vsuite.parsed(res.text_body()) ?? std.json.Value.Null
+    let out: Vec<Place> = []
+    for item in vsuite.list_at(data, "results") ?? [] {
+        let name = vsuite.text_at(item.clone(), "name") ?? ""
+        let admin = vsuite.text_at(item.clone(), "admin1") ?? ""
+        let mut_cc = vsuite.text_at(item.clone(), "country_code") ?? ""
+        if mut_cc.len() == 0 { mut_cc = vsuite.text_at(item.clone(), "country") ?? "" }
+        let parts: Vec<str> = []
+        if name.len() > 0 { parts.push(name.clone()) }
+        if admin.len() > 0 { parts.push(admin) }
+        if mut_cc.len() > 0 { parts.push(mut_cc) }
+        let .Some(lat_v) = first_f64(item.clone(), "latitude") else { continue }
+        let .Some(lon_v) = first_f64(item.clone(), "longitude") else { continue }
+        out.push(Place {
+            name, label: std.text.join(parts, ", "), latitude: lat_v, longitude: lon_v,
+            timezone: vsuite.text_at(item, "timezone") ?? "",
+        })
+    }
+    out
+}
+
+/// templates/hub/_weather.html as an HTML string.
+pub fn weather_html(w: Option<Weather>) -> str {
+    let s = "<div class=\"hub-weather\" hx-get=\"/hub/weather\" hx-trigger=\"every 900s\" hx-swap=\"outerHTML\">\n"
+    if w is .Some(x) {
+        s.push("  <span class=\"wx-icon\" aria-hidden=\"true\">${vsuite.html_escape(x.icon)}</span>\n")
+        s.push("  <span class=\"wx-now\"><span class=\"wx-temp\">${x.temp}°</span><small>${vsuite.html_escape(x.words)}${if x.words.len() > 0 { " · " } else { "" }}H ${x.high}° L ${x.low}°</small></span>")
+    }
+    s.push("\n</div>")
+    s
+}
