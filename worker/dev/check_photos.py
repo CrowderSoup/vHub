@@ -14,7 +14,8 @@ from PIL import Image, ImageDraw, ImageOps
 from PIL.TiffImagePlugin import IFDRational
 sys.path.insert(0, HERE)
 from check_support import (Server, DjangoServer, DjangoClient, Client, FakeUpstream, compare,
-                           sha256_hex, wait_memory, db_rows, db_one, db_exec, R)
+                           sha256_hex, wait_memory, db_rows, db_one, db_exec, R,
+                           s3_get, s3_head, s3_list_keys, set_vup_fault)
 from compare import norm_html
 
 def normalize_manage(html):
@@ -342,14 +343,31 @@ def dclient(dj, key):
     c = DjangoClient(dj); c.jar[("localhost:8870", "/", "sessionid")] = key; return c
 
 def latest_file(worker):
-    rows = db_rows(worker, "SELECT id, owner, filename, content_type, size, status, deleted, body FROM _fake_vupload_files ORDER BY rowid DESC LIMIT 1")
-    return rows[0] if rows else None
+    rows = db_rows(worker, "SELECT f.id, f.owner, f.filename, f.content_type, f.size, f.status, f.created_at, f.completed_at, a.name AS app_name FROM files f JOIN apps a ON a.id = f.app_id WHERE a.name = 'vhub' ORDER BY f.rowid DESC LIMIT 1")
+    if not rows: return None
+    f = rows[0]
+    r = s3_get(worker, f"{f['app_name']}/{f['id']}")
+    f["body"] = r.raw if r.status == 200 else None
+    return f
 
-def set_fake(worker, val):
-    if val:
-        db_exec(worker, "INSERT OR REPLACE INTO _fake_vupload_control (k, v) VALUES ('fail', ?)", (val,))
-    else:
-        db_exec(worker, "DELETE FROM _fake_vupload_control WHERE k = 'fail'")
+def vup_files(worker):
+    return db_one(worker, "SELECT COUNT(*) FROM files f JOIN apps a ON a.id = f.app_id WHERE a.name = 'vhub'")
+
+def vup_create_trigger(worker, name, sql):
+    for _ in range(20):
+        try:
+            db_exec(worker, f"CREATE TRIGGER IF NOT EXISTS {name} {sql}")
+            return
+        except sqlite3.OperationalError: time.sleep(0.2)
+    raise RuntimeError("could not create trigger " + name)
+
+def vup_drop_trigger(worker, name):
+    for _ in range(20):
+        try:
+            db_exec(worker, f"DROP TRIGGER IF EXISTS {name}")
+            return
+        except sqlite3.OperationalError: time.sleep(0.2)
+    raise RuntimeError("could not drop trigger " + name)
 
 wait_memory()
 fake = FakeUpstream(8795)
@@ -367,7 +385,7 @@ ok("fixture WebP carries EXIF, XMP, ICCP and C2PA chunks",
    all(any(t == tag for t, _ in (riff_chunks(meta_webp) or [])) for tag in [b"EXIF", b"XMP ", b"ICCP", b"C2PA"]), [t for t, _ in (riff_chunks(meta_webp) or [])])
 
 try:
-    worker = Server(port=8790, fake_port=8795, seed_sql=SEED)
+    worker = Server(port=8792, fake_port=8795, seed_sql=SEED)
     dj = DjangoServer(8870, 8795)
     dkeys = dj_seed(dj)
     wc = wclient(worker, TOKEN1); wc.get("/photos/")
@@ -491,9 +509,10 @@ try:
            and "big-undecodable.jpg is over 20 MB." in btxt and "big-decodable.jpg is over 20 MB." not in btxt
            and "small-00.png" not in btxt and after_photos - before_photos == 11,
            (cp.returncode, cp.stderr[-1000:], btxt[:1500], before_photos, after_photos))
-        brows = db_rows(worker, "SELECT f.body, f.filename, p.width, p.height FROM photos_slideshowphoto p JOIN _fake_vupload_files f ON f.id = p.file_id ORDER BY p.id DESC LIMIT 11")
+        brows = db_rows(worker, "SELECT f.id AS file_id, f.filename, p.width, p.height FROM photos_slideshowphoto p JOIN files f ON f.id = p.file_id ORDER BY p.id DESC LIMIT 11")
         brow = next((r for r in brows if (r["width"], r["height"]) == (1920, 960)), None)
-        up_ok, up_why = check_upright_size(brow["body"], 1920, 960) if brow and brow["body"] else (False, "no stored big-decodable photo")
+        brow_bytes = s3_get(worker, "vhub/" + brow["file_id"]).raw if brow else b""
+        up_ok, up_why = check_upright_size(brow_bytes, 1920, 960) if brow_bytes else (False, "no stored big-decodable photo")
         ok("browser-shrunk >20 MB JPEG stored upright at 1920x960 (long side 1920)",
            brow is not None and (brow["width"], brow["height"]) == (1920, 960) and up_ok,
            (up_why, [(r["filename"], r["width"], r["height"]) for r in brows]))
@@ -557,29 +576,31 @@ try:
     ok("41 files refused 400 like Django's DATA_UPLOAD_MAX_NUMBER_FILES", r.status == 400, (r.status, r.body[:200]))
     # over 20 MB: refused clearly before conversion/store
     big = b"\xff\xd8\xff" + b"\x00" * (20 * 1024 * 1024 - 2)
-    before_vup = db_one(worker, "SELECT COUNT(*) FROM _fake_vupload_files")
+    before_vup = vup_files(worker)
     r = upload_worker(wc, [("photos", "huge.jpg", big, "image/jpeg")])
     body = wc.get("/photos/").body
     ok("file over 20 MB refused with clear message, nothing stored",
-       r.status == 302 and "huge.jpg is over 20 MB." in body and db_one(worker, "SELECT COUNT(*) FROM _fake_vupload_files") == before_vup, body[:500])
+       r.status == 302 and "huge.jpg is over 20 MB." in body and vup_files(worker) == before_vup, body[:500])
     del big
 
-    # --- vUpload errors and BUGS #6 orphan cleanup ----------------------------------------
+    # --- vUpload errors and BUGS #6 orphan cleanup (real vUpload Worker + fault injection) ---
     before = db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto")
-    set_fake(worker, "put")
+    before_vup_files = vup_files(worker)
+    set_vup_fault(worker, "put")
     r = upload_worker(wc, [("photos", "putfail.png", make_png(), "image/png")])
     body = wc.get("/photos/").body
-    f = latest_file(worker)
     ok("PUT failure flashes didn't save", r.status == 302 and "putfail.png didn&#x27;t save. Try again." in body, body[:500])
-    ok("BUGS#6: PUT failure deletes the pending upload (no orphan)", f and f["deleted"] == 1 and f["status"] == "pending" and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before, f)
-    set_fake(worker, "complete")
+    ok("BUGS#6: PUT failure deletes the pending upload (no orphan)", vup_files(worker) == before_vup_files and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before, (vup_files(worker), before_vup_files))
+    set_vup_fault(worker, None)
+    before_keys = len(s3_list_keys(worker) or [])
+    vup_create_trigger(worker, "fail_vup_complete", "BEFORE UPDATE OF status ON files WHEN NEW.status = 'ready' BEGIN SELECT RAISE(ABORT, 'forced complete failure'); END;")
     r = upload_worker(wc, [("photos", "compfail.png", make_png(), "image/png")])
     body = wc.get("/photos/").body
-    f = latest_file(worker)
     ok("complete failure flashes didn't save", r.status == 302 and "compfail.png didn&#x27;t save. Try again." in body, body[:500])
-    ok("BUGS#6: complete failure deletes the uploaded object (no orphan)", f and f["deleted"] == 1 and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before, f)
-    set_fake(worker, None)
+    ok("BUGS#6: complete failure deletes the uploaded object (no orphan)", vup_files(worker) == before_vup_files and len(s3_list_keys(worker) or []) == before_keys and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before, (vup_files(worker), before_vup_files, len(s3_list_keys(worker) or []), before_keys))
+    vup_drop_trigger(worker, "fail_vup_complete")
     # DB insert failure after vUpload success: still deletes the stored file
+    before_keys = len(s3_list_keys(worker) or [])
     for _ in range(20):
         try:
             db_exec(worker, "CREATE TRIGGER IF NOT EXISTS fail_photo_insert BEFORE INSERT ON photos_slideshowphoto WHEN NEW.file_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'forced insert failure'); END;")
@@ -587,29 +608,31 @@ try:
         except sqlite3.OperationalError: time.sleep(0.2)
     r = upload_worker(wc, [("photos", "dbfail.png", make_png(), "image/png")])
     body = wc.get("/photos/").body
-    f = latest_file(worker)
     ok("BUGS#6: DB insert failure flashes error and deletes vUpload file",
-       r.status == 302 and "dbfail.png didn&#x27;t save. Try again." in body and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before and f and f["deleted"] == 1 and f["status"] == "ready", (body[:500], f))
+       r.status == 302 and "dbfail.png didn&#x27;t save. Try again." in body and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before and vup_files(worker) == before_vup_files and len(s3_list_keys(worker) or []) == before_keys,
+       (body[:500], vup_files(worker), before_vup_files, len(s3_list_keys(worker) or []), before_keys))
     for _ in range(20):
         try:
             db_exec(worker, "DROP TRIGGER IF EXISTS fail_photo_insert"); break
         except sqlite3.OperationalError: time.sleep(0.2)
-    # quota stops remaining files with the household message
-    set_fake(worker, "quota")
+    # real quota: make the household's space tiny so the next create returns quota_exceeded
+    db_exec(worker, "UPDATE apps SET max_owner_bytes = 1 WHERE name = 'vhub'")
     r = upload_worker(wc, [("photos", "q1.png", make_png(), "image/png"), ("photos", "q2.png", make_png(), "image/png")])
     body = wc.get("/photos/").body
     ok("quota_exceeded shows household space message, no rows",
-       r.status == 302 and "The household&#x27;s photo space is full. Delete some photos first." in body and "q2.png" not in body and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before, body[:600])
-    set_fake(worker, "all")
+       r.status == 302 and "The household&#x27;s photo space is full. Delete some photos first." in body and "q2.png" not in body and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto") == before and vup_files(worker) == before_vup_files, body[:600])
+    db_exec(worker, "UPDATE apps SET max_owner_bytes = 100000000 WHERE name = 'vhub'")
+    # server error on create (simulates vUpload unavailable): generic message, no orphan
+    vup_create_trigger(worker, "fail_vup_insert", "BEFORE INSERT ON files WHEN NEW.owner = 'household:1' BEGIN SELECT RAISE(ABORT, 'forced create failure'); END;")
     r = upload_worker(wc, [("photos", "down.png", make_png(), "image/png")])
     body = wc.get("/photos/").body
-    ok("vUpload unreachable shows generic didn't save", r.status == 302 and "down.png didn&#x27;t save. Try again." in body, body[:400])
-    set_fake(worker, None)
+    ok("vUpload create failure shows generic didn't save", r.status == 302 and "down.png didn&#x27;t save. Try again." in body and vup_files(worker) == before_vup_files, body[:400])
+    vup_drop_trigger(worker, "fail_vup_insert")
 
     # --- serve image, ETag/304/cache/length, hidden, permissions, household isolation ------
     row = db_rows(worker, "SELECT id, file_id, width, height, size FROM photos_slideshowphoto WHERE width=300 ORDER BY id LIMIT 1")[0]
     pid = row["id"]; fid = row["file_id"]
-    stored = db_rows(worker, "SELECT body FROM _fake_vupload_files WHERE id = ?", (fid,))[0]["body"]
+    stored = s3_get(worker, "vhub/" + fid).raw
     r = wc.get(f"/photos/{pid}.webp")
     ok("image 200 bytes/type/ETag/Cache/Content-Length match", r.status == 200 and r.raw == stored and r.header("content-type") == "image/webp"
        and r.header("etag") == f'"{fid}"' and r.header("cache-control") == "private, max-age=31536000, immutable" and r.header("content-length") == str(len(stored)),
@@ -640,7 +663,7 @@ try:
     r = wc3.get(f"/photos/{mine['id']}.webp")
     ok("hidden photo is still served by id (hiding affects only slideshow)", r.status == 200)
     r = wc3.post_form(f"/photos/{mine['id']}/delete", {})
-    ok("member can delete their own photo", r.status == 302 and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto WHERE id=?", (mine["id"],)) == 0 and db_one(worker, "SELECT deleted FROM _fake_vupload_files WHERE id=?", (mine["file_id"],)) == 1)
+    ok("member can delete their own photo", r.status == 302 and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto WHERE id=?", (mine["id"],)) == 0 and db_one(worker, "SELECT COUNT(*) FROM files WHERE id=?", (mine["file_id"],)) == 0)
     # admin toggles hidden on any photo; hidden class in manage; Show label; still served
     r = wc.post_form(f"/photos/{pid}/hide", {})
     body = wc.get("/photos/").body
@@ -651,16 +674,22 @@ try:
     # POST-only routes are 405 on GET
     ok("GET hide/delete is 405 with Allow POST", wc.get(f"/photos/{pid}/hide").status == 405 and wc.get(f"/photos/{pid}/hide").header("allow") == "POST" and wc.get(f"/photos/{pid}/delete").status == 405)
     # store deletion failure leaves row and flashes error; stream error -> 502
-    set_fake(worker, "delete")
-    r = wc.post_form(f"/photos/{pid}/delete", {}); body = wc.get("/photos/").body
-    ok("vUpload delete failure keeps row and flashes error", r.status == 302 and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto WHERE id=?", (pid,)) == 1 and "That photo couldn&#x27;t be deleted. Try again." in body, body[:500])
-    set_fake(worker, "download")
+    r = upload_worker(wc, [("photos", "delfail.png", make_png(seed=9), "image/png")]); wc.get("/photos/")
+    df = db_rows(worker, "SELECT id, file_id FROM photos_slideshowphoto ORDER BY id DESC LIMIT 1")[0]
+    vup_create_trigger(worker, "fail_vup_delete", f"BEFORE DELETE ON files WHEN OLD.id = '{df['file_id']}' BEGIN SELECT RAISE(ABORT, 'forced delete failure'); END;")
+    r = wc.post_form(f"/photos/{df['id']}/delete", {}); body = wc.get("/photos/").body
+    ok("vUpload delete failure keeps row and flashes error", r.status == 302 and db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto WHERE id=?", (df["id"],)) == 1 and "That photo couldn&#x27;t be deleted. Try again." in body, body[:500])
+    vup_drop_trigger(worker, "fail_vup_delete")
+    set_vup_fault(worker, "download")
     r = wc.get(f"/photos/{pid}.webp")
     ok("download store failure -> 502", r.status == 502, (r.status, r.body[:100]))
-    set_fake(worker, "all")
+    set_vup_fault(worker, None)
+    # vUpload API rejects (rotated/bad app key) while serving -> 502
+    key_hash = db_one(worker, "SELECT key_hash FROM apps WHERE name = 'vhub'")
+    db_exec(worker, "UPDATE apps SET key_hash = 'bad' WHERE name = 'vhub'")
     r = wc.get(f"/photos/{pid}.webp")
-    ok("vUpload down while serving -> 502", r.status == 502, (r.status, r.body[:100]))
-    set_fake(worker, None)
+    ok("vUpload API failure while serving -> 502", r.status == 502, (r.status, r.body[:100]))
+    db_exec(worker, "UPDATE apps SET key_hash = ? WHERE name = 'vhub'", (key_hash,))
 
 finally:
     if worker: worker.stop()
@@ -669,7 +698,7 @@ finally:
 # --- clean pair for the Django comparisons ----------------------------------------------------
 worker = dj = None
 try:
-    worker = Server(port=8790, fake_port=8795, seed_sql=SEED)
+    worker = Server(port=8792, fake_port=8795, seed_sql=SEED)
     dj = DjangoServer(8870, 8795)
     dkeys = dj_seed(dj)
     wc = wclient(worker, TOKEN1); wc.get("/photos/")
@@ -703,9 +732,10 @@ try:
     ok("manage HTML after delete matches Django (mod max_mb) and says Photo deleted.",
        "Photo deleted." in rw.body and "Photo deleted." in rd.body and normalize_manage(rd.body) == normalize_manage(rw.body),
        (norm_html(rd.body)[-1000:], norm_html(rw.body)[-1000:]))
-    ok("Worker row deleted from D1 and vUpload marked deleted",
+    ok("Worker row deleted from D1 and vUpload row/object deleted",
        db_one(worker, "SELECT COUNT(*) FROM photos_slideshowphoto WHERE id=?", (wpid,)) == 0
-       and db_one(worker, "SELECT deleted FROM _fake_vupload_files WHERE id=?", (wfid,)) == 1)
+       and db_one(worker, "SELECT COUNT(*) FROM files WHERE id=?", (wfid,)) == 0
+       and s3_head(worker, "vhub/" + wfid).status == 404)
 finally:
     if worker: worker.stop()
     if dj: dj.stop()

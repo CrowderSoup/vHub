@@ -1,7 +1,7 @@
 """Shared local checks support for S4/S7/S8: one workerd via Miniflare with all migrations,
 fake Open-Meteo/geocoding, a fake vUpload Worker behind the VUPLOAD service binding, the real
 Miniflare Images binding, and a Django server on a throwaway SQLite DB (never touched prod)."""
-import glob, hashlib, http.client, json, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, threading, time, urllib.parse
+import glob, hashlib, hmac, http.client, json, os, re, shutil, signal, sqlite3, subprocess, sys, tempfile, threading, time, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -106,6 +106,18 @@ const manifest = {
     "photo_prep.js": { type: "esm", contents: read("photo_prep.js") },
   },
 };
+const vupRoot = CFG.vupRoot;
+const vread = (f) => fs.readFileSync(path.join(vupRoot, f), "utf8");
+const vupManifest = {
+  mainModule: "worker.js",
+  modules: {
+    "worker.js": { type: "esm", contents: vread("worker.js") },
+    "build/worker.js": { type: "esm", contents: vread("build/worker.js") },
+    "build/shim.mjs": { type: "esm", contents: vread("build/shim.mjs") },
+    "build/app.wasm": { type: "wasm", contents: fs.readFileSync(path.join(vupRoot, "build/app.wasm")) },
+    "vendor/vsuite/js/fetch.mjs": { type: "esm", contents: vread("vendor/vsuite/js/fetch.mjs") },
+  },
+};
 const env = {
   DB: { type: "d1", id: "00000000-0000-4000-8000-000000000000" },
   FILES: { type: "r2", name: "vhub-files" },
@@ -123,7 +135,6 @@ const env = {
   SIGNUP_OPEN: { type: "text", value: "1" },
   DEV: { type: "text", value: "1" },
 };
-const VUP_CODE = CFG.vupCode;
 const outbound = {
   type: "fetcher",
   async handler(request) {
@@ -133,6 +144,12 @@ const outbound = {
       let target = url;
       if (url.hostname === "api.open-meteo.com" || url.hostname === "geocoding-api.open-meteo.com" || url.hostname === "api.resend.com") {
         target = new URL(`http://127.0.0.1:${fakePort}${url.pathname}${url.search}`);
+      }
+      if (url.pathname.startsWith("/cdn-cgi/local/r2/s3/")) {
+        let mode = "";
+        try { mode = fs.readFileSync(path.join(state, "vupfail"), "utf8").trim(); } catch {}
+        if (mode === "put" && request.method === "PUT") return new Response("refused", { status: 403 });
+        if (mode === "download" && request.method === "GET") return new Response("down", { status: 500 });
       }
       return await fetch(target.href, { method: request.method, headers: Object.fromEntries(request.headers), body });
     } catch (e) { throw e; }
@@ -151,8 +168,19 @@ const mf = new Miniflare({
     {
       config: {
         name: "vupload", compatibilityDate: "2026-12-22",
-        manifest: { mainModule: "vupload.js", modules: { "vupload.js": { type: "esm", contents: VUP_CODE } } },
-        env: { DB: { type: "d1", id: "00000000-0000-4000-8000-000000000000" } },
+        manifest: vupManifest,
+        env: {
+          DB: { type: "d1", id: "00000000-0000-4000-8000-000000000000" },
+          FILES: {
+            type: "r2", name: "crowdersoup-vupload",
+            dev: { experimentalS3Credentials: { accessKeyId: "test-access", secretAccessKey: "test-secret" } },
+          },
+          R2_ENDPOINT: { type: "text", value: `http://127.0.0.1:${port}/cdn-cgi/local/r2/s3` },
+          R2_BUCKET: { type: "text", value: "crowdersoup-vupload" },
+          R2_REGION: { type: "text", value: "auto" },
+          R2_ACCESS_KEY_ID: { type: "text", value: "test-access" },
+          R2_SECRET_ACCESS_KEY: { type: "text", value: "test-secret" },
+        },
       },
     },
   ],
@@ -181,11 +209,14 @@ async function applySql(sql) {
 const has = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users_user'").first();
 if (!has) {
   for (const f of CFG.migrations) await applySql(fs.readFileSync(path.join(root, "migrations", f), "utf8"));
+  if (CFG.vupMig) await applySql(fs.readFileSync(CFG.vupMig, "utf8"));
 }
 if (CFG.seed) await applySql(fs.readFileSync(CFG.seed, "utf8"));
-// blobs table for the fake vUpload Worker
-await db.prepare("CREATE TABLE IF NOT EXISTS _fake_vupload_files (id TEXT PRIMARY KEY, owner TEXT, filename TEXT, content_type TEXT, size INTEGER, status TEXT, upload_url TEXT, body BLOB, created_at TEXT, completed_at TEXT, deleted INTEGER DEFAULT 0)").run();
-await db.prepare("CREATE TABLE IF NOT EXISTS _fake_vupload_control (k TEXT PRIMARY KEY, v TEXT)").run();
+// The real vUpload Worker's app row for vHub (key stored only as sha256 hex).
+const { createHash } = await import("node:crypto");
+const vupKeyHash = createHash("sha256").update(CFG.vupKey).digest("hex");
+await db.prepare("INSERT OR IGNORE INTO apps (name, key_hash, max_file_bytes, max_owner_bytes, allowed_types, created_at, key_rotated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+  .bind("vhub", vupKeyHash, 10_000_000, 100_000_000, JSON.stringify(["image/webp"]), "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z").run();
 fs.writeFileSync(path.join(state, "ready"), "1");
 let stopping = false;
 const stop = async () => { if (stopping) return; stopping = true; try { await mf.dispose(); } catch {} process.exit(0); };
@@ -193,93 +224,57 @@ process.on("SIGTERM", stop); process.on("SIGINT", stop);
 console.log("vhub worker on", port);
 '''
 
-FAKE_VUPLOAD_JS = r'''
-// Stand-in for the vUpload Worker contract (port/VUPLOAD.md), reached only through the VUPLOAD
-// service binding. Files and control flags live in the shared D1 so checks can inspect stored bytes.
-const json = (status, value) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
-const err = (status, code, message) => json(status, { error: { code, message } });
-const nowIso = () => new Date().toISOString();
-const OWNER_RE = /^[A-Za-z0-9:._@-]{1,200}$/;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-async function ctl(db, k) { const r = await db.prepare("SELECT v FROM _fake_vupload_control WHERE k = ?").bind(k).first(); return r ? r.v : ""; }
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    const db = env.DB;
-    const p = url.pathname;
-    if (p === "/healthz") return json(200, { status: "ok" });
-    if (p.startsWith("/v1/") && !(request.headers.get("authorization") || "").startsWith("Bearer ")) return err(401, "unauthorized", "missing app key");
-    const fail = await ctl(db, "fail"); // complete | quota | put | create | delete | all
-    if (fail === "all") return err(500, "internal", "fake vupload down");
-    let body = null;
-    if (request.method === "POST") { try { body = await request.json(); } catch { body = null; } }
-    if (request.method === "POST" && p === "/v1/uploads") {
-      if (fail === "create") return err(503, "internal", "fake create failed");
-      const { owner, filename, content_type, size } = body || {};
-      if (!owner || !OWNER_RE.test(owner)) return err(400, "invalid_request", "invalid owner");
-      if (typeof filename !== "string" || !filename) return err(400, "invalid_request", "invalid filename");
-      if (!Number.isInteger(size) || size < 0) return err(400, "invalid_request", "invalid size");
-      if (content_type !== "image/webp") return err(415, "unsupported_type", "content type not allowed");
-      if (fail === "quota") return err(409, "quota_exceeded", "owner quota exceeded");
-      if (size > 5 * 1024 * 1024) return err(413, "file_too_large", "file too large");
-      const id = crypto.randomUUID();
-      const created = nowIso();
-      const upload_url = `https://vupload.internal/_put/${id}`;
-      await db.prepare("INSERT INTO _fake_vupload_files (id, owner, filename, content_type, size, status, upload_url, created_at) VALUES (?,?,?,?,?,?,?,?)").bind(id, owner, filename, content_type, size, "pending", upload_url, created).run();
-      return json(201, { file: { id, owner, filename, content_type, size, status: "pending", created_at: created, completed_at: null }, upload_url, upload_method: "PUT", upload_headers: { "Content-Type": content_type }, expires_at: new Date(Date.now() + 900000).toISOString() });
-    }
-    let m = /^\/_put\/([^/]+)$/.exec(p);
-    if (m && request.method === "PUT") {
-      if (fail === "put") return new Response("refused", { status: 403 });
-      const row = await db.prepare("SELECT * FROM _fake_vupload_files WHERE id = ? AND status = 'pending'").bind(m[1]).first();
-      if (!row) return new Response("not found", { status: 404 });
-      const bytes = new Uint8Array(await request.arrayBuffer());
-      const ct = (request.headers.get("content-type") || "").toLowerCase();
-      if (ct !== row.content_type || bytes.length !== row.size) return new Response("refused", { status: 403 });
-      await db.prepare("UPDATE _fake_vupload_files SET body = ? WHERE id = ?").bind(bytes, m[1]).run();
-      return new Response(null, { status: 200 });
-    }
-    m = /^\/v1\/files\/([^/]+)\/complete$/.exec(p);
-    if (m && request.method === "POST") {
-      const row = await db.prepare("SELECT * FROM _fake_vupload_files WHERE id = ?").bind(m[1]).first();
-      if (!row) return err(404, "not_found", "no such file");
-      if (row.status === "ready") return json(200, { file: { id: row.id, owner: row.owner, filename: row.filename, content_type: row.content_type, size: row.size, status: "ready", created_at: row.created_at, completed_at: row.completed_at } });
-      if (fail === "complete") return err(500, "internal", "fake complete failed");
-      if (!row.body) return err(409, "upload_missing", "nothing has been uploaded to this file yet");
-      const b = new Uint8Array(row.body);
-      if (!(b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50)) return err(422, "upload_rejected", "the upload was deleted: not webp");
-      const done = nowIso();
-      await db.prepare("UPDATE _fake_vupload_files SET status = 'ready', completed_at = ? WHERE id = ?").bind(done, m[1]).run();
-      return json(200, { file: { id: row.id, owner: row.owner, filename: row.filename, content_type: row.content_type, size: row.size, status: "ready", created_at: row.created_at, completed_at: done } });
-    }
-    m = /^\/v1\/files\/([^/]+)\/url$/.exec(p);
-    if (m && request.method === "GET") {
-      const row = await db.prepare("SELECT * FROM _fake_vupload_files WHERE id = ? AND deleted = 0").bind(m[1]).first();
-      if (!row) return err(404, "not_found", "no such file");
-      if (row.status !== "ready") return err(409, "not_ready", "file is not ready");
-      return json(200, { url: `https://vupload.internal/_get/${row.id}`, disposition: "inline", expires_at: new Date(Date.now() + 300000).toISOString() });
-    }
-    m = /^\/_get\/([^/]+)$/.exec(p);
-    if (m && request.method === "GET") {
-      if (fail === "download") return new Response("down", { status: 500 });
-      const row = await db.prepare("SELECT body FROM _fake_vupload_files WHERE id = ? AND status = 'ready' AND deleted = 0").bind(m[1]).first();
-      if (!row || !row.body) return new Response("not found", { status: 404 });
-      const b = new Uint8Array(row.body);
-      return new Response(b, { status: 200, headers: { "content-type": "image/webp", "content-length": String(b.length) } });
-    }
-    m = /^\/v1\/files\/([^/]+)$/.exec(p);
-    if (m && request.method === "DELETE") {
-      if (fail === "delete") return err(500, "internal", "fake delete failed");
-      const row = await db.prepare("SELECT id FROM _fake_vupload_files WHERE id = ? AND deleted = 0").bind(m[1]).first();
-      if (!row) return err(404, "not_found", "no such file");
-      await db.prepare("UPDATE _fake_vupload_files SET deleted = 1, body = NULL WHERE id = ?").bind(m[1]).run();
-      return new Response(null, { status: 204 });
-    }
-    return err(404, "not_found", "no such endpoint");
-  },
-};
-'''
+S3_ACCESS = "test-access"
+S3_SECRET = "test-secret"
+VUP_BUCKET = "crowdersoup-vupload"
 
+def _aws_enc(v): return urllib.parse.quote(str(v), safe="-_.~")
+
+def s3_request(server, method, key, data=b"", content_type=None, query=None):
+    """Signed request to Miniflare's local R2 S3 endpoint (same endpoint vUpload presigns)."""
+    query = query or {}
+    path = f"/cdn-cgi/local/r2/s3/{VUP_BUCKET}" + (("/" + urllib.parse.quote(key, safe="/-_.~")) if key is not None else "")
+    now = time.gmtime()
+    amz_date = time.strftime("%Y%m%dT%H%M%SZ", now); date = amz_date[:8]
+    ph = hashlib.sha256(data).hexdigest()
+    hdrs = {"host": f"127.0.0.1:{server.port}", "x-amz-content-sha256": ph, "x-amz-date": amz_date}
+    if content_type: hdrs["content-type"] = content_type
+    names = sorted(hdrs)
+    canon_headers = "".join(f"{k}:{hdrs[k].strip()}\n" for k in names)
+    pairs = sorted((_aws_enc(k), _aws_enc(v)) for k, v in query.items())
+    canon_query = "&".join(f"{k}={v}" for k, v in pairs)
+    signed = ";".join(names)
+    canon = "\n".join([method, path, canon_query, canon_headers, signed, ph])
+    scope = f"{date}/auto/s3/aws4_request"
+    sts = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canon.encode()).hexdigest()])
+    k = hmac.new(("AWS4" + S3_SECRET).encode(), date.encode(), hashlib.sha256).digest()
+    for part in ("auto", "s3", "aws4_request"):
+        k = hmac.new(k, part.encode(), hashlib.sha256).digest()
+    sig = hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()
+    h = dict(hdrs)
+    h["Authorization"] = f"AWS4-HMAC-SHA256 Credential={S3_ACCESS}/{scope}, SignedHeaders={signed}, Signature={sig}"
+    if method == "HEAD": h["Content-Length"] = "0"
+    target = path + (("?" + "&".join(f"{urllib.parse.quote(k, safe='-_.~')}={urllib.parse.quote(v, safe='-_.~')}" for k, v in pairs)) if canon_query else "")
+    c = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
+    c.request(method, target, body=data if method not in ("GET", "HEAD") else None, headers=h)
+    r = c.getresponse(); raw = r.read() if method != "HEAD" else b""; st = r.status; hs = r.getheaders(); c.close()
+    return R(st, hs, raw)
+
+def s3_get(server, key): return s3_request(server, "GET", key)
+def s3_head(server, key): return s3_request(server, "HEAD", key)
+def s3_list_keys(server, prefix=""):
+    q = {"list-type": "2"}
+    if prefix: q["prefix"] = prefix
+    r = s3_request(server, "GET", None, query=q)
+    if r.status != 200: return None
+    return [x.replace("&amp;", "&").replace("&lt;", "<") for x in re.findall(r"<Key>(.*?)</Key>", r.body)]
+
+def set_vup_fault(server, mode):
+    path = os.path.join(server.state, "vupfail")
+    if mode: open(path, "w").write(mode)
+    else:
+        try: os.unlink(path)
+        except FileNotFoundError: pass
 
 class Server:
     def __init__(self, port=8790, state=None, seed_sql="", fake_port=8795, main_origin=None, old_origin="http://hub.crowdersoup.com", migrations=None):
@@ -292,7 +287,7 @@ class Server:
         open(seed, "w").write(seed_sql)
         if migrations is None:
             migrations = sorted(os.path.basename(x) for x in glob.glob(os.path.join(ROOT, "migrations", "*.sql")))
-        cfg = {"port": port, "state": self.state, "mainOrigin": self.main, "oldOrigin": old_origin, "issuer": f"http://127.0.0.1:{port+1}", "fakePort": fake_port, "root": ROOT, "migrations": migrations, "seed": seed, "vupCode": FAKE_VUPLOAD_JS}
+        cfg = {"port": port, "state": self.state, "mainOrigin": self.main, "oldOrigin": old_origin, "issuer": f"http://127.0.0.1:{port+1}", "fakePort": fake_port, "root": ROOT, "migrations": migrations, "seed": seed, "vupRoot": os.path.join(CROWDER, "vUpload-blood", "worker"), "vupMig": os.path.join(CROWDER, "vUpload-blood", "worker", "migrations", "0001_vupload.sql"), "vupKey": "dev-vupload-key"}
         script = os.path.join(self.state, "serve.mjs")
         open(script, "w").write(SERVE_TEMPLATE.replace("__CFG__", json.dumps(cfg)))
         self.log = open(os.path.join(self.state, "worker.log"), "w")
