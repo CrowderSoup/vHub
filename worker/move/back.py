@@ -177,14 +177,16 @@ def execute_plan(pg, d1, plans, d1seq, oldseq):
                 pk_typ = spec["types"][pkcol]
                 cast = "::bigint" if pk_typ == "int" else ""
                 cur.execute(f'UPDATE "{t}" SET {sets} WHERE "{pkcol}" = %s{cast}', params + [int(pk) if pk_typ == "int" else pk])
-        for t in MOVE_ORDER:
-            for pk in plans[t]["insert"]: insert_or_update(t, pk, True)
-            for pk in plans[t]["update"]: insert_or_update(t, pk, False)
+        # Deletes first: a member removed and invited again has a new row with the same person, and
+        # one_membership_per_user allows only one of the two at a time.
         for t in reversed(MOVE_ORDER):
             spec = TABLE_SPECS[t]; pkcol = spec["pk"]; pk_typ = spec["types"][pkcol]
             cast = "::bigint" if pk_typ == "int" else ""
             for pk in plans[t]["delete"]:
                 cur.execute(f'DELETE FROM "{t}" WHERE "{pkcol}" = %s{cast}', [int(pk) if pk_typ == "int" else pk])
+        for t in MOVE_ORDER:
+            for pk in plans[t]["insert"]: insert_or_update(t, pk, True)
+            for pk in plans[t]["update"]: insert_or_update(t, pk, False)
         # Raise old sequences to at least the D1 sqlite_sequence floor and every row id present.
         for t in AUTO_TABLES:
             seq = oldseq[t]["name"]; old_floor = oldseq[t]["floor"]
