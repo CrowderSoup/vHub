@@ -1,0 +1,281 @@
+/// S3 iCalendar parsing: unfolded property lines, VEVENT fields, DTSTART/DTEND/DURATION,
+/// VALUE=DATE, UTC, TZID (IANA table from sky_time), floating/unknown zones (household tz),
+/// EXDATE/RDATE/RECURRENCE-ID. Recurrence expansion is in cal_recur.blood.
+namespace vhub
+
+pub struct RawEvent {
+    pub uid: str = ""
+    pub summary: str = ""
+    pub cancelled: bool = false
+    pub start_days: i64 = 0 // local civil date days for DTSTART
+    pub start_h: i64 = 0
+    pub start_m: i64 = 0
+    pub start_s: i64 = 0
+    pub all_day: bool = false
+    pub tz_name: str = "" // IANA effective zone; "UTC" or household zone for floating/unknown
+    pub start_epoch: i64 = 0
+    pub duration_sec: i64 = 0
+    pub duration_days: i64 = 1
+    pub rrule: str = ""
+    pub ex_dates: Vec<i64> = [] // all-day excluded date days
+    pub ex_epochs: Vec<i64> = [] // timed excluded start epochs
+    pub rdates: Vec<i64> = [] // timed extra start epochs (all-day uses rdate_days)
+    pub rdate_days: Vec<i64> = [] // all-day extra date days
+    pub rec_id_all_day: bool = false
+    pub rec_id_day: i64 = 0
+    pub rec_id_epoch: i64 = 0
+    pub has_rec_id: bool = false
+}
+
+fn cal_find2(s: str, needle: str) -> Option<u64> {
+    if needle.len() == 0 { return .Some(0) }
+    if needle.len() > s.len() { return .None }
+    for i in 0..s.len() - needle.len() + 1 {
+        let mut_ok: bool = true
+        for j in 0..needle.len() { if s.byte(i + j) != needle.byte(j) { mut_ok = false; break } }
+        if mut_ok { return .Some(i) }
+    }
+    .None
+}
+
+fn cal_upper(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 'a' && c <= 'z' { out.push_scalar((c - 32).to_u32()) } else { out.push_scalar(c.to_u32()) }
+    }
+    out
+}
+
+fn parse_uint(s: str) -> i64 {
+    let v: i64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return -1 }
+        v = v * 10 + (c - '0').to_i64()
+    }
+    v
+}
+
+/// Unfolds iCalendar lines (CRLF/LF) with continuation lines starting by space/tab.
+pub fn ics_lines(data: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let cur: str = ""
+    let i: u64 = 0
+    let n: u64 = data.len()
+    while i < n {
+        let start = i
+        while i < n && data.byte(i) != '\n' && data.byte(i) != '\r' { i += 1 }
+        let raw = data[start..i].clone()
+        if i < n && data.byte(i) == '\r' { i += 1 }
+        if i < n && data.byte(i) == '\n' { i += 1 }
+        if raw.len() > 0 && (raw.byte(0) == ' ' || raw.byte(0) == '\t') {
+            if cur.len() > 0 { cur.push(raw[1..raw.len()].clone()) }
+            else { cur.push(raw[1..raw.len()].clone()) }
+        } else {
+            if cur.len() > 0 { lines.push(cur.clone()); cur = "" }
+            cur = raw
+        }
+    }
+    if cur.len() > 0 { lines.push(cur.clone()) }
+    lines
+}
+
+fn ics_unescape(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' && i + 1 < s.len() {
+            let d = s.byte(i + 1)
+            if d == 'n' || d == 'N' { out.push("\n"); i += 2; continue }
+            if d == ',' || d == ';' || d == '\\' { out.push_scalar(d.to_u32()); i += 2; continue }
+        }
+        out.push_scalar(c.to_u32())
+        i += 1
+    }
+    out
+}
+
+fn param_value(param_text: str, key: str) -> Option<str> {
+    let text = param_text.clone()
+    if text.len() == 0 { return .None }
+    let parts: Vec<str> = []
+    let cur = ""
+    for p in text.split(";") { if p.len() > 0 { parts.push(p.clone()) } }
+    for p in parts {
+        let .Some(eq) = cal_find2(p.clone(), "=") else { continue }
+        let k = cal_upper(vsuite.trim(p[0..eq].clone()))
+        if k == cal_upper(key.clone()) {
+            let mut_val = vsuite.trim(p[eq + 1..p.len()].clone())
+            if mut_val.len() >= 2 && mut_val.byte(0) == '"' && mut_val.byte(mut_val.len() - 1) == '"' {
+                return .Some(mut_val[1..mut_val.len() - 1].clone())
+            }
+            return .Some(mut_val)
+        }
+    }
+    .None
+}
+
+pub struct ParsedTime {
+    pub epoch: i64 = 0
+    pub all_day: bool = false
+    pub days: i64 = 0
+    pub hour: i64 = 0
+    pub minute: i64 = 0
+    pub second: i64 = 0
+    pub tz_name: str = ""
+}
+
+fn compact_date(text: str) -> Option<(i64, i64, i64)> {
+    if text.len() != 8 { return .None }
+    let y = parse_uint(text[0..4].clone())
+    let mo = parse_uint(text[4..6].clone())
+    let d = parse_uint(text[6..8].clone())
+    if y < 1 || mo < 1 || mo > 12 || d < 1 || d > 31 { return .None }
+    let date = try { std.time.date(y.to_i32(), std.time.Month(mo.to_u8()), std.time.Day(d.to_u8()))? } catch { std.Malformed { .. } => return .None }
+    .Some((std.time.days_from_civil(date), mo, d))
+}
+
+fn parse_ics_time(value: str, params: str, household_tz: str) -> Option<ParsedTime> {
+    let v = vsuite.trim(value)
+    if v.len() == 0 { return .None }
+    let is_date_param = param_value(params.clone(), "VALUE") is .Some("DATE")
+    if is_date_param || (v.len() == 8 && cal_find2(v.clone(), "T") is .None) {
+        let .Some((days, _m, _d)) = compact_date(v) else { return .None }
+        let d = std.time.civil_from_days(days)
+        let epoch = local_epoch_sec(d, 0, 0, 0, household_tz.clone())
+        return .Some(ParsedTime { epoch, all_day: true, days, hour: 0, minute: 0, second: 0, tz_name: "DATE" })
+    }
+    let .Some(ti) = cal_find2(v.clone(), "T") else { return .None }
+    let dpart = v[0..ti].clone()
+    let tpart = v[ti + 1..v.len()].clone()
+    let .Some((days, _m, _d)) = compact_date(dpart) else { return .None }
+    if tpart.len() < 6 { return .None }
+    let h = parse_uint(tpart[0..2].clone())
+    let mi = parse_uint(tpart[2..4].clone())
+    let sec = parse_uint(tpart[4..6].clone())
+    if h < 0 || h > 23 || mi < 0 || mi > 59 || sec < 0 || sec > 60 { return .None }
+    let is_utc = tpart.len() >= 7 && (tpart.byte(tpart.len() - 1) == 'Z' || tpart.byte(tpart.len() - 1) == 'z')
+    let mut_tz = household_tz.clone()
+    let mut_epoch: i64 = 0
+    if is_utc {
+        mut_tz = "UTC"
+        mut_epoch = days * 86400 + h * 3600 + mi * 60 + sec
+    } else {
+        if param_value(params, "TZID") is .Some(tzid) {
+            let clean = vsuite.trim(tzid)
+            if tz_rule(clean.clone()) is .Some(_) { mut_tz = clean }
+        }
+        let d = std.time.civil_from_days(days)
+        mut_epoch = local_epoch_sec(d, h, mi, sec, mut_tz.clone())
+    }
+    .Some(ParsedTime { epoch: mut_epoch, all_day: false, days, hour: h, minute: mi, second: sec, tz_name: mut_tz })
+}
+
+fn parse_duration_sec(text: str) -> (i64, i64) {
+    // Returns (seconds, days); supports P[nW][nD][T[nH][nM][nS]].
+    let t = vsuite.trim(text)
+    if !t.starts_with("P") { return (0, 0) }
+    let mut_in_time = false
+    let mut_sec: i64 = 0
+    let mut_days: i64 = 0
+    let mut_num: i64 = 0
+    let mut_has = false
+    for i in 1..t.len() {
+        let c = t.byte(i)
+        if c == 'T' { mut_in_time = true; continue }
+        if c >= '0' && c <= '9' { mut_num = mut_num * 10 + (c - '0').to_i64(); mut_has = true; continue }
+        if c == '-' { return (0, 0) }
+        if mut_has {
+            if !mut_in_time && (c == 'W' || c == 'w') { mut_days += mut_num * 7 }
+            else if !mut_in_time && (c == 'D' || c == 'd') { mut_days += mut_num }
+            else if c == 'H' || c == 'h' { mut_sec += mut_num * 3600 }
+            else if c == 'M' || c == 'm' { mut_sec += mut_num * 60 }
+            else if c == 'S' || c == 's' { mut_sec += mut_num }
+            mut_num = 0; mut_has = false
+        }
+    }
+    (mut_sec + mut_days * 86400, mut_days)
+}
+
+fn add_ex_date(mut ev: RawEvent, value: str, params: str, household_tz: str) {
+    for part in value.split(",") {
+        if part.len() == 0 { continue }
+        let pt = parse_ics_time(part.clone(), params.clone(), household_tz.clone())
+        if pt is .Some(t) {
+            if t.all_day { ev.ex_dates.push(t.days) } else { ev.ex_epochs.push(t.epoch) }
+        }
+    }
+}
+
+/// Parses ICS text into raw VEVENTs (dates resolved in the household's timezone for floating and
+/// all-day times). Malformed/empty data yields no events; caller decides errors.
+pub fn cal_parse_raw(data: str, household_tz: str) -> Vec<RawEvent> {
+    let out: Vec<RawEvent> = []
+    let mut_in = false
+    let ev: RawEvent = RawEvent {}
+    let mut_seen = false
+    let lines = ics_lines(data)
+    for line in lines {
+        let up = cal_upper(vsuite.trim(line.clone()))
+        if up == "BEGIN:VEVENT" {
+            mut_in = true; ev = RawEvent {}; mut_seen = false; continue
+        }
+        if up == "END:VEVENT" {
+            if mut_in && mut_seen { out.push(ev.clone()) }
+            mut_in = false; continue
+        }
+        if !mut_in { continue }
+        let .Some(colon) = cal_find2(line.clone(), ":") else { continue }
+        let left = line[0..colon].clone()
+        let value = line[colon + 1..line.len()].clone()
+        let mut_name = cal_upper(vsuite.trim(left.clone()))
+        let mut_params: str = ""
+        if cal_find2(left.clone(), ";") is .Some(semi) {
+            mut_name = cal_upper(vsuite.trim(left[0..semi].clone()))
+            mut_params = left[semi + 1..left.len()].clone()
+        }
+        if mut_name == "DTSTART" {
+            if parse_ics_time(value, mut_params.clone(), household_tz.clone()) is .Some(pt) {
+                ev.start_epoch = pt.epoch; ev.all_day = pt.all_day; ev.start_days = pt.days
+                ev.start_h = pt.hour; ev.start_m = pt.minute; ev.start_s = pt.second
+                ev.tz_name = pt.tz_name; mut_seen = true
+            }
+        } else if mut_name == "DTEND" {
+            if parse_ics_time(value, mut_params.clone(), household_tz.clone()) is .Some(pt) {
+                if ev.all_day { ev.duration_days = if pt.days > ev.start_days { pt.days - ev.start_days } else { 1 } }
+                else {
+                    let d = pt.epoch - ev.start_epoch
+                    if d >= 0 { ev.duration_sec = d }
+                }
+            }
+        } else if mut_name == "DURATION" {
+            let (sec, days) = parse_duration_sec(value)
+            if ev.all_day { ev.duration_days = if days > 0 { days } else { 1 } } else { ev.duration_sec = sec }
+        } else if mut_name == "EXDATE" {
+            add_ex_date(mut ev, value, mut_params, household_tz.clone())
+        } else if mut_name == "RDATE" {
+            for part in value.split(",") {
+                let pt = parse_ics_time(part.clone(), mut_params.clone(), household_tz.clone())
+                if pt is .Some(t) {
+                    if t.all_day { ev.rdate_days.push(t.days) } else { ev.rdates.push(t.epoch) }
+                }
+            }
+        } else if mut_name == "RECURRENCE-ID" {
+            if parse_ics_time(value, mut_params.clone(), household_tz.clone()) is .Some(pt) {
+                ev.has_rec_id = true; ev.rec_id_all_day = pt.all_day
+                ev.rec_id_day = pt.days; ev.rec_id_epoch = pt.epoch
+            }
+        } else if mut_name == "UID" {
+            ev.uid = vsuite.trim(value); mut_seen = true
+        } else if mut_name == "SUMMARY" {
+            ev.summary = ics_unescape(vsuite.trim(value))
+        } else if mut_name == "STATUS" {
+            ev.cancelled = cal_upper(vsuite.trim(value)) == "CANCELLED"
+        } else if mut_name == "RRULE" {
+            ev.rrule = vsuite.trim(value)
+        }
+    }
+    out
+}

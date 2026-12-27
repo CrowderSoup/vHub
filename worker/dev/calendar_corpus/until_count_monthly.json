@@ -1,0 +1,91 @@
+{
+ "tz": "America/Denver",
+ "start": 1767250800,
+ "end": 1798700400,
+ "events": [
+  [
+   "Daily count",
+   1767625200,
+   1767627900,
+   false
+  ],
+  [
+   "Daily count",
+   1767711600,
+   1767714300,
+   false
+  ],
+  [
+   "Weekly until",
+   1767744000,
+   1767747600,
+   false
+  ],
+  [
+   "Daily count",
+   1767798000,
+   1767800700,
+   false
+  ],
+  [
+   "Weekly until",
+   1768348800,
+   1768352400,
+   false
+  ],
+  [
+   "Fifteenth plus",
+   1768507200,
+   1768510800,
+   false
+  ],
+  [
+   "Month end",
+   1769875200,
+   1769878800,
+   false
+  ],
+  [
+   "Fifteenth plus",
+   1769976000,
+   1769979600,
+   false
+  ],
+  [
+   "Fifteenth plus",
+   1771185600,
+   1771189200,
+   false
+  ],
+  [
+   "Fifteenth plus",
+   1772395200,
+   1772398800,
+   false
+  ],
+  [
+   "Fifteenth plus",
+   1773601200,
+   1773604800,
+   false
+  ],
+  [
+   "Month end",
+   1774969200,
+   1774972800,
+   false
+  ],
+  [
+   "Month end",
+   1780239600,
+   1780243200,
+   false
+  ],
+  [
+   "Month end",
+   1785510000,
+   1785513600,
+   false
+  ]
+ ]
+}

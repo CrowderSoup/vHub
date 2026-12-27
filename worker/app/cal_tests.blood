@@ -1,0 +1,44 @@
+namespace vhub
+
+test "calendar URL rule: public https/http allowed, internal/private/obfuscated/userinfo refused" {
+    assert calendar_url_ok("https://example.com/cal.ics").is_some()
+    assert calendar_url_ok("http://example.com/cal.ics").is_some()
+    assert calendar_url_ok("webcal://example.com/cal.ics").is_some()
+    assert calendar_url_ok("https://vupload.internal/x").is_none()
+    assert calendar_url_ok("https://qr.internal/x").is_none()
+    assert calendar_url_ok("https://srcfetch.internal/x").is_none()
+    assert calendar_url_ok("https://printer.local/x").is_none()
+    assert calendar_url_ok("https://user:pass@example.com/x").is_none()
+    assert calendar_url_ok("https://127.0.0.1/x").is_none()
+    assert calendar_url_ok("https://2130706433/x").is_none()
+    assert calendar_url_ok("https://0x7f000001/x").is_none()
+    assert calendar_url_ok("https://0177.0.0.1/x").is_none()
+    assert calendar_url_ok("https://169.254.169.254/x").is_none()
+    assert calendar_url_ok("https://192.168.1.10/x").is_none()
+    assert calendar_url_ok("https://[::1]/x").is_none()
+    assert calendar_url_ok("https://[fe80::1]/x").is_none()
+    assert calendar_url_ok("https://[::ffff:127.0.0.1]/x").is_none()
+    assert calendar_url_ok("https://example.com:0/x").is_none()
+    assert calendar_url_ok("https://example.com:/x").is_none()
+}
+
+test "calendar redirect resolution keeps host or applies a checked relative path" {
+    assert resolve_redirect("https://example.com/a/b.ics", "https://other.example/c.ics") == .Some("https://other.example/c.ics")
+    assert resolve_redirect("https://example.com/a/b.ics", "/next.ics") == .Some("https://example.com/next.ics")
+    assert resolve_redirect("https://example.com/a/b.ics", "next.ics") == .Some("https://example.com/a/next.ics")
+    assert resolve_redirect("https://example.com/a/b.ics", "//cdn.example/x") == .Some("https://cdn.example/x")
+    assert resolve_redirect("https://example.com/a/b.ics", "") == .None
+}
+
+test "calendar RRULE parts and IPv4/IPv6 notation helpers" {
+    let r = parse_rrule("FREQ=WEEKLY;INTERVAL=2;COUNT=5;BYDAY=MO,WE;WKST=SU")
+    assert r.freq == "WEEKLY" && r.interval == 2 && r.count == 5 && r.byday.len() == 2 && r.wkst == "SU"
+    assert parse_ipv4("127.0.0.1") == .Some(0x7f000001u32)
+    assert parse_ipv4("2130706433") == .Some(0x7f000001u32)
+    assert parse_ipv4("0x7f000001") == .Some(0x7f000001u32)
+    assert ipv4_private(0x7f000001u32) && ipv4_private(0xa9fea9feu32)
+    assert !ipv4_private(0x08080808u32)
+    match ipv6_groups("::1") { .Some(g) => assert ipv6_private(g), .None => assert false }
+    match ipv6_groups("::ffff:127.0.0.1") { .Some(g) => assert ipv6_private(g), .None => assert false }
+    match ipv6_groups("2606:4700:4700::1111") { .Some(g) => assert !ipv6_private(g), .None => assert false }
+}

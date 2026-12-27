@@ -1,7 +1,73 @@
-/// Stub for S3 calendars; that slice replaces this file with its routes.
+/// S3 routes: dev-only parse/fetch probes (`/_dev/cal/*` when DEV=1); production calendar
+/// add/remove lives in S5 household, and agenda reads are used by S6/S10.
 namespace vhub
 
-pub fn cal_routes(c: Ctx) -> Option<artery.Response> fails { artery.BindingError } {
-    let _ = c
+fn cal_json(status: u16, body: str) -> artery.Response {
+    let res = artery.Response.text(status, body)
+    res.headers.set("content-type", "application/json")
+    res
+}
+
+fn cal_query_i64(c: Ctx, name: str, fallback: i64) -> i64 {
+    let raw = c.req.query(name) ?? ""
+    if raw.len() == 0 { return fallback }
+    (try std.num.parse_i64(raw.trim())).ok() ?? fallback
+}
+
+pub fn cal_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if !(c.path.starts_with("/_dev/cal/") && (artery.Vars.get("DEV") ?? "") == "1") { return .None }
+    if c.account is .None { return .Some(cal_json(401, "{\"error\":\"not signed in\"}")) }
+    if c.path == "/_dev/cal/parse" && c.method == "POST" {
+        let tz = c.req.query("tz") ?? "America/Denver"
+        let start = cal_query_i64(c.clone(), "start", 0)
+        let end = cal_query_i64(c.clone(), "end", start + 7 * 86400)
+        let data = c.req.text()
+        let events: Vec<CalEvent> = try { cal_events_between(data, start, end, tz)? } catch {
+            SourceError { message } => return .Some(cal_json(400, "{\"error\":${vsuite.quoted(message)}}")),
+        }
+        let parts: Vec<str> = []
+        for e in events {
+            let o = vsuite.Obj.new()
+            o.text("title", e.title)
+            o.int("start", e.start)
+            o.int("end", e.end)
+            o.bool("all_day", e.all_day)
+            parts.push(o.done())
+        }
+        return .Some(cal_json(200, "[${std.text.join(parts, ",")}]"))
+    }
+    if c.path == "/_dev/cal/url_ok" {
+        let url = c.req.query("url") ?? ""
+        let ok: bool = calendar_url_ok(url) is .Some(_)
+        let o = vsuite.Obj.new(); o.bool("ok", ok)
+        return .Some(cal_json(200, o.done()))
+    }
+    if c.path == "/_dev/cal/agenda" {
+        let hid = cal_query_i64(c.clone(), "household", 1)
+        let tz = c.req.query("tz") ?? "America/Denver"
+        let now = cal_query_i64(c.clone(), "now", c.now)
+        let days = cal_query_i64(c.clone(), "days", 2)
+        let cached_only = c.req.query("cached_only") is .Some(v) && v == "1"
+        let ag = try { agenda_for(hid, tz, now, days, cached_only)? } catch { artery.BindingError { .. } => return .Some(cal_json(500, "{\"error\":\"agenda failed\"}")) }
+        let days_parts: Vec<str> = []
+        for d in ag.days {
+            let ev_parts: Vec<str> = []
+            for e in d.events {
+                let eo = vsuite.Obj.new()
+                eo.text("title", e.title); eo.int("start", e.start); eo.int("end", e.end); eo.bool("all_day", e.all_day)
+                eo.text("color", e.color); eo.text("who", e.who); eo.bool("is_past", e.is_past)
+                ev_parts.push(eo.done())
+            }
+            let do = vsuite.Obj.new()
+            do.text("label", d.label); do.text("date", d.date); do.bool("is_today", d.is_today); do.bool("is_past", d.is_past)
+            do.raw("events", "[${std.text.join(ev_parts, ",")}]")
+            days_parts.push(do.done())
+        }
+        let o = vsuite.Obj.new()
+        o.bool("has_sources", ag.has_sources)
+        o.int("errors", ag.errors)
+        o.raw("days", "[${std.text.join(days_parts, ",")}]")
+        return .Some(cal_json(200, o.done()))
+    }
     .None
 }

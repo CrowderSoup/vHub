@@ -1,0 +1,288 @@
+/// S3 calendar cache and agenda: parsed events are cached per (url hash, tz) with Django's
+/// timings (fresh 10 min, failure backoff 2 min, keep old events 24 h, window today-7d..+8w),
+/// served stale while a refresh runs, and filtered/localised into Today/Tomorrow/week day
+/// Agenda structs for S6/S10.
+namespace vhub
+
+pub const CAL_FEED_TTL: i64 = 600
+pub const CAL_FAIL_TTL: i64 = 120
+pub const CAL_KEEP_TTL: i64 = 86400
+pub const CAL_WINDOW_BEFORE: i64 = 7
+pub const CAL_WINDOW_AFTER: i64 = 56
+pub const CAL_EVERYONE_COLOR: str = "#6E7A86"
+pub const CAL_MAX_EVENTS: i64 = 5000
+
+pub struct FeedUnavailable { pub why: str }
+
+pub struct AgendaEvent {
+    pub title: str = ""
+    pub start: i64 = 0
+    pub end: i64 = 0
+    pub all_day: bool = false
+    pub color: str = CAL_EVERYONE_COLOR
+    pub who: str = ""
+    pub is_past: bool = false
+}
+
+pub struct AgendaDay {
+    pub label: str = ""
+    pub date: str = ""
+    pub date_days: i64 = 0
+    pub events: Vec<AgendaEvent> = []
+    pub is_today: bool = false
+    pub is_past: bool = false
+}
+
+pub struct Agenda {
+    pub has_sources: bool = false
+    pub days: Vec<AgendaDay> = []
+    pub errors: i64 = 0
+}
+
+pub fn cal_weekday_label(days: i64) -> str {
+    let idx = floor_mod(days + 3, 7)
+    if idx == 0 { "Monday" } else if idx == 1 { "Tuesday" } else if idx == 2 { "Wednesday" }
+    else if idx == 3 { "Thursday" } else if idx == 4 { "Friday" } else if idx == 5 { "Saturday" } else { "Sunday" }
+}
+
+pub fn cal_weekday_short(days: i64) -> str {
+    let idx = floor_mod(days + 3, 7)
+    if idx == 0 { "Mon" } else if idx == 1 { "Tue" } else if idx == 2 { "Wed" }
+    else if idx == 3 { "Thu" } else if idx == 4 { "Fri" } else if idx == 5 { "Sat" } else { "Sun" }
+}
+
+pub fn cal_today_days(now: i64, tz: str) -> i64 {
+    let d = local_date(now, tz)
+    std.time.days_from_civil(d)
+}
+
+fn cal_cache_key(url: str, tz: str) -> str needs { artery.Crypto } fails { artery.BindingError } {
+    let h = vsuite.sha256_hex(std.bytes.of_str(url))?
+    "ics-events:${h}:${tz}"
+}
+
+fn cal_events_json(win_s: i64, win_e: i64, events: Vec<CalEvent>) -> str {
+    let parts: Vec<str> = []
+    for e in events {
+        let o = vsuite.Obj.new()
+        o.text("title", e.title)
+        o.int("start", e.start)
+        o.int("end", e.end)
+        o.bool("all_day", e.all_day)
+        parts.push(o.done())
+    }
+    let root = vsuite.Obj.new()
+    root.int("window_start", win_s)
+    root.int("window_end", win_e)
+    root.raw("events", "[${std.text.join(parts, ",")}]")
+    root.done()
+}
+
+fn parse_cached_events(text: str) -> Option<(i64, i64, Vec<CalEvent>)> {
+    let .Some(v) = vsuite.parsed(text) else { return .None }
+    let ws = vsuite.int_at(v.clone(), "window_start") ?? 0
+    let we = vsuite.int_at(v.clone(), "window_end") ?? 0
+    let .Some(items) = vsuite.list_at(v, "events") else { return .None }
+    let out: Vec<CalEvent> = []
+    for it in items {
+        out.push(CalEvent {
+            title: vsuite.text_at(it.clone(), "title") ?? "",
+            start: vsuite.int_at(it.clone(), "start") ?? 0,
+            end: vsuite.int_at(it.clone(), "end") ?? 0,
+            all_day: vsuite.is_true(it, "all_day"),
+        })
+    }
+    .Some((ws, we, out))
+}
+
+fn cal_entry_covers(win_s: i64, win_e: i64, start: i64, end: i64) -> bool {
+    win_s <= start && end <= win_e
+}
+
+fn cal_filter_events(events: Vec<CalEvent>, start: i64, end: i64) -> Vec<CalEvent> {
+    let out: Vec<CalEvent> = []
+    for e in events {
+        if e.start < end && e.end > start || (e.start == e.end && start <= e.start && e.start < end) {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+/// Refreshes one feed under the given lease token and updates the D1 cache. Returns true on a
+/// successful parse+store. A failure keeps old events until keep_until and backs off 2 min.
+fn cal_load_feed(key: str, token: str, url: str, tz: str, win_s: i64, win_e: i64, now: i64) -> bool needs { Db, artery.Fetch, artery.Crypto } fails { artery.BindingError } {
+    let fetched: Option<str> = try { .Some(cal_fetch_feed(url.clone())?) } catch {
+        SourceError { message } => .None,
+        artery.BindingError { .. } => .None,
+    }
+    if fetched is .Some(data) {
+        let parsed: Option<Vec<CalEvent>> = try { .Some(cal_events_between(data.clone(), win_s, win_e, tz.clone())?) } catch {
+            SourceError { message } => .None,
+        }
+        if parsed is .Some(events) {
+            let body = cal_events_json(win_s, win_e, events.clone())
+            let stored = stale_put_value(key, token, body, now + CAL_FEED_TTL, now + CAL_KEEP_TTL, now)?
+            let _ = stored
+            return true
+        }
+    }
+    let _ = stale_fail(key, token, now + CAL_FAIL_TTL, now)?
+    false
+}
+
+/// One source's events overlapping start..end; raises FeedUnavailable when the feed can't be
+/// had. cached_only never fetches/parses: it serves cached events (stale included) or nothing.
+pub fn cal_source_events(url: str, tz: str, start: i64, end: i64, cached_only: bool, now: i64) -> Vec<CalEvent> needs { Db, artery.Fetch, artery.Crypto } fails { artery.BindingError, FeedUnavailable } {
+    let key = cal_cache_key(url.clone(), tz.clone())?
+    let entry = stale_get(key.clone(), now)?
+    let mut_events: Option<Vec<CalEvent>> = .None
+    let mut_window: Option<(i64, i64)> = .None
+    let mut_failed_until: i64 = 0
+    let mut_fresh_until: i64 = 0
+    if entry is .Some(e) {
+        mut_failed_until = e.failed_until
+        mut_fresh_until = e.fresh_until
+        if e.present {
+            if parse_cached_events(e.value.clone()) is .Some((ws, we, evs)) {
+                mut_events = .Some(evs)
+                mut_window = .Some((ws, we))
+            }
+        }
+    }
+    let covers: bool = if mut_window is .Some((ws, we)) { cal_entry_covers(ws, we, start, end) } else { false }
+    if !covers {
+        if cached_only { return [] }
+        if entry is .Some(_) && now < mut_failed_until {
+            fail FeedUnavailable { why: "backoff" }
+        }
+        let token_opt = refresh_claim(key.clone(), now, CACHE_REFRESH_LEASE)?
+        if token_opt is .None {
+            // Someone else is refreshing: serve cached events if they cover, else unavailable.
+            if mut_events is .Some(evs) && covers { return cal_filter_events(evs, start, end) }
+            fail FeedUnavailable { why: "refreshing" }
+        }
+        let .Some(token) = token_opt else { fail FeedUnavailable { why: "refreshing" } }
+        let _ = cal_load_feed(key.clone(), token.clone(), url.clone(), tz.clone(), start - CAL_WINDOW_BEFORE * 86400, end + CAL_WINDOW_AFTER * 86400, now)?
+        let after = stale_get(key.clone(), now)?
+        if after is .Some(e) {
+            mut_failed_until = e.failed_until
+            mut_fresh_until = e.fresh_until
+            mut_events = .None
+            mut_window = .None
+            if e.present {
+                if parse_cached_events(e.value.clone()) is .Some((ws, we, evs)) {
+                    mut_events = .Some(evs)
+                    mut_window = .Some((ws, we))
+                }
+            }
+        }
+        let cov2: bool = if mut_window is .Some((ws, we)) { cal_entry_covers(ws, we, start, end) } else { false }
+        if !cov2 || mut_events is .None {
+            fail FeedUnavailable { why: "unavailable" }
+        }
+    } else if now >= mut_fresh_until && !cached_only {
+        // Stale-while-revalidate: refresh in this request but still serve the stale answer.
+        let token_opt = refresh_claim(key.clone(), now, CACHE_REFRESH_LEASE)?
+        if token_opt is .Some(token) {
+            if mut_window is .Some((ws, we)) {
+                let _ = cal_load_feed(key.clone(), token, url.clone(), tz.clone(), ws, we, now)?
+            }
+        }
+    }
+    if mut_events is .Some(evs) { return cal_filter_events(evs, start, end) }
+    fail FeedUnavailable { why: "unavailable" }
+}
+
+fn cal_day_start(days: i64, tz: str) -> i64 {
+    local_epoch_sec(std.time.civil_from_days(days), 0, 0, 0, tz)
+}
+
+fn agenda_sort_events(events: Vec<AgendaEvent>) -> Vec<AgendaEvent> {
+    let out = events.clone()
+    let n = out.len()
+    for i in 1..n {
+        let key = out[i].clone()
+        let mut_j: i64 = i.to_i64() - 1
+        while mut_j >= 0 {
+            let cur = out[mut_j.to_u64()].clone()
+            // all-day first (false before true), then start, then title
+            let key_all: bool = key.all_day
+            let cur_all: bool = cur.all_day
+            let before: bool = if key_all != cur_all { key_all }
+                else if key.start != cur.start { key.start < cur.start }
+                else { key.title < cur.title }
+            if !before { break }
+            out[mut_j.to_u64() + 1] = cur
+            mut_j -= 1
+        }
+        out[(mut_j + 1).to_u64()] = key
+    }
+    out
+}
+
+/// Days of agenda starting at start_date_days (default today in household tz). `days=2` for
+/// Today/Tomorrow home; 14 from Monday for week.
+pub fn agenda_for_range(household_id: i64, tz: str, now: i64, days: i64, start_date_days: Option<i64>, cached_only: bool) -> Agenda needs { Db, artery.Fetch, artery.Crypto } fails { artery.BindingError } {
+    let rows = Db.query("SELECT c.id, c.name, c.url, c.member_id, m.color AS m_color, m.display_name AS m_who FROM calendars_calendarsource c LEFT JOIN households_householdmember m ON m.id = c.member_id WHERE c.household_id = ? ORDER BY c.name, c.id", [vsuite.int(household_id)])?
+    let today = cal_today_days(now, tz.clone())
+    let first = start_date_days ?? today
+    let day_list: Vec<AgendaDay> = []
+    for i in 0..days {
+        let dd = first + i
+        let label: str = if dd == today { "Today" } else if dd == today + 1 { "Tomorrow" } else { cal_weekday_label(dd) }
+        day_list.push(AgendaDay { label, date: date_from_days(dd), date_days: dd, events: [], is_today: dd == today, is_past: dd < today })
+    }
+    let start_ep = cal_day_start(first, tz.clone())
+    let end_ep = cal_day_start(first + days, tz.clone())
+    let mut_errors: i64 = 0
+    for r in rows.clone() {
+        let url = r.text("url")
+        let color = if r.is_null("m_color") { CAL_EVERYONE_COLOR.clone() } else { r.text("m_color") }
+        let who = if r.is_null("m_who") { "" } else { r.text("m_who") }
+        let got: Result<Vec<CalEvent>, FeedUnavailable> = try {
+            .Ok(cal_source_events(url, tz.clone(), start_ep, end_ep, cached_only, now)?)
+        } catch {
+            FeedUnavailable { why } => .Err(FeedUnavailable { why }),
+            artery.BindingError { .. } => .Err(FeedUnavailable { why: "cache" }),
+        }
+        if got is .Err(_) { mut_errors += 1; continue }
+        let .Ok(found) = got else { continue }
+        for ev in found {
+            for i in 0..day_list.len() {
+                let dd = first + i.to_i64()
+                let ds = cal_day_start(dd, tz.clone())
+                let de = cal_day_start(dd + 1, tz.clone())
+                let on: bool = if ev.start < de && ev.end > ds { true }
+                    else if ev.start == ev.end { local_date_iso(ev.start, tz.clone()) == date_from_days(dd) }
+                    else { false }
+                if on {
+                    let past_now: bool = !ev.all_day && ev.end <= now
+                    day_list[i].events.push(AgendaEvent { title: ev.title.clone(), start: ev.start, end: ev.end, all_day: ev.all_day, color: color.clone(), who: who.clone(), is_past: past_now })
+                }
+            }
+        }
+    }
+    for i in 0..day_list.len() {
+        let is_past = day_list[i].is_past
+        let evs = day_list[i].events.clone()
+        if is_past { for j in 0..evs.len() { evs[j].is_past = true } }
+        let sorted = agenda_sort_events(evs)
+        day_list[i].events = sorted
+    }
+    Agenda { has_sources: rows.len() > 0, days: day_list, errors: mut_errors }
+}
+
+pub fn agenda_for(household_id: i64, tz: str, now: i64, days: i64, cached_only: bool) -> Agenda needs { Db, artery.Fetch, artery.Crypto } fails { artery.BindingError } {
+    agenda_for_range(household_id, tz, now, days, .None, cached_only)?
+}
+
+/// Drafts/publishes a calendar source row (used by S5 household ops and tests).
+pub fn cal_calendar_masked_url(url: str) -> str {
+    let .Some(at) = cal_find2(url.clone(), "://") else { return "…" }
+    let rest = url[at + 3..].clone()
+    let mut_end = rest.len()
+    if cal_find2(rest.clone(), "/") is .Some(i) { mut_end = i }
+    let host = rest[0..mut_end].clone()
+    "${host}/…"
+}
