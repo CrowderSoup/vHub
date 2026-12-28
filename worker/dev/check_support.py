@@ -93,20 +93,15 @@ const issuer = CFG.issuer, fakePort = CFG.fakePort;
 const root = CFG.root;
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 const limitSrc = `import worker, { HubLive } from "./${CFG.hold ? "hold_worker.js" : "worker.js"}"; export { HubLive };
-const checkParams = (n) => { if (n > 100) throw new Error("D1 query has " + n + " parameters; the limit is 100"); };
-const limitDb = (db) => new Proxy(db, { get: (t, k) => {
-  if (k === "prepare") return (q) => { const wrap = (s) => new Proxy(s, { get: (st, p) => {
-    if (p === "bind") return (...a) => { checkParams(a.length); return wrap(st.bind(...a)); };
-    const v = st[p]; return typeof v === "function" ? v.bind(st) : v;
-  } }); return wrap(t.prepare(q)); };
-  const v = t[k]; return typeof v === "function" ? v.bind(t) : v;
-} });
+import { wrapD1 } from "./d1_limits.js";
+const limitDb = (db) => wrapD1(db);
 const of = (env) => new Proxy(env, { get: (t, k) => k === "DB" ? limitDb(t.DB) : t[k] });
 export default { fetch: (req, env, ctx) => worker.fetch(req, of(env), ctx), scheduled: (e, env, ctx) => worker.scheduled(e, of(env), ctx) };`;
 const manifest = {
   mainModule: "db_limit.js",
   modules: {
     "db_limit.js": { type: "esm", contents: limitSrc },
+    "d1_limits.js": { type: "esm", contents: fs.readFileSync(path.join(root, "../../vSuite-blood/common/dev/d1_limits.mjs"), "utf8") },
     "worker.js": { type: "esm", contents: read("worker.js") },
     ...(CFG.hold ? { "hold_worker.js": { type: "esm", contents: read("dev/hold_worker.js") } } : {}),
     "env_check.js": { type: "esm", contents: read("env_check.js") },

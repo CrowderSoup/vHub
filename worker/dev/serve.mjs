@@ -46,32 +46,37 @@ if (configIssues.length) {
 	process.exit(1);
 }
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
+const sharedLimits = fs.readFileSync(path.join(root, "../../vSuite-blood/common/dev/d1_limits.mjs"), "utf8");
 // The simulator answers D1 calls in no time, and Cloudflare in tens of milliseconds. So with --d1-delay (also 0) they are
 // counted, answered that much later, and told at /__d1. Around the app, not in it.
 const d1Delay = opt("--d1-delay", "");
 const answerDelay = opt("--answer-delay", "0"); // the way from the laptop to Cloudflare and back, for each request
 // Always: R2 refuses an empty cursor when listing (error 10023, trial of 2026-12-28), and the simulator takes it.
 const asR2 = `const r2 = (b) => new Proxy(b, { get: (t, k) => k === "list" ? async (o) => { if (o?.cursor === "") throw new Error("list: Continuation token is not valid. (10023)"); return t.list(o); } : typeof t[k] === "function" ? t[k].bind(t) : t[k] });`;
-const limit = `const checkParams = (n) => { if (n > 100) throw new Error("D1 query has " + n + " parameters; the limit is 100"); };
-const limitDb = (db) => new Proxy(db, { get: (t, k) => {
-  if (k === "prepare") return (q) => { const wrap = (s) => new Proxy(s, { get: (st, p) => {
-    if (p === "bind") return (...a) => { checkParams(a.length); return wrap(st.bind(...a)); };
-    const v = st[p]; return typeof v === "function" ? v.bind(st) : v;
-  } }); return wrap(t.prepare(q)); };
-  const v = t[k]; return typeof v === "function" ? v.bind(t) : v;
-} });`;
+const limitImport = `import { wrapD1, checkD1Sql, checkD1Params, checkD1Rows } from "./d1_limits.js";`;
 const strict = `import app, { HubLive } from "./worker.js"; export { HubLive };
+${limitImport}
 ${asR2}
-${limit}
-const of = (env) => new Proxy(env, { get: (t, k) => k === "FILES" ? r2(t.FILES) : k === "DB" ? limitDb(t.DB) : t[k] });
+const of = (env) => new Proxy(env, { get: (t, k) => k === "FILES" ? r2(t.FILES) : k === "DB" ? wrapD1(t.DB) : t[k] });
 export default { fetch: (req, env, ctx) => app.fetch(req, of(env), ctx), scheduled: (e, env, ctx) => app.scheduled(e, of(env), ctx) };`;
 const counted = `import app, { HubLive } from "./worker.js"; export { HubLive };
+${limitImport}
 ${asR2}
-${limit}
 let calls = 0;
 const slow = (what) => async (...a) => { calls++; await new Promise((r) => setTimeout(r, ${Number(d1Delay)})); return what(...a); };
-const wrap = (s) => ({ raw_: s, bind: (...a) => { checkParams(a.length); return wrap(s.bind(...a)); }, run: slow((...a) => s.run(...a)), all: slow((...a) => s.all(...a)), first: slow((...a) => s.first(...a)), raw: slow((...a) => s.raw(...a)) });
-const of = (env) => new Proxy(env, { get: (t, k) => k === "FILES" ? r2(t.FILES) : k === "DB" ? { prepare: (q) => wrap(t.DB.prepare(q)), batch: slow((l) => t.DB.batch(l.map((s) => s.raw_))), exec: slow((q) => t.DB.exec(q)) } : t[k] });
+const wrap = (s, q) => { checkD1Sql(q); return {
+  raw_: s,
+  bind: (...a) => { checkD1Params(a); checkD1Sql(q, a); return wrap(s.bind(...a), q); },
+  run: slow(async (...a) => { checkD1Params(a); return s.run(...a); }),
+  all: slow(async (...a) => { checkD1Params(a); const r = await s.all(...a); checkD1Rows(r?.results ?? r); return r; }),
+  first: slow(async (...a) => { checkD1Params(a); const r = await s.first(...a); if (r) checkD1Rows(r); return r; }),
+  raw: slow(async (...a) => { const r = await s.raw(...a); if (Array.isArray(r)) { const first = a[0] && a[0].columnNames ? r.slice(1) : r; checkD1Rows(first); } return r; }),
+}; };
+const of = (env) => new Proxy(env, { get: (t, k) => k === "FILES" ? r2(t.FILES) : k === "DB" ? {
+  prepare: (q) => wrap(t.DB.prepare(q), q),
+  batch: slow(async (l) => { const out = await t.DB.batch(l.map((s) => s.raw_)); if (Array.isArray(out)) for (const item of out) if (item && Array.isArray(item.results)) checkD1Rows(item.results); return out; }),
+  exec: slow((q) => { checkD1Sql(q); return t.DB.exec(q); }),
+} : t[k] });
 export default {
 	async fetch(req, env, ctx) { if (new URL(req.url).pathname === "/__d1") { const n = calls; calls = 0; return Response.json(n); } if (new URL(req.url).pathname.startsWith("/_load")) await new Promise((r) => setTimeout(r, ${Number(answerDelay)})); return app.fetch(req, of(env), ctx); },
 	scheduled(e, env, ctx) { return app.scheduled(e, of(env), ctx); },
@@ -80,6 +85,7 @@ const manifest = {
 	mainModule: "as_cloudflare.js",
 	modules: {
 		"as_cloudflare.js": { type: "esm", contents: d1Delay ? counted : strict },
+		"d1_limits.js": { type: "esm", contents: sharedLimits },
 		"worker.js": { type: "esm", contents: read("worker.js") },
 		"env_check.js": { type: "esm", contents: read("env_check.js") },
 		"report.js": { type: "esm", contents: read("report.js") },
