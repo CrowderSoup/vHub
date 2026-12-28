@@ -836,6 +836,8 @@ fn end_reopen(c: Ctx) -> artery.Response needs { Db, artery.Fetch } fails { arte
 }
 
 fn end_back_page(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
+    let .Some(st) = end_state()? else { return end_error(409, "back_page is only available while closed") }
+    if st.status != "closed" { return end_error(409, "back_page is only available while closed; the new app is ${st.status}") }
     let v = end_body_json(c.clone())
     let kind = end_str_field(v.clone(), "kind")
     let offset = end_i64_field(v.clone(), "offset")
@@ -910,6 +912,8 @@ pub fn end_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, 
         }
         if c.method != "POST" { return .Some(end_error(405, "method not allowed")) }
         if c.path == "/_load/export_now" { return .Some(end_export_now(c.clone())?) }
+        // Once open, only status (above), export_now, close, reopen and back_page while closed
+        // are of use; each handler's own state check refuses begin/reset/step/finish/verify/open.
         if c.path == "/_load/begin" { return .Some(end_begin(c.clone())?) }
         if c.path == "/_load/reset" { return .Some(end_reset(c.clone())?) }
         if c.path == "/_load/step" { return .Some(end_step(c.clone())?) }

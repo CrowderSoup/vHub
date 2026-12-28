@@ -99,6 +99,10 @@ It asks the app for its nightly export now, waits until it is published (44 to 7
 It has to end with
 `export ok: vhub run=…`. `the export failed`: read why, and run it again; two never run together.
 
+Right after that, take the loader token away (as vPages does in its step 8): overwrite `LOADER_TOKEN` with a random value kept nowhere,
+`cd worker && openssl rand -hex 32 | npx cf secret put LOADER_TOKEN`, and remove `$HOME/.vhub-loader-token`. After opening, the loader
+calls that remain are only `status`, `export_now`, `close`, `reopen`, and `back_page` while closed; with the random token none of them are reachable by anyone.
+
 Then on the home server `"enabled": true` for `vhub` in `/etc/vsuite-backup/apps.json`, and the rest of "Switching an app on" in `vSuite-blood/common/backup/README.md`, until it says `vhub: ok` with that run
 and `backup ok`. vHub counts as backed up only when vUpload is on and proven too.
 
@@ -119,7 +123,9 @@ needs a new D1 and an empty bucket (`VHUB_D1_NAME`, `VHUB_D1_ID`, `VHUB_BUCKET`)
 
 ## Going back (after step 7, up to two weeks; the family waits throughout)
 
-Prepare the terminal as in step 2.
+Prepare the terminal as in step 2, with a fresh loader token: overwrite `LOADER_TOKEN` again (never reuse the one from before going back)
+with `openssl rand -hex 32`, put that value in `$HOME/.vhub-loader-token`, and deploy/save it with `npx cf secret put LOADER_TOKEN`. The
+programs read `$HOME/.vhub-loader-token`; the old token from step 2 is not kept. `back_page` is refused while the app is open and works only after step 1.
 
 1. **Close:** `.venv/bin/python worker/move/close.py $TO`. 503 for everybody, jobs and live updates stop, and the database itself refuses every write, also of a request that was under way.
 2. **vUpload first**, if it moved: `move/close.mjs`, then `move/back.mjs` in `vUpload-blood/worker` (`MOVE.md`), and start the old one. vHub only copies the rows of photos. Every app that uses vUpload goes back with it.

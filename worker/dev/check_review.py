@@ -138,6 +138,14 @@ try:
     r = tool("reset", "--run", "second")
     ok("M13: reset is refused once the app is open", r.returncode != 0 and "opened" in r.stderr and d1("SELECT status FROM vhub_move_state") == [{"status": "open"}], r.stderr[-300:])
 
+    # --- H2: after opening the loader keeps only the calls still needed; back_page waits for closed ---
+    r = api("/_load/back_page", {"kind": "expected", "offset": 0, "limit": 10})
+    ok("H2: back_page is refused while the app is open", r.status == 409 and "closed" in r.body and r.body and "opened_at" not in r.body, (r.status, r.body[:300]))
+    r = worker.request("GET", "/_load/status", headers={"x-loader-token": "loadtok"})
+    ok("H2: loader status still answers while open", r.status == 200 and '"status":"open"' in r.body, (r.status, r.body[:200]))
+    r = api("/_load/export_now", {"action": "state"})
+    ok("H2: loader export_now state still answers while open", r.status == 200, (r.status, r.body[:200]))
+
     # --- M5: someone draws on the kitchen screen ---
     screen = {"cookie": "vhub_device=legacy-pair-token-abc", "content-type": "application/x-www-form-urlencoded", "origin": worker.main, "sec-fetch-site": "same-origin"}
     page = worker.get("/hub/board/", headers={"cookie": screen["cookie"]})
@@ -168,6 +176,8 @@ try:
     r = tool("reset", "--run", "second")
     ok("M13: reset is refused while closed after use", r.returncode != 0 and "opened" in r.stderr, r.stderr[-300:])
     ok("M18: nothing changed", before == d1("SELECT (SELECT COUNT(*) FROM users_user) AS users, (SELECT COUNT(*) FROM boards_stroke) AS strokes, (SELECT status || run FROM vhub_move_state) AS state"))
+    r = api("/_load/back_page", {"kind": "expected", "offset": 0, "limit": 5})
+    ok("H2: back_page answers again once the app is closed", r.status == 200 and r.json.get("ok") is True, (r.status, r.body[:300]))
 
     # --- M5 and M10: the way back ---
     r = tool("back", "--apply")
