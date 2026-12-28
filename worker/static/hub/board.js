@@ -46,11 +46,14 @@
 
   // Outbox
 
-  const outbox = []; // { url, fields, status?, count?, onDone?, onReject? }
+  const outbox = []; // { url, fields, addId?, onDone?, onReject? }
+  const failedAdds = new Set();
   let sending = false;
+  let retryPending = false;
   let retryMs = 2000;
   let failures = 0;
-  const SAME_5XX_LIMIT = 3;
+  const SEVERAL_500 = 3;
+  const CHECK_500_AFTER_MS = 60000;
 
   const form = (fields) => {
     const body = new FormData();
@@ -59,20 +62,50 @@
     return body;
   };
 
-  const reject = async (job, resp) => {
-    const status = resp ? resp.status : 0;
-    let text = "";
-    if (resp) { try { text = await resp.text(); } catch (err) { /* fine */ } }
+  const retryLater = () => {
+    failures += 1;
+    if (failures === 3) say("The board isn't saving yet. It'll keep trying.");
+    retryPending = true;
+    setTimeout(() => {
+      retryPending = false;
+      return pump();
+    }, retryMs);
+    retryMs = Math.min(retryMs * 2, 30000);
+  };
+
+  const reject = async (job, status, text) => {
+    if (job.addId && status >= 400) failedAdds.add(job.addId);
     if (job.onReject) job.onReject(status, text);
     else say(status === 409 && text ? text : "That didn't save.");
   };
 
+  // A 500 that only one job gets might be a bad request the server choked on; only trust that
+  // when the server still answers something harmless at the same time.
+  const serverAnswers = async () => {
+    try {
+      const resp = await fetch("/healthz", { method: "GET", credentials: "same-origin" });
+      return !!(resp && resp.ok);
+    } catch (err) {
+      return false;
+    }
+  };
+
   const pump = async () => {
-    if (sending) return;
+    if (sending || retryPending) return;
     sending = true;
     try {
       while (outbox.length) {
         const job = outbox[0];
+        if (job.fields && typeof job.fields.ids === "string") {
+          const ids = job.fields.ids.split(",").filter(Boolean);
+          if (ids.some((id) => failedAdds.has(id))) {
+            // Its add was put aside; never send this later erase/undo for a stroke the server never took.
+            outbox.shift();
+            failures = 0;
+            retryMs = 2000;
+            continue;
+          }
+        }
         let resp = null;
         try {
           resp = await fetch(job.url, {
@@ -82,28 +115,28 @@
         } catch (err) {
           resp = null;
         }
-        if (!resp || resp.status >= 500) {
-          if (resp) {
-            // A hundred queued strokes must never wait forever behind one answer
-            // that keeps failing the same way. Different 5xx answers still retry.
-            if (job.lastStatus === resp.status) job.lastCount = (job.lastCount || 0) + 1;
-            else { job.lastStatus = resp.status; job.lastCount = 1; }
-          } else {
-            job.lastStatus = 0;
-            job.lastCount = 0;
+        if (!resp || (resp.status >= 500 && resp.status !== 500)) {
+          // Offline, closed for the move, overloaded or a gateway 5xx: not now. Keep everything
+          // in order and try again for as long as it takes, with the growing pause.
+          job.fail500Count = 0;
+          job.fail500Since = null;
+          retryLater();
+          return;
+        }
+        if (resp.status === 500) {
+          const now = Date.now();
+          if (job.fail500Since === null || job.fail500Since === undefined) job.fail500Since = now;
+          job.fail500Count = (job.fail500Count || 0) + 1;
+          if (job.fail500Count >= SEVERAL_500 && now - job.fail500Since >= CHECK_500_AFTER_MS) {
+            if (await serverAnswers()) {
+              outbox.shift();
+              failures = 0;
+              retryMs = 2000;
+              await reject(job, 500, await resp.text().catch(() => ""));
+              continue;
+            }
           }
-          if (resp && job.lastCount >= SAME_5XX_LIMIT) {
-            outbox.shift();
-            failures = 0;
-            retryMs = 2000;
-            await reject(job, resp);
-            continue;
-          }
-          // Offline or the server's having a moment: keep it and try again.
-          failures += 1;
-          if (failures === 3) say("The board isn't saving yet. It'll keep trying.");
-          setTimeout(pump, retryMs);
-          retryMs = Math.min(retryMs * 2, 30000);
+          retryLater();
           return;
         }
         outbox.shift();
@@ -112,7 +145,9 @@
         if (resp.ok) {
           if (job.onDone) job.onDone(resp);
         } else {
-          await reject(job, resp);
+          let text = "";
+          try { text = await resp.text(); } catch (err) { /* fine */ }
+          await reject(job, resp.status, text);
         }
       }
     } finally {
@@ -333,6 +368,7 @@
 
     const send = (s) => {
       enqueue(urls.add, { stroke: JSON.stringify({ id: s.id, p: s.p, c: s.c, w: s.w }) }, {
+        addId: s.id,
         onDone: async (resp) => {
           try { known.set(s.id, (await resp.json()).rev); } catch (err) { /* fine */ }
         },
