@@ -1,12 +1,12 @@
 """How long vHub is closed during a move, with a real family's size: 5 years by default (STROKES, PHOTOS), and D1 as slow as at
-Cloudflare (D1_MS, 35 by default; the trial of 2026-12-27 saw some tens). Counts D1 calls: they are the time, and the simulator
+Cloudflare (D1_MS, 35 by default; the trial of 2026-12-27 saw some tens) and the laptop as far away (LAPTOP_MS). Counts D1 calls: they are the time, and the simulator
 hides them. Also that verify names a missing, an extra and a changed row."""
 import glob, http.server, json, os, re, shutil, sqlite3, sys, tempfile, threading, time
 from pathlib import Path
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE); APP = os.path.dirname(ROOT); sys.path.insert(0, HERE)
 from local import Server
 from move_tools import run, seed_program, postgres_bin
-STROKES, PHOTOS, D1_MS = (int(os.environ.get(k, v)) for k, v in (("STROKES", 3000), ("PHOTOS", 300), ("D1_MS", 35)))
+STROKES, PHOTOS, D1_MS, LAPTOP_MS = (int(os.environ.get(k, v)) for k, v in (("STROKES", 3000), ("PHOTOS", 300), ("D1_MS", 35), ("LAPTOP_MS", 180)))
 PYTHON = os.path.join(APP, ".venv/bin/python"); PG, PORT = int(os.environ.get("VHUB_CLOSED_PG_PORT", 55453)), int(os.environ.get("VHUB_CLOSED_PORT", 8970))
 failed = []
 def ok(name, good, more=""):
@@ -36,7 +36,7 @@ try:
         UPDATE boards_board SET revision = 200000;
         SELECT setval('boards_stroke_id_seq', 200000), setval('photos_slideshowphoto_id_seq', 200000);"""
     r = run([f"{pb}/psql", "-h", work, "-p", str(PG), "-U", "postgres", "vhubtest", "-v", "ON_ERROR_STOP=1", "-c", more]); assert r.returncode == 0, r.stderr
-    worker = Server(port=PORT, state=f"{work}/state" if not os.makedirs(f"{work}/state") else "", loader_token="loadtok", vupload_fake=f"http://127.0.0.1:{fake.server_address[1]}", extra={"d1-delay": str(D1_MS)})
+    worker = Server(port=PORT, state=f"{work}/state" if not os.makedirs(f"{work}/state") else "", loader_token="loadtok", vupload_fake=f"http://127.0.0.1:{fake.server_address[1]}", extra={"d1-delay": str(D1_MS), "answer-delay": str(LAPTOP_MS)})
     Path(work, "map.json").write_text(json.dumps({"issuer": "https://id.example", "accounts": [{"account_id": 100, "sub": "a"}, {"account_id": 101, "sub": "b"}, {"account_id": 102, "unlinked": True}, {"account_id": 103, "unlinked": True}]}))
     took, asked = {}, {}
     def closed(name, *cmd):
@@ -45,7 +45,7 @@ try:
     r = closed("export", "--out", f"{work}/dump"); assert r.returncode == 0, r.stderr
     total = json.loads(Path(work, "dump/manifest.json").read_text()); total = sum(t["count"] for t in total["tables"])
     r = closed("load", *tool, "--mapping", f"{work}/map.json", "--no-verify"); assert r.returncode == 0, r.stdout + r.stderr
-    ok(f"loading {total} rows asks D1 at most 4 times for each step of 100 rows", asked["load"] <= total / 100 * 4 + 120, asked)
+    ok(f"loading {total} rows asks D1 at most 4 times for each step of 250 rows", asked["load"] <= total / 250 * 4 + 120, asked)
 
     db = sqlite3.connect(next(f for f in glob.glob(f"{work}/state/d1/**/*.sqlite", recursive=True) if "metadata" not in f), timeout=20, isolation_level=None)
     board = db.execute("SELECT revision, updated_at, id FROM boards_board").fetchone()

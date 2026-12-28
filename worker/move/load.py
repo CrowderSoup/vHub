@@ -60,7 +60,7 @@ def main():
     ap.add_argument("--resolve", default="", help="connect target host:port:ip while keeping the URL host/SNI")
     ap.add_argument("--database-url", default=os.environ.get("DATABASE_URL", ""), help="frozen old Postgres URL for the re-export before opening (or DATABASE_URL)")
     ap.add_argument("--confirm-old-fault", "--confirm-photo-fault", "--confirm-old-missing", dest="confirm_old_fault", action="append", default=[], help="confirm a known old photo fault by photo id or vUpload file id (may repeat/comma-separate)")
-    ap.add_argument("--batch", type=int, default=100)
+    ap.add_argument("--batch", type=int, default=250)
     ap.add_argument("--stop-after", type=int, default=0, help="stop after this many step calls (0 = all)")
     ap.add_argument("--verify", action="store_true", help="verify and open (default behavior)")
     ap.add_argument("--no-verify", action="store_true")

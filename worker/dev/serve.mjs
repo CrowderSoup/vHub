@@ -49,13 +49,14 @@ const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 // The simulator answers D1 calls in no time, and Cloudflare in tens of milliseconds. So with --d1-delay (also 0) they are
 // counted, answered that much later, and told at /__d1. Around the app, not in it.
 const d1Delay = opt("--d1-delay", "");
+const answerDelay = opt("--answer-delay", "0"); // the way from the laptop to Cloudflare and back, for each request
 const counted = `import app, { HubLive } from "./worker.js"; export { HubLive };
 let calls = 0;
 const slow = (what) => async (...a) => { calls++; await new Promise((r) => setTimeout(r, ${Number(d1Delay)})); return what(...a); };
 const wrap = (s) => ({ raw_: s, bind: (...a) => wrap(s.bind(...a)), run: slow((...a) => s.run(...a)), all: slow((...a) => s.all(...a)), first: slow((...a) => s.first(...a)), raw: slow((...a) => s.raw(...a)) });
 const of = (env) => ({ ...env, DB: { prepare: (q) => wrap(env.DB.prepare(q)), batch: slow((l) => env.DB.batch(l.map((s) => s.raw_))), exec: slow((q) => env.DB.exec(q)) } });
 export default {
-	fetch(req, env, ctx) { if (new URL(req.url).pathname === "/__d1") { const n = calls; calls = 0; return Response.json(n); } return app.fetch(req, of(env), ctx); },
+	async fetch(req, env, ctx) { if (new URL(req.url).pathname === "/__d1") { const n = calls; calls = 0; return Response.json(n); } if (new URL(req.url).pathname.startsWith("/_load")) await new Promise((r) => setTimeout(r, ${Number(answerDelay)})); return app.fetch(req, of(env), ctx); },
 	scheduled(e, env, ctx) { return app.scheduled(e, of(env), ctx); },
 };`;
 const manifest = {
