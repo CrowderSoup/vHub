@@ -9,6 +9,17 @@ import { openSse } from "./vendor/vsuite/js/sse.mjs";
 import { configProblems } from "./env_check.js";
 import { reportError } from "./report.js";
 
+async function askVupload(req, realFetch) {
+	if (envSingleton?.VUPLOAD && typeof envSingleton.VUPLOAD.fetch === "function") return envSingleton.VUPLOAD.fetch(req);
+	if (envSingleton?.DEV === "1" && envSingleton.VUPLOAD_FAKE_URL) {
+		const url = new URL(req.url), target = new URL(envSingleton.VUPLOAD_FAKE_URL);
+		target.pathname = url.pathname; target.search = url.search;
+		const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+		return realFetch(target.href, { method: req.method, headers: req.headers, body, redirect: "manual", signal: AbortSignal.timeout(10000) });
+	}
+	return new Response("vUpload is not bound\n", { status: 502, headers: { "content-type": "text/plain; charset=utf-8" } });
+}
+
 // Outbound fetch: common safe wrapper (no redirects, bounded time), plus two internal
 // addresses Blood's artery.Fetch can call:
 //   https://vupload.internal/<path>  -> env.VUPLOAD service binding (vUpload Worker)
@@ -119,16 +130,25 @@ const directFetch = installOutboundFetch({
 			const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#FFFFFF"/><path d="${d}" fill="#11161D"/></svg>`;
 			return new Response(svg, { headers: { "content-type": "image/svg+xml" } });
 		}
+		if (url.hostname === "vuploadmany.internal") {
+			// What vUpload knows of many files, ten at a time: one after another is most of the wait while opening after a move.
+			const ids = JSON.parse(typeof init.body === "string" ? init.body : await new Response(init.body ?? input.body).text());
+			const authorization = new Headers(init.headers ?? input.headers).get("authorization") ?? "";
+			const answers = new Array(ids.length);
+			let next = 0;
+			await Promise.all(Array.from({ length: 10 }, async () => {
+				while (next < ids.length) {
+					const i = next++;
+					try {
+						const res = await askVupload(new Request(`http://vupload/v1/files/${encodeURIComponent(ids[i])}`, { headers: { authorization, accept: "application/json" } }), realFetch);
+						answers[i] = { status: res.status, body: await res.text() };
+					} catch { answers[i] = { status: 0, body: "" }; }
+				}
+			}));
+			return Response.json(answers);
+		}
 		if (url.hostname === "vupload.internal") {
-			const req = typeof input === "string" || input instanceof URL ? new Request(`http://vupload${url.pathname}${url.search}`, init) : new Request(input, init);
-			if (envSingleton?.VUPLOAD && typeof envSingleton.VUPLOAD.fetch === "function") return envSingleton.VUPLOAD.fetch(req);
-			if (envSingleton?.DEV === "1" && envSingleton.VUPLOAD_FAKE_URL) {
-				const target = new URL(envSingleton.VUPLOAD_FAKE_URL);
-				target.pathname = url.pathname; target.search = url.search;
-				const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
-				return realFetch(target.href, { method: req.method, headers: req.headers, body, redirect: "manual", signal: AbortSignal.timeout(10000) });
-			}
-			return new Response("vUpload is not bound\n", { status: 502, headers: { "content-type": "text/plain; charset=utf-8" } });
+			return askVupload(typeof input === "string" || input instanceof URL ? new Request(`http://vupload${url.pathname}${url.search}`, init) : new Request(input, init), realFetch);
 		}
 		if (url.hostname === "images.internal") {
 			const body = init.body ? await new Response(init.body).arrayBuffer() : (typeof input === "string" || input instanceof URL ? new ArrayBuffer(0) : await input.arrayBuffer());

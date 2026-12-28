@@ -314,6 +314,12 @@ fn end_step(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch }
     let placeholders_parts: Vec<str> = []
     for _ in 0..cols.len() { placeholders_parts.push("?") }
     let placeholders = std.text.join(placeholders_parts, ", ")
+    let known: Vec<i64> = []
+    let links: Vec<artery.Row> = []
+    if table == "account_links" {
+        for u in Db.query("SELECT id FROM users_user", [])? { known.push(u.int("id")) }
+        links = Db.query("SELECT provider, uid, user_id FROM socialaccount_socialaccount", [])?
+    }
     for ri in 0..rows.len() {
         let .List { items } = rows[ri].clone() else { return end_error(400, "row ${ri} is not a list") }
         if items.len() != cols.len() { return end_error(400, "row ${ri} has wrong column count") }
@@ -324,12 +330,14 @@ fn end_step(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch }
             let sub = end_json_str(items[3].clone())
             let acct_id = end_json_i64(items[0].clone()) ?? 0
             if acct_id <= 0 { return end_error(400, "mapping row ${ri} has bad account_id") }
-            let acct_rows = Db.query("SELECT 1 AS y FROM users_user WHERE id = ?", [vsuite.text(pk_txt.clone())])?
-            if acct_rows.len() == 0 { return end_error(409, "mapping account ${pk_txt} does not exist") }
+            if !known.contains(acct_id) { return end_error(409, "mapping account ${pk_txt} does not exist") }
             if kind == "linked" {
                 if issuer.len() == 0 || sub.len() == 0 { return end_error(400, "linked mapping row ${ri} needs issuer and sub") }
-                let conflict = Db.query("SELECT 1 AS y FROM socialaccount_socialaccount WHERE provider = ? AND (uid = ? OR user_id = ?) AND NOT (uid = ? AND user_id = ?)", [vsuite.text(issuer.clone()), vsuite.text(sub.clone()), vsuite.int(acct_id), vsuite.text(sub.clone()), vsuite.int(acct_id)])?
-                if conflict.len() > 0 { return end_error(409, "mapping account ${pk_txt} conflicts with an existing Antigen link") }
+                let conflict = false
+                for l in links.clone() {
+                    if l.text("provider") == issuer && (l.text("uid") == sub) != (l.int("user_id") == acct_id) { conflict = true }
+                }
+                if conflict { return end_error(409, "mapping account ${pk_txt} conflicts with an existing Antigen link") }
                 stmts.push(DbStmt { sql: "INSERT INTO vhub_move_account_map (account_id, kind, issuer, sub, updated_at) VALUES (?, ?, ?, ?, ?)", params: [vsuite.text(pk_txt.clone()), vsuite.text(kind), vsuite.text(issuer), vsuite.text(sub), vsuite.text(now.clone())] })
             } else if kind == "unlinked" {
                 stmts.push(DbStmt { sql: "INSERT INTO vhub_move_account_map (account_id, kind, issuer, sub, updated_at) VALUES (?, 'unlinked', '', '', ?)", params: [vsuite.text(pk_txt.clone()), vsuite.text(now.clone())] })
@@ -456,12 +464,6 @@ fn end_finish(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch
     end_ok(o.done())
 }
 
-fn end_verify_fail(run: str, table: str, message: str, now: str) -> artery.Response needs { Db } fails { artery.BindingError } {
-    end_fail_state(run.clone(), "verify ${table}: ${message}", now)?
-    let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", message); o.text("table", table)
-    end_json(409, o.done())
-}
-
 fn end_verify(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
     let v = end_body_json(c.clone())
     let run = end_str_field(v.clone(), "run")
@@ -480,9 +482,6 @@ fn end_verify(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch
     let exp_count = if exp_count_rows.len() > 0 { exp_count_rows[0].int("n") } else { 0 }
     let act_rows = Db.query("SELECT COUNT(*) AS n FROM \"${actual}\"", [])?
     let act_count = if act_rows.len() > 0 { act_rows[0].int("n") } else { 0 }
-    if exp_count != act_count {
-        return end_verify_fail(run.clone(), table.clone(), "row count differs: D1 has ${act_count}, expected ${exp_count}", now)?
-    }
     if table == "account_links" {
         let missing_rows = Db.query("SELECT u.id FROM users_user u LEFT JOIN vhub_move_account_map m ON m.account_id = u.id WHERE m.account_id IS NULL ORDER BY u.id LIMIT 50", [])?
         if missing_rows.len() > 0 {
@@ -495,24 +494,21 @@ fn end_verify(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch
     }
     let cols = end_verify_cols(table.clone())
     let pk_col = end_pk_col(table.clone())
-    let cols_list = end_source_cols(table.clone()) ?? []
-    let mut_pk_idx: i64 = -1
-    for i in 0..cols_list.len() { if cols_list[i] == pk_col { mut_pk_idx = i.to_i64() } }
     let mut_offset: i64 = 0
     let changed: Vec<str> = []
     let extra: Vec<str> = []
     let mut_seen: i64 = 0
     while true {
-        let rows = Db.query("SELECT CAST(\"${pk_col}\" AS TEXT) AS __pk, json_array(${cols}) AS __j FROM \"${actual}\" ORDER BY \"${pk_col}\" LIMIT 200 OFFSET ${mut_offset}", [])?
+        // A call to D1 costs tens of milliseconds, so one for each page, never one for each row.
+        let rows = Db.query("SELECT CAST(a.\"${pk_col}\" AS TEXT) AS __pk, json_array(${cols}) AS __j, e.hash AS __hash FROM (SELECT * FROM \"${actual}\" ORDER BY \"${pk_col}\" LIMIT 200 OFFSET ${mut_offset}) a LEFT JOIN vhub_move_expected e ON e.table_name = ? AND e.pk_text = CAST(a.\"${pk_col}\" AS TEXT) ORDER BY a.\"${pk_col}\"", [vsuite.text(table.clone())])?
         if rows.len() == 0 { break }
         for r in rows.clone() {
             let pk = r.text("__pk")
             let j = r.text("__j")
             let hv = vsuite.sha256_hex(std.bytes.of_str(j))?
-            let exp = Db.query("SELECT hash FROM vhub_move_expected WHERE table_name = ? AND pk_text = ?", [vsuite.text(table.clone()), vsuite.text(pk.clone())])?
-            if exp.len() == 0 {
+            if r.is_null("__hash") {
                 if extra.len() < 20 { extra.push(pk.clone()) }
-            } else if exp[0].text("hash") != hv {
+            } else if r.text("__hash") != hv {
                 if changed.len() < 20 { changed.push(pk.clone()) }
             }
             mut_seen += 1
@@ -520,13 +516,17 @@ fn end_verify(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch
         mut_offset += rows.len().to_i64()
         if rows.len() < 200 { break }
     }
-    let _ = mut_pk_idx
-    if changed.len() > 0 || extra.len() > 0 || mut_seen != exp_count {
-        let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", "row content differs"); o.text("table", table.clone())
+    // The other direction: what was moved and isn't there.
+    let gone = Db.query("SELECT pk_text FROM vhub_move_expected WHERE table_name = ? AND pk_text NOT IN (SELECT CAST(\"${pk_col}\" AS TEXT) FROM \"${actual}\") ORDER BY pk_text LIMIT 20", [vsuite.text(table.clone())])?
+    if changed.len() > 0 || extra.len() > 0 || gone.len() > 0 || mut_seen != exp_count || act_count != exp_count {
+        let what = if act_count != exp_count { "row count differs: D1 has ${act_count}, expected ${exp_count}" } else { "row content differs" }
+        let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", what.clone()); o.text("table", table.clone())
+        let mp: Vec<str> = []; for x in gone { mp.push(vsuite.quoted(x.text("pk_text"))) }
+        o.raw("missing", "[${std.text.join(mp, ",")}]")
         let cp: Vec<str> = []; for x in changed.clone() { cp.push(vsuite.quoted(x)) }
         let ep: Vec<str> = []; for x in extra.clone() { ep.push(vsuite.quoted(x)) }
         o.raw("changed", "[${std.text.join(cp, ",")}]"); o.raw("extra", "[${std.text.join(ep, ",")}]")
-        end_fail_state(run.clone(), "verify ${table}: row content differs", now)?
+        end_fail_state(run.clone(), "verify ${table}: ${what}", now)?
         return end_json(409, o.done())
     }
     let mark: Vec<DbStmt> = [
@@ -555,6 +555,13 @@ fn end_verify(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch
 fn end_open_photos(confirmed: Vec<str>) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.Vars } fails { artery.BindingError } {
     let key = artery.Vars.get("VUPLOAD_APP_KEY") ?? "dev-vupload-key"
     let rows = Db.query("SELECT id, household_id, file_id FROM photos_slideshowphoto ORDER BY id", [])?
+    if rows.len() == 0 { return .None }
+    let ids: Vec<str> = []
+    for r in rows.clone() { ids.push(vsuite.quoted(r.text("file_id"))) }
+    let ask = artery.Request { method: "POST", url: "https://vuploadmany.internal/", body: std.bytes.of_str("[${std.text.join(ids, ",")}]") }
+    ask.headers.set("authorization", "Bearer ${key}")
+    let answers = vsuite.list_at(vsuite.parsed("{\"all\":${artery.Fetch.send(ask)?.text_body()}}") ?? std.json.Value.Null, "all") ?? []
+    if answers.len() != rows.len() { return .Some(end_error(409, "vUpload unreachable while checking photos")) }
     let parts: Vec<str> = []
     let mut_checked: i64 = 0
     let mut_confirmed: i64 = 0
@@ -563,21 +570,13 @@ fn end_open_photos(confirmed: Vec<str>) -> Option<artery.Response> needs { Db, a
         let hid = r.int("household_id")
         let fid = r.text("file_id")
         let mut_reason: str = ""
-        let h = artery.Headers.new()
-        h.set("authorization", "Bearer ${key}")
-        h.set("accept", "application/json")
-        let got = try { artery.Fetch.send(artery.Request { method: "GET", url: "https://vupload.internal/v1/files/${fid}", headers: h, body: [] })? } catch {
-            artery.BindingError { reason } => {
-                if reason.contains("502") { let _ = reason }
-                return .Some(end_error(409, "vUpload unreachable while checking photos"))
-            }
-        }
-        let status: i64 = got.status.to_i64()
+        let got = answers[mut_checked.to_u64()].clone()
+        let status: i64 = vsuite.int_at(got.clone(), "status") ?? 0
+        if status == 0 { return .Some(end_error(409, "vUpload unreachable while checking photos")) }
         if status != 200 {
             mut_reason = "vUpload GET file answered HTTP ${status}"
         } else {
-            let body = got.text_body()
-            let parsed = vsuite.parsed(body) ?? std.json.Value.Null
+            let parsed = vsuite.parsed(vsuite.text_at(got, "body") ?? "") ?? std.json.Value.Null
             let mut_is_obj: bool = false
             if parsed is .Object { .. } { mut_is_obj = true }
             if !mut_is_obj {
