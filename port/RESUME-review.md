@@ -39,11 +39,12 @@ After the second trial (`vSuite-blood/trial/small2/REPORT.md`): R2 refuses an em
 
 | Finding | Commit | What changed |
 |---|---|---|
-| H1 | 6966893 | `board_store.blood`: delete/restore/check use `client_id IN (SELECT value FROM json_each(?))`, one bound JSON parameter for up to 500 ids; local test D1 rejects >100 bound parameters like D1 (`dev/serve.mjs`, `dev/check_support.py`); `dev/check_board.py` deletes and restores 500 ids; `static/hub/board.js` rejects 4xx and the same 5xx after three tries, rolls local state back and continues with later strokes; `dev/check_board_js.mjs` drives the outbox with fake fetch/timers |
+| H1 | 6966893 | `board_store.blood`: delete/restore/check use `client_id IN (SELECT value FROM json_each(?))`, one bound JSON parameter for up to 500 ids; local test D1 rejects >100 bound parameters like D1 (`dev/serve.mjs`, `dev/check_support.py`); `dev/check_board.py` deletes and restores 500 ids |
+| H1, outbox follow-up | eb31927 | `static/hub/board.js`: 503/502/504/429/52x/no connection keep everything in order with growing pause; only repeated 500 on one job after >=1 minute, with a healthy `/healthz` probe, is reported and put aside; a delete never goes before its add answered. `dev/check_board_js.mjs` fake clock: 5 min 503/500/no connection, one bad 500 between good jobs, add then erase |
 | H1, query audit | same commits / read | all four apps checked for queries whose bound parameter count grows with input: only `board_store.blood` did (fixed); vChat `Load_step`/`Ops_bind_row` parameters are fixed schema columns, vPages uses `json_each`, vUpload has fixed-parameter statements |
 | H2 | eaffbd3 | `end_back_page` answers only while `closed`; after opening only `status`, `export_now`, `close`, `reopen`, and `back_page` once closed are useful (other handlers refuse by state); `port/CUTOVER.md` overwrites/removes `LOADER_TOKEN` after step 6 and says to set a fresh one for going back; `dev/check_review.py` proves back_page refused open and allowed closed |
 
-On those commits: `dev/check_board.py` (all S7 checks) and `dev/check_board_js.mjs` pass; `dev/check_review.py` passes; `node tools/static.mjs && artery build --debug` succeeds.
+On those commits: `dev/check_board.py` (all S7 checks) and `dev/check_board_js.mjs` pass on eb31927; `dev/check_review.py` passes; `node tools/static.mjs && artery build --debug` succeeds.
 
 ## Open
 
