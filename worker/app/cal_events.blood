@@ -14,6 +14,20 @@ pub const CAL_MAX_EVENTS: i64 = 5000
 
 pub struct FeedUnavailable { pub why: str }
 
+struct CalOrder { pub key: str, pub id: i64, pub row: artery.Row }
+
+/// Calendar sources in Postgres `en_US.UTF-8` order of `name, id` (Django Meta ordering).
+pub fn cal_order_rows(rows: Vec<artery.Row>) -> Vec<artery.Row> {
+    let order: Vec<CalOrder> = []
+    for r in rows {
+        order.push(CalOrder { key: vsuite.en_us_key(r.text("name")), id: r.int("id"), row: r.clone().clone() })
+    }
+    order.sort_by { a, b => a.key.cmp(b.key).then(a.id.cmp(b.id)) }
+    let out: Vec<artery.Row> = []
+    for x in order { out.push(x.row.clone()) }
+    out
+}
+
 pub struct AgendaEvent {
     pub title: str = ""
     pub start: i64 = 0
@@ -224,7 +238,7 @@ fn agenda_sort_events(events: Vec<AgendaEvent>) -> Vec<AgendaEvent> {
 /// Days of agenda starting at start_date_days (default today in household tz). `days=2` for
 /// Today/Tomorrow home; 14 from Monday for week.
 pub fn agenda_for_range(household_id: i64, tz: str, now: i64, days: i64, start_date_days: Option<i64>, cached_only: bool) -> Agenda needs { Db, artery.Fetch, artery.Crypto } fails { artery.BindingError } {
-    let rows = Db.query("SELECT c.id, c.name, c.url, c.member_id, m.color AS m_color, m.display_name AS m_who FROM calendars_calendarsource c LEFT JOIN households_householdmember m ON m.id = c.member_id WHERE c.household_id = ? ORDER BY c.name, c.id", [vsuite.int(household_id)])?
+    let rows = cal_order_rows(Db.query("SELECT c.id, c.name, c.url, c.member_id, m.color AS m_color, m.display_name AS m_who FROM calendars_calendarsource c LEFT JOIN households_householdmember m ON m.id = c.member_id WHERE c.household_id = ?", [vsuite.int(household_id)])?)
     let today = cal_today_days(now, tz.clone())
     let first = start_date_days ?? today
     let day_list: Vec<AgendaDay> = []

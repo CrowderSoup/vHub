@@ -42,3 +42,18 @@ test "calendar RRULE parts and IPv4/IPv6 notation helpers" {
     match ipv6_groups("::ffff:127.0.0.1") { .Some(g) => assert ipv6_private(g), .None => assert false }
     match ipv6_groups("2606:4700:4700::1111") { .Some(g) => assert !ipv6_private(g), .None => assert false }
 }
+
+fn cal_test_row(id: i64, name: str) -> artery.Row {
+    artery.Row.of(["id", "name"], [vsuite.int(id), vsuite.text(name)])
+}
+
+test "calendar sources sort as PostgreSQL en_US.UTF-8 name, id" {
+    let rows: Vec<artery.Row> = []
+    let names: Vec<str> = ["Zebra", "apple", "Ábaco", "Apple", "alpha", "📚 Book List", "ABC", "ábc"]
+    for i in 0..names.len() { rows.push(cal_test_row((i + 1).to_i64(), names[i].clone())) }
+    let got: Vec<str> = []
+    for r in cal_order_rows(rows) { got.push(r.text("name")) }
+    assert got == ["Ábaco", "ABC", "ábc", "alpha", "apple", "Apple", "📚 Book List", "Zebra"]
+    let tied = cal_order_rows([cal_test_row(9, "Same"), cal_test_row(2, "Same")])
+    assert tied[0].int("id") == 2 && tied[1].int("id") == 9
+}

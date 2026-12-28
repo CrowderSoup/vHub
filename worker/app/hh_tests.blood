@@ -10,3 +10,18 @@ test "household helpers: role labels, expiry formatting, colour validation, ids 
     assert ids_json([2, 1, 2]) == "[1,2]" && ids_json([]) == "[]"
     assert hh_timesince("2026-11-25T11:00:00+00:00", 1795586400) == "0 minutes"
 }
+
+test "household calendar list uses en_US collation for mixed-case, emoji and accents" {
+    provide { artery.Testing, Db.Memory } {
+        let names: Vec<str> = ["Zebra", "apple", "Ábaco", "Apple", "alpha", "📚 Book List", "ABC", "ábc"]
+        let cols: Vec<str> = ["id", "name", "url", "member_id", "member_name", "member_color"]
+        let rows: Vec<artery.Row> = []
+        for i in 0..names.len() {
+            rows.push(artery.Row.of(cols, [vsuite.int((i + 1).to_i64()), vsuite.text(names[i].clone()), vsuite.text("https://example.com/a.ics"), vsuite.text(""), vsuite.text(""), vsuite.text("")]))
+        }
+        artery.D1Control.answer("SELECT c.id, c.name, c.url, c.member_id, COALESCE(m.display_name, '') AS member_name, COALESCE(m.color, '') AS member_color FROM calendars_calendarsource c LEFT JOIN households_householdmember m ON m.id = c.member_id WHERE c.household_id = ?", rows)
+        let got: Vec<str> = []
+        for c in hh_calendar_rows(1)? { got.push(c.name.clone()) }
+        assert got == ["Ábaco", "ABC", "ábc", "alpha", "apple", "Apple", "📚 Book List", "Zebra"]
+    }
+}
