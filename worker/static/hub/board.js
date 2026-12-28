@@ -98,12 +98,16 @@
         const job = outbox[0];
         if (job.fields && typeof job.fields.ids === "string") {
           const ids = job.fields.ids.split(",").filter(Boolean);
-          if (ids.some((id) => failedAdds.has(id))) {
-            // Its add was put aside; never send this later erase/undo for a stroke the server never took.
-            outbox.shift();
-            failures = 0;
-            retryMs = 2000;
-            continue;
+          const known = ids.filter((id) => !failedAdds.has(id));
+          if (known.length < ids.length) {
+            // Strokes the server never took: leave them out, but still erase the others.
+            if (!known.length) {
+              outbox.shift();
+              failures = 0;
+              retryMs = 2000;
+              continue;
+            }
+            job.fields.ids = known.join(",");
           }
         }
         let resp = null;
@@ -115,7 +119,7 @@
         } catch (err) {
           resp = null;
         }
-        if (!resp || (resp.status >= 500 && resp.status !== 500)) {
+        if (!resp || resp.status === 429 || resp.status > 500) {
           // Offline, closed for the move, overloaded or a gateway 5xx: not now. Keep everything
           // in order and try again for as long as it takes, with the growing pause.
           job.fail500Count = 0;
@@ -143,6 +147,7 @@
         failures = 0;
         retryMs = 2000;
         if (resp.ok) {
+          if (job.addId) failedAdds.delete(job.addId);
           if (job.onDone) job.onDone(resp);
         } else {
           let text = "";

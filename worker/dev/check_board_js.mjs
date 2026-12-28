@@ -227,4 +227,39 @@ const strokeId = (init) => {
   assert.deepEqual(recovered, ["net-0", "net-1", "net-2", "net-3", "net-4"]);
 }
 
+// 7. The other "not now" answers keep everything too, "too many requests" among them.
+for (const status of [429, 502, 504, 520]) {
+  let outage = true;
+  const done = [];
+  const rejects = [];
+  const h = harness(async () => (outage ? response(status, "not now") : response(200, '{"rev":1}')));
+  for (let i = 0; i < 3; i++) {
+    h.hook.enqueue("/add", { stroke: JSON.stringify({ id: `n${i}` }) }, { addId: `n${i}`, onDone: () => done.push(i), onReject: () => rejects.push(i) });
+  }
+  await h.settle();
+  await h.advance(5 * 60 * 1000);
+  assert.equal(h.hook.outbox.length, 3, `${status}: all still queued`);
+  outage = false;
+  await h.advance(60000);
+  assert.deepEqual(done, [0, 1, 2], `${status}: all saved in order`);
+  assert.equal(rejects.length, 0);
+}
+
+// 8. Erasing several strokes, one of which was never saved, still erases the others.
+{
+  const deletes = [];
+  const h = harness(async (url, init = {}) => {
+    if (url === "/healthz") return response(200, "ok");
+    if (url === "/add" && strokeId(init) === "never") return response(500, "bad stroke");
+    if (url === "/delete") deletes.push(strokeId(init));
+    return response(200, '{"rev":1}');
+  });
+  for (const id of ["a", "never", "b"]) h.hook.enqueue("/add", { stroke: JSON.stringify({ id }) }, { addId: id, onReject: () => {} });
+  h.hook.enqueue("/delete", { ids: "a,never,b" });
+  await h.settle();
+  await h.advance(120000);
+  assert.deepEqual(deletes, ["a,b"], "the saved strokes are erased");
+  assert.equal(h.hook.outbox.length, 0);
+}
+
 console.log("board.js outbox checks passed");
