@@ -9,7 +9,7 @@ import argparse, json, os, sys, urllib.error, urllib.request
 def call(url, key, op, body=None):
     payload = {"op": op, **(body or {})}
     data = json.dumps(payload).encode()
-    req = urllib.request.Request(url.rstrip("/") + "/_ops/action", data=data, method="POST")
+    req = urllib.request.Request(url.rstrip("/") + "/_ops/action", data=data, method="POST", headers={"user-agent": "vhub-ops/1"})  # Cloudflare refuses Python's own name (403, error 1010)
     req.add_header("x-ops-key", key)
     req.add_header("content-type", "application/json")
     try:

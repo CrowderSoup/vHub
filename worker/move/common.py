@@ -49,6 +49,7 @@ class Caller:
                 connect_host = rip
         host_header = host if port in (80, 443) and ((scheme == "https" and port == 443) or (scheme == "http" and port == 80)) else f"{host}:{port}"
         hdrs.setdefault("Host", host_header)
+        hdrs.setdefault("User-Agent", "vhub-move/1")  # Cloudflare refuses programs that don't say who they are, or say Python
         data = body
         if data is not None and not isinstance(data, (bytes, bytearray)):
             data = str(data).encode("utf-8")

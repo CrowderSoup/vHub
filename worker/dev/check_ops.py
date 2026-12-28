@@ -82,6 +82,18 @@ try:
     worker = Server(port=PORT, issuer=idp.issuer, seed_sql=seed)
     req = worker.request("POST", "/_ops/action", body=json.dumps({"op": "list-users"}), headers={"x-ops-key": "", "content-type": "application/json"})
     ok("F: ops route 404 when OPS_KEY is empty", req.status == 404, req.status)
+    # Cloudflare answers 403 (error 1010) to programs that call themselves Python, seen in the trial of 2026-12-27.
+    import http.server, threading
+    names = []
+    class Edge(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self): names.append(self.headers.get("user-agent") or ""); self.send_response(403); self.send_header("content-length", "0"); self.end_headers()
+        do_GET = do_POST
+    edge = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Edge); threading.Thread(target=edge.serve_forever, daemon=True).start()
+    for tool in (["ops/vhub-ops.py", "--url", "URL", "list-users"], ["move/close.py", "--url", "URL"], ["move/reset.py", "--url", "URL", "--run", "x"]):
+        subprocess.run([sys.executable, *(x.replace("URL", f"http://127.0.0.1:{edge.server_port}") for x in tool)], cwd=ROOT, env={**os.environ, "VHUB_OPS_KEY": "k", "LOADER_TOKEN": "t"}, capture_output=True, timeout=30)
+    edge.shutdown()
+    ok("every tool says its own name", len(names) >= 3 and all(n.startswith("vhub-") for n in names), names)
 finally:
     if worker: worker.stop()
     idp.close()
