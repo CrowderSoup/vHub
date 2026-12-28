@@ -35,6 +35,16 @@ Every `dev/check_*.py` exits 0 on the last commit (22 files; `check_support.py` 
 After the second trial (`vSuite-blood/trial/small2/REPORT.md`): R2 refuses an empty list cursor, so every export was reported as failed (102bce4; `dev/serve.mjs` refuses it too now); measured times in
 `port/CUTOVER.md`. Times are compared in one form everywhere (`iso_utc` in `move/spec.py`), so vChat's fault with whole seconds isn't here. The fix ran on Cloudflare in the trial, the rest is local.
 
+## Review 2026-12-28 (small review) and follow-ups
+
+| Finding | Commit | What changed |
+|---|---|---|
+| H1 | 6966893 | `board_store.blood`: delete/restore/check use `client_id IN (SELECT value FROM json_each(?))`, one bound JSON parameter for up to 500 ids; local test D1 rejects >100 bound parameters like D1 (`dev/serve.mjs`, `dev/check_support.py`); `dev/check_board.py` deletes and restores 500 ids; `static/hub/board.js` rejects 4xx and the same 5xx after three tries, rolls local state back and continues with later strokes; `dev/check_board_js.mjs` drives the outbox with fake fetch/timers |
+| H1, query audit | same commits / read | all four apps checked for queries whose bound parameter count grows with input: only `board_store.blood` did (fixed); vChat `Load_step`/`Ops_bind_row` parameters are fixed schema columns, vPages uses `json_each`, vUpload has fixed-parameter statements |
+| H2 | eaffbd3 | `end_back_page` answers only while `closed`; after opening only `status`, `export_now`, `close`, `reopen`, and `back_page` once closed are useful (other handlers refuse by state); `port/CUTOVER.md` overwrites/removes `LOADER_TOKEN` after step 6 and says to set a fresh one for going back; `dev/check_review.py` proves back_page refused open and allowed closed |
+
+On those commits: `dev/check_board.py` (all S7 checks) and `dev/check_board_js.mjs` pass; `dev/check_review.py` passes; `node tools/static.mjs && artery build --debug` succeeds.
+
 ## Open
 
 - Nothing is left of the seven findings.
