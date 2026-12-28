@@ -61,17 +61,14 @@ pub fn board_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, artery
         let cfg = slideshow_config(access.household.id)?
         let weather = weather_for_household(access.household.clone(), c.now)?
         let (theme, light) = theme_for(access.household.clone(), c.now)?
-        purge_old(c.now)?
         let board = board_for(access.household.id, c.now)?
         let strokes = visible_strokes(board.id)?
-        let restorable: bool = last_cleared(board.id, c.now)? is .Some(_)
+        let restorable: bool = last_cleared(board.id)? is .Some(_)
         let data = board_data_json(board.revision, strokes, restorable)
         let idle_after = safe_idle(c.clone(), cfg.idle_after_seconds)
         let html = board_page_html(c.clone(), access, board, data, theme, light, weather, idle_after, 10)
         return .Some(html_response(200, html))
     }
-
-    purge_old(c.now)?
 
     if is_add {
         let raw = board_form_param(c.clone(), "stroke") ?? ""
@@ -113,14 +110,13 @@ pub fn board_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, artery
         let .Some(upto) = int_opt(t) else { return .Some(html_text_response(400, "Which revision?")) }
         let board = board_for(access.household.id, c.now)?
         let batch = vsuite.new_id()?
-        let _ = clear_board(board.id, upto, batch, c.now)?
-        purge_old(c.now)?
+        if clear_board(board.id, upto, batch, c.now)? > 0 { purge_old(board.id, c.now)? }
         return .Some(no_content())
     }
 
     if is_restore_cleared {
         let board = board_for(access.household.id, c.now)?
-        if last_cleared(board.id, c.now)? is .Some(batch) {
+        if last_cleared(board.id)? is .Some(batch) {
             match restore_cleared(board.id, batch, c.now)? {
                 .Restored | .None => return .Some(no_content()),
                 .Full => return .Some(html_text_response(409, BOARD_FULL_TEXT)),

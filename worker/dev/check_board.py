@@ -157,7 +157,7 @@ try:
     a, b = both("POST", "/hub/board/clear"); same("clear needs a revision", a, b)
     ok("clear without upto is 400", a.status == 400 and a.body == "Which revision?")
 
-    # BUGS #4: old soft-deleted strokes purged on ordinary reads, and old clear batches ignored
+    # BUGS #4: as today, what was wiped can be brought back until the next clear, however old it is
     C = stroke(); a, b = both("POST", "/hub/board/strokes", {"stroke": json.dumps(C)}); same("add C", a, b)
     # C now rev8; delete it into a clear batch so last_cleared would see it, then age it 8 days
     a, b = both("POST", "/hub/board/clear?upto=100"); same("clear all", a, b)
@@ -168,15 +168,21 @@ try:
             db_exec(worker, "UPDATE boards_stroke SET deleted_at = ? WHERE deleted_rev IS NOT NULL", (old_ts,)); break
         except sqlite3.OperationalError: time.sleep(0.2)
     wc.get("/hub/board/")
-    ok("BUGS#4: old soft-deleted strokes purged on board read", db_one(worker, "SELECT COUNT(*) FROM boards_stroke WHERE board_id=1 AND deleted_rev IS NOT NULL") == 0, db_rows(worker, "SELECT client_id, deleted_at FROM boards_stroke WHERE deleted_rev IS NOT NULL"))
-    # seed an old clear batch directly and check changes ignores it / read purges it
+    r = wc.get("/hub/board/changes?since=999")
+    ok("BUGS#4: a wipe older than 7 days survives reading the board and can be brought back", db_one(worker, "SELECT COUNT(*) FROM boards_stroke WHERE board_id=1 AND clear_batch IS NOT NULL") > 0 and r.json.get("restorable") is True, r.body)
+    a, b = both("POST", "/hub/board/clear?upto=100"); same("clear of an empty board", a, b)
+    ok("BUGS#4: a clear that wipes nothing removes nothing", db_one(worker, "SELECT COUNT(*) FROM boards_stroke WHERE board_id=1 AND clear_batch IS NOT NULL") > 0)
+    a, b = both("POST", "/hub/board/restore-cleared"); same("restore an old wipe", a, b)
+    a, b = both("GET", "/hub/board/changes?since=9"); same("changes after restoring an old wipe", a, b)
+    ok("BUGS#4: the old wipe is back", C["id"] in [x["id"] for x in a.json["added"]], a.body)
+    a, b = both("POST", "/hub/board/clear?upto=100"); same("clear once more", a, b)
     for _ in range(20):
         try:
-            db_exec(worker, "INSERT INTO boards_stroke (board_id, client_id, points, color, width, rev, deleted_rev, deleted_at, clear_batch, created_at) VALUES (1, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', '[1, 2]', 'ink', 'pen', 1, 2, ?, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', '2026-01-01T00:00:00+00:00')", (old_ts,)); break
+            db_exec(worker, "UPDATE boards_stroke SET deleted_at = ? WHERE deleted_rev IS NOT NULL", (old_ts,)); break
         except sqlite3.OperationalError: time.sleep(0.2)
-    r = wc.get("/hub/board/changes?since=999")
-    ok("BUGS#4: old clear batch not restorable", r.status == 200 and r.json.get("restorable") is False, r.body)
-    ok("BUGS#4: old batch row purged on changes", db_one(worker, "SELECT COUNT(*) FROM boards_stroke WHERE client_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'") == 0)
+    N = stroke(); a, b = both("POST", "/hub/board/strokes", {"stroke": json.dumps(N)}); same("add N", a, b)
+    a, b = both("POST", "/hub/board/clear?upto=100"); same("the next clear", a, b)
+    ok("BUGS#4: the next clear removes what is older than 7 days and keeps its own", [r["client_id"] for r in db_rows(worker, "SELECT client_id FROM boards_stroke WHERE board_id=1 AND deleted_rev IS NOT NULL")] == [N["id"]])
 
     # a paired screen draws as itself (device, no member)
     dvc = Client(worker)

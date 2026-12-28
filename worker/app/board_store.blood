@@ -59,14 +59,14 @@ pub fn board_for(household_id: i64, now: i64) -> Board needs { Db } fails { arte
     board_from_row(rows[0].clone())
 }
 
-pub fn purge_old(now: i64) needs { Db } fails { artery.BindingError } {
+/// Only after a clear, as today: what was wiped stays there to be brought back until the next one (BUGS #4).
+pub fn purge_old(board_id: i64, now: i64) needs { Db } fails { artery.BindingError } {
     let cutoff: str = vsuite.iso(now - BOARD_PURGE_SECONDS)
-    let _ = Db.run("DELETE FROM boards_stroke WHERE deleted_at IS NOT NULL AND deleted_at < ?", [vsuite.text(cutoff)])?
+    let _ = Db.run("DELETE FROM boards_stroke WHERE board_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?", [vsuite.int(board_id), vsuite.text(cutoff)])?
 }
 
-pub fn last_cleared(board_id: i64, now: i64) -> Option<str> needs { Db } fails { artery.BindingError } {
-    let cutoff: str = vsuite.iso(now - BOARD_PURGE_SECONDS)
-    let rows = Db.query("SELECT clear_batch FROM boards_stroke WHERE board_id = ? AND clear_batch IS NOT NULL AND deleted_rev IS NOT NULL AND deleted_at IS NOT NULL AND deleted_at >= ? ORDER BY deleted_rev DESC, id DESC LIMIT 1", [vsuite.int(board_id), vsuite.text(cutoff)])?
+pub fn last_cleared(board_id: i64) -> Option<str> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT clear_batch FROM boards_stroke WHERE board_id = ? AND clear_batch IS NOT NULL AND deleted_rev IS NOT NULL ORDER BY deleted_rev DESC, id DESC LIMIT 1", [vsuite.int(board_id)])?
     if rows.len() == 1 { .Some(rows[0].text("clear_batch")) } else { .None }
 }
 
@@ -244,6 +244,6 @@ pub fn changes_json(board_id: i64, revision: i64, since_raw: i64, full: bool, no
     let deleted_rows = Db.query("SELECT client_id FROM boards_stroke WHERE board_id = ? AND deleted_rev > ? ORDER BY id", [vsuite.int(board_id), vsuite.int(mut_since)])?
     let deleted: Vec<str> = []
     for r in deleted_rows { deleted.push(vsuite.quoted(r.text("client_id"))) }
-    let restorable: bool = last_cleared(board_id, now)? is .Some(_)
+    let restorable: bool = last_cleared(board_id)? is .Some(_)
     "{\"revision\": ${revision}, \"added\": [${std.text.join(added, ", ")}], \"deleted\": [${std.text.join(deleted, ", ")}], \"full\": ${if full { "true" } else { "false" }}, \"restorable\": ${if restorable { "true" } else { "false" }}}"
 }

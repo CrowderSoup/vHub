@@ -70,6 +70,9 @@ status says what was run vs only read.
   batch) and/or at read/change time, and make `last_cleared()` ignore batches older
   than `PURGE_AFTER` (verify `deleted_at` of batch). Keep the 7-day restore guarantee.
 
+- **Kept as today (2026-12-28).** The rehearsal with the real database showed that fixing it would delete, at the first look at
+  the board, a wipe that people can still bring back today. The new app also purges only after a clear that wiped something.
+
 ## 5. Board creation and board-limit checks have race conditions — Read
 
 Re-checked against `apps/boards/models.py` (model methods; no view/middleware
