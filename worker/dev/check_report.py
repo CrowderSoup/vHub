@@ -140,7 +140,7 @@ INSERT INTO households_householdmember (id, household_id, user_id, display_name,
     before = len(gt.requests)
     dbexec(worker, "ALTER TABLE pair_failures RENAME TO pair_failures_bak")
     try:
-        r = worker.request("POST", "/_dev/scheduled", body="", headers={"content-type": "application/json"})
+        r = worker.request("POST", "/_dev/scheduled", body='{"cron": "* * * * *"}', headers={"content-type": "application/json"})
         ok("report: scheduled job failure propagates (failed job counts as failed)", r.status == 500 and "scheduled jobs failed" in r.body, (r.status, r.body[:200]))
         gt.wait(before + 1, 5.0)
         evs = gt.events(before)

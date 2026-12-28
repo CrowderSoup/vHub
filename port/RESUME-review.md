@@ -19,20 +19,24 @@ All seven were real. Each test failed before its fix and passes after it. M5, S4
 `dev/check_core.py`, the restore side of M15 in `dev/check_end.py`. `check_review.py` was committed whole
 with M5, so it only passes completely from 1832d17 on.
 
-## Proven on 1832d17
+## After the review: M14, M19 and the trial on Cloudflare (`vSuite-blood/trial/small/REPORT.md`)
 
-Every `dev/check_*.py` exits 0: board, calendar, close_lock, contract, core, end, household, hub, idle, live, ops,
-pair, photos, report, review, screens, sky, src. (`check_support.py` is a helper.) `check_sky.py` needs
-`~/.blood/bin` on the PATH; without it, it stops with "No such file or directory: 'blood'".
-All local. Nothing was tried on Cloudflare.
+| Point | Commit | What changed |
+|---|---|---|
+| M19, M14 | up to the one before 6cb14a7 | private exports; `move/restore.py` and `port/RESTORE.md` |
+| B | 6cb14a7 | every tool says its own name; Cloudflare refuses Python's |
+| A | 03d7567 | verify asks D1 once a page, in both directions; photos ten at a time |
+| E | 45aba6c | 250 rows a step; `dev/check_closed_time.py` walks the runbook with D1 as slow as at Cloudflare |
+| F | 9ed1ebb | `move/export_now.py`: the nightly export right after opening; one lock with the timer (migration 0009) |
+| D, 4 | 0098193 | `port/CUTOVER.md` in the order it was walked |
+
+Every `dev/check_*.py` exits 0 on the last commit (22 files; `check_support.py` is a helper). `check_sky.py` needs `~/.blood/bin` on the PATH.
+All local: nothing after the trial was tried on Cloudflare, so the closed times in the runbook are estimates that say so.
 
 ## Open
 
 - Nothing is left of the seven findings.
-- Not in the review, not changed: `fresh_export_check` in `move/common.py` leaves its export of the old database
-  in the temp folder (`vhub-fresh-export-*`) each time the app is opened. In a real move that is the family's
-  data in plain text on the laptop. It should be removed afterwards.
-- `restore.py` depends on `vSuite-blood/common/backup/check_export.py` also splitting on newlines only. That was
+- `restore_local.py` depends on `vSuite-blood/common/backup/check_export.py` also splitting on newlines only. That was
   already so when this ran, by someone else's change.
 
 Again: `cd worker && export PATH=$HOME/.blood/bin:$PATH && ../.venv/bin/python dev/check_review.py`

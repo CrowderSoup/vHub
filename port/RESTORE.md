@@ -37,7 +37,7 @@ The command prints the moment. If the old app still answers, close it and look i
    Ask the family; nothing on the server remembers it any more.
 5. `vhub-ops.py check-photos`. The photos' files are in vUpload, which has its own backup of another moment. It names every photo whose file
    isn't there. Delete those on the Photos page and add them again. The other way round, a file without a row, isn't seen by anybody and does no harm.
-6. Point the names at it, then `bucket` in the backup's `apps.json` and one proven backup ("Switching an app on").
+6. Point the names at it, then `bucket` in the backup's `apps.json` and one proven backup ("Switching an app on"; `worker/move/export_now.py` makes the export at once).
 
 ## What people notice
 
