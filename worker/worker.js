@@ -343,7 +343,7 @@ async function r2List(env, prefix) {
 	const keys = [];
 	let cursor = "";
 	for (let pages = 0; pages < 10000; pages++) {
-		const page = await env.FILES.list({ prefix, cursor, limit: 1000 });
+		const page = await env.FILES.list({ prefix, ...(cursor ? { cursor } : {}), limit: 1000 }); // R2 refuses an empty cursor (10023)
 		if (!page || !Array.isArray(page.objects)) throw new Error(`R2 list ${prefix} returned no objects array`);
 		for (const obj of page.objects) if (obj && typeof obj.key === "string") keys.push(obj.key);
 		if (!page.truncated) return keys;

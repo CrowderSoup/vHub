@@ -50,19 +50,26 @@ const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
 // counted, answered that much later, and told at /__d1. Around the app, not in it.
 const d1Delay = opt("--d1-delay", "");
 const answerDelay = opt("--answer-delay", "0"); // the way from the laptop to Cloudflare and back, for each request
+// Always: R2 refuses an empty cursor when listing (error 10023, trial of 2026-12-28), and the simulator takes it.
+const asR2 = `const r2 = (b) => new Proxy(b, { get: (t, k) => k === "list" ? async (o) => { if (o?.cursor === "") throw new Error("list: Continuation token is not valid. (10023)"); return t.list(o); } : typeof t[k] === "function" ? t[k].bind(t) : t[k] });`;
+const strict = `import app, { HubLive } from "./worker.js"; export { HubLive };
+${asR2}
+const of = (env) => ({ ...env, FILES: r2(env.FILES) });
+export default { fetch: (req, env, ctx) => app.fetch(req, of(env), ctx), scheduled: (e, env, ctx) => app.scheduled(e, of(env), ctx) };`;
 const counted = `import app, { HubLive } from "./worker.js"; export { HubLive };
+${asR2}
 let calls = 0;
 const slow = (what) => async (...a) => { calls++; await new Promise((r) => setTimeout(r, ${Number(d1Delay)})); return what(...a); };
 const wrap = (s) => ({ raw_: s, bind: (...a) => wrap(s.bind(...a)), run: slow((...a) => s.run(...a)), all: slow((...a) => s.all(...a)), first: slow((...a) => s.first(...a)), raw: slow((...a) => s.raw(...a)) });
-const of = (env) => ({ ...env, DB: { prepare: (q) => wrap(env.DB.prepare(q)), batch: slow((l) => env.DB.batch(l.map((s) => s.raw_))), exec: slow((q) => env.DB.exec(q)) } });
+const of = (env) => ({ ...env, FILES: r2(env.FILES), DB: { prepare: (q) => wrap(env.DB.prepare(q)), batch: slow((l) => env.DB.batch(l.map((s) => s.raw_))), exec: slow((q) => env.DB.exec(q)) } });
 export default {
 	async fetch(req, env, ctx) { if (new URL(req.url).pathname === "/__d1") { const n = calls; calls = 0; return Response.json(n); } if (new URL(req.url).pathname.startsWith("/_load")) await new Promise((r) => setTimeout(r, ${Number(answerDelay)})); return app.fetch(req, of(env), ctx); },
 	scheduled(e, env, ctx) { return app.scheduled(e, of(env), ctx); },
 };`;
 const manifest = {
-	mainModule: d1Delay ? "counted.js" : "worker.js",
+	mainModule: "as_cloudflare.js",
 	modules: {
-		...(d1Delay ? { "counted.js": { type: "esm", contents: counted } } : {}),
+		"as_cloudflare.js": { type: "esm", contents: d1Delay ? counted : strict },
 		"worker.js": { type: "esm", contents: read("worker.js") },
 		"env_check.js": { type: "esm", contents: read("env_check.js") },
 		"report.js": { type: "esm", contents: read("report.js") },
