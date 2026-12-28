@@ -31,7 +31,9 @@ with M5, so it only passes completely from 1832d17 on.
 | D, 4 | 0098193 | `port/CUTOVER.md` in the order it was walked |
 
 Every `dev/check_*.py` exits 0 on the last commit (22 files; `check_support.py` is a helper). `check_sky.py` needs `~/.blood/bin` on the PATH.
-All local: nothing after the trial was tried on Cloudflare, so the closed times in the runbook are estimates that say so.
+
+After the second trial (`vSuite-blood/trial/small2/REPORT.md`): R2 refuses an empty list cursor, so every export was reported as failed (102bce4; `dev/serve.mjs` refuses it too now); measured times in
+`port/CUTOVER.md`. Times are compared in one form everywhere (`iso_utc` in `move/spec.py`), so vChat's fault with whole seconds isn't here. The fix ran on Cloudflare in the trial, the rest is local.
 
 ## Open
 

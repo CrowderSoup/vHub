@@ -12,15 +12,17 @@ and its database are only read, and stay until two weeks after the move.
 
 | | 3,000 strokes, 300 photos | five years of a family: 20,000 strokes, 2,000 photos |
 |---|---:|---:|
-| on Cloudflare, trial of 2026-12-27 | 281 s (export 0.2, load 146.5, verify and open 134.8) | not tried |
-| now, estimated | 22 s (0.2 + 11 + 11) | **66 s** (0.6 + 38 + 28) |
+| **measured on Cloudflare**, second trial, 2026-12-28 | **18 s** (export 0.3, load 7.4, verify and open 10.6) | not tried |
+| the first trial, 2026-12-27, before the changes below | 282 s | not tried |
+| estimated | 22 s (0.2 + 11 + 11) | 66 s (0.6 + 38 + 28) |
 
-The trial asked D1 once for each row, twice over; that is gone. **The estimate** is `STROKES=20000 PHOTOS=2000 dev/check_closed_time.py`: the real
+The first trial asked D1 once for each row, twice over; that is gone. **The estimate** is `STROKES=20000 PHOTOS=2000 dev/check_closed_time.py`: the real
 programs against the local Worker, where each D1 call is made to take 35 ms, each answer to the laptop 180 ms and each question to vUpload 60 ms, as the trial
-saw them. The old code would need 2 × 3,322 calls × 35 ms = 233 s for the rows alone under that rule, which fits the 281 s measured. It hasn't run on Cloudflare since.
+saw them. The old code would need 2 × 3,322 calls × 35 ms = 233 s for the rows alone under that rule, which fits the 281 s measured. The second trial was a little faster than the estimate.
 
 That is the programs. By hand come stopping (3 minutes), the look in step 5 (10), the export and backup in step 6 (5 to 15) and the names (5). Tell the family
-**30 to 45 minutes**. The trial also measured close 0.5 s, `back` 3.1 s and 3.2 s with `--apply`, reopen 0.6 s.
+**30 to 45 minutes**. The second trial also measured `back` 2.5 s and 2.6 s with `--apply`, reopen 0.4 s, the export of step 6
+44 to 72 s (103 s right after a deploy), a restore from the backup 64 s; the load in steps of 50 rows instead of 250 made it 34 s closed.
 
 ## 1. Days before (nobody waits)
 
@@ -57,7 +59,7 @@ running and the kitchen screen shows no page. The old database stays on. Nothing
 
 If vUpload moves too: stop the old vUpload after vHub, and finish its move up to and including its opening before step 5. Step 5 asks it for every photo.
 
-## 4. Export and load (39 s)
+## 4. Export and load (8 s measured for 3,000 strokes; 39 s estimated for 20,000)
 
 ```sh
 .venv/bin/python worker/move/export.py --out "$PRIVATE/vhub"
@@ -67,7 +69,7 @@ If vUpload moves too: stop the old vUpload after vHub, and finish its move up to
 It has to say `verification skipped`. Cut off halfway? The same command goes on from there. It names accounts that aren't in the mapping? Add them, and run it again. A newer
 export after a load was started: `.venv/bin/python worker/move/reset.py $TO --run $RUN`, then a new `RUN`, export and load.
 
-## 5. Verify and open (28 s), then look
+## 5. Verify and open (11 s measured with 300 photos; 28 s estimated with 2,000), then look
 
 ```sh
 .venv/bin/python worker/move/verify.py $TO --dump "$PRIVATE/vhub" --run $RUN
@@ -93,7 +95,8 @@ The new address is open now, but nobody was told. Look, in a private window at `
 python3 worker/move/export_now.py $TO --bucket vhub-files
 ```
 
-It asks the app for its nightly export now, waits until it is published (a minute, plus the export: some seconds) and checks it with `check_export.py`. It has to end with
+It asks the app for its nightly export now, waits until it is published (44 to 72 s in the trial) and checks it with `check_export.py`. After a deploy the minute timer needs about 100 s for its first run: don't deploy in between.
+It has to end with
 `export ok: vhub run=…`. `the export failed`: read why, and run it again; two never run together.
 
 Then on the home server `"enabled": true` for `vhub` in `/etc/vsuite-backup/apps.json`, and the rest of "Switching an app on" in `vSuite-blood/common/backup/README.md`, until it says `vhub: ok` with that run
