@@ -556,6 +556,22 @@ async function runNightlyExport(env, nowMs = Date.now()) {
 	}
 }
 
+// The timer's export and one that the operator asked for (/_load/export_now) both come through here, and never run together.
+async function exportOnce(env, nowMs) {
+	const now = Date.now();
+	const mine = await env.DB.prepare("INSERT INTO vhub_export_job (id, state, started_ms) VALUES (1, 'running', ?) ON CONFLICT(id) DO UPDATE SET state = 'running', asked = 0, started_ms = excluded.started_ms, error = '' WHERE NOT (state = 'running' AND started_ms > ?)").bind(now, now - 960_000).run();
+	if (mine.meta.changes === 0) { console.log("vhub: an export is running already"); return; }
+	const ended = (state, error) => env.DB.prepare("UPDATE vhub_export_job SET state = ?, error = ? WHERE id = 1 AND started_ms = ?").bind(state, error, now).run();
+	try {
+		const result = await runNightlyExport(env, nowMs);
+		await ended("done", "");
+		console.log(`vhub: nightly export ${result.run} tables=${result.tables} rows=${result.rows} pruned=${result.pruned}`);
+	} catch (e) {
+		try { await ended("failed", String(e?.message ?? e).slice(0, 200)); } catch {}
+		throw e;
+	}
+}
+
 // Dev-only deterministic pause hook for rehearsal: export_pause=ms makes one 0..2s wait after
 // the snapshot and after each page so a concurrent write can be shown not to change the export.
 async function pauseExportDev(env, where) {
@@ -654,11 +670,9 @@ async function runScheduled(env, ctx, opts = {}) {
 			failed.push(path);
 		}
 	}
-	const wantExport = opts.export === true || (opts.cron && opts.cron === EXPORT_NIGHTLY_CRON);
-	if (wantExport) {
-		const result = await runNightlyExport(env, opts.nowMs ?? Date.now());
-		console.log(`vhub: nightly export ${result.run} tables=${result.tables} rows=${result.rows} pruned=${result.pruned}`);
-	}
+	const wantExport = opts.export === true || (opts.cron && opts.cron === EXPORT_NIGHTLY_CRON)
+		|| (await env.DB.prepare("SELECT asked FROM vhub_export_job WHERE id = 1").first())?.asked === 1;
+	if (wantExport) await exportOnce(env, opts.nowMs ?? Date.now());
 	// Last: a small job that fails must not cost the night its export.
 	if (failed.length) throw new Error(`vHub scheduled jobs failed: ${failed.join(", ")}`);
 }
@@ -693,7 +707,7 @@ async function handle(request, env, ctx) {
 		try {
 			let body = {};
 			try { body = request.body ? await request.clone().json() : {}; } catch {}
-			await runScheduled(env, ctx, { export: true, nowMs: Number(body.now_ms) > 0 ? Number(body.now_ms) : undefined });
+			await runScheduled(env, ctx, { export: !body.cron, cron: body.cron, nowMs: Number(body.now_ms) > 0 ? Number(body.now_ms) : undefined });
 			return new Response("ok\n", { status: 200, headers: { "content-type": "text/plain" } });
 		} catch (e) {
 			return new Response(`failed: ${e?.message ?? e}\n`, { status: 500, headers: { "content-type": "text/plain" } });

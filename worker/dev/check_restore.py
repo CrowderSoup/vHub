@@ -13,7 +13,7 @@ import rehearsal
 PYTHON = os.path.join(APP, ".venv/bin/python")
 D1 = "00000000-0000-4000-8000-000000000000"
 PG_PORT = int(os.environ.get("VHUB_RESTORE_PG_PORT", "55451")); W_PORT = int(os.environ.get("VHUB_RESTORE_PORT", "8965"))
-NOT_IN_EXPORT = {"vhub_load_steps", "vhub_move_expected", "vhub_move_tables", "vhub_move_verified", "vhub_export_snapshot_rows", "schema_migrations"}
+NOT_IN_EXPORT = {"vhub_export_job", "vhub_load_steps", "vhub_move_expected", "vhub_move_tables", "vhub_move_verified", "vhub_export_snapshot_rows", "schema_migrations"}
 failed = []
 
 def ok(name, cond, more=""):
