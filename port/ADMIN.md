@@ -29,8 +29,8 @@ python3 worker/ops/vhub-ops.py check-photos               # is every photo's fil
 Other daily jobs:
 - Nightly backup: the Worker cron (`0 3 * * *`) writes a verified `FORMAT.md` export to the
   `vhub-files` R2 bucket (`exports/latest.json`, 30-day plus newest-three retention), read back
-  before publishing; the home server's `vSuite-blood/common/backup/backup.py` fetches it (vhub is
-  enabled in its `apps.json`). To fetch/verify locally and prove restore:
+  before publishing; the home server's `vSuite-blood/common/backup/backup.py` fetches it once it is switched on
+  (`port/CUTOVER.md`, step 6). At any other moment: `worker/move/export_now.py`. To fetch/verify locally and prove restore:
   `BACKUP_S3_ENDPOINT=... BACKUP_S3_ACCESS_KEY_ID=... BACKUP_S3_SECRET_ACCESS_KEY=... python3 worker/move/nightly.py --bucket vhub-files --out ~/vhub-move/nightly`
   then `python3 worker/move/restore_local.py --dump ~/vhub-move/nightly --check-empty-db ~/vhub-move/check.sqlite`,
   and `rm -r ~/vhub-move` afterwards. After losing the database: `port/RESTORE.md`.

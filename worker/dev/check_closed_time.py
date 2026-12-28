@@ -61,6 +61,14 @@ try:
 
     r = closed("verify", *tool); ok("verify and open succeed", r.returncode == 0 and "opened" in r.stdout, r.stdout + r.stderr)
     ok(f"verify and open ask D1 at most once for each 200 rows, and 15 times a table", asked["verify"] <= total / 200 + 15 * 14, asked)
+    # The rest of port/CUTOVER.md, in its order: the export of step 6, and the way back.
+    out = list(took); door = ["--url", worker.main]
+    s3 = {"R2_ENDPOINT": f"{worker.main}/cdn-cgi/local/r2/s3", "R2_ACCESS_KEY_ID": "test-access", "R2_SECRET_ACCESS_KEY": "test-secret"}; env.update(s3)
+    timer = threading.Timer(4, lambda: worker.request("POST", "/_dev/scheduled", body={"cron": "* * * * *"})); timer.start()
+    r = closed("export_now", *door, "--bucket", "vhub-files"); timer.join(); ok("step 6: an export right after opening", r.returncode == 0 and "export ok: vhub" in r.stdout, r.stdout + r.stderr)
+    for name, args, says in (("close", [], "closed: status=closed"), ("back", [], ""), ("back", ["--apply"], ""), ("reopen", [], "")):
+        r = closed(name, *door, *args); took[" ".join([name, *args])] = took[name]; ok(f"the way back: {name} {' '.join(args)}", r.returncode == 0 and says in r.stdout, r.stdout[-500:] + r.stderr)
+    print("outside the closed part: " + ", ".join(f"{k} {v:.1f} s" for k, v in took.items() if k not in out)); took = {k: took[k] for k in out}
     print(f"{total} rows, {PHOTOS + 2} photos, D1 at {D1_MS} ms: CLOSED {sum(took.values()):.1f} s: " + ", ".join(f"{k} {v:.1f} s ({asked[k]} D1 calls)" for k, v in took.items()))
 finally:
     if worker: worker.stop()
