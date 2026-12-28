@@ -666,6 +666,31 @@ s=SessionStore(); s[SESSION_KEY]=str(u.pk); s[BACKEND_SESSION_KEY]="django.contr
        (r.returncode, r.stdout, r.stderr, st_r.status, st_r.body[:160], reopened_page.status, reopened_page.body[:160]))
     worker.stop(); worker = None
 
+    # --- Opening after an earlier way back (87fd31f): matching links open, conflicts refuse ---
+    reset_vup_good()
+    worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}")
+    r = load_cmd(map_full, ["--no-open"])
+    ok("open-after-back fixture loads and verifies closed", r.returncode == 0 and "open skipped" in r.stdout and worker.get("/hub/").status == 503, r.stdout + r.stderr)
+    issuer = "https://id.crowder.cloud"
+    open_headers = {"x-loader-token": "loadtok", "content-type": "application/json"}
+    open_body = json.dumps({"run": "run1"})
+    db_exec(worker, "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES (?, 'sub-admin', '2026-06-01T00:00:00+00:00', '2026-06-01T00:00:00+00:00', '{}', 101)", (issuer,))
+    r = worker.post("/_load/open", body=open_body, headers=open_headers)
+    ok("opening after a way back refuses a sub that belongs to somebody else",
+       r.status == 409 and "mapping conflicts with existing Antigen links" in r.body, (r.status, r.body[:300]))
+    db_exec(worker, "DELETE FROM socialaccount_socialaccount WHERE provider = ? AND uid = 'sub-admin'", (issuer,))
+    db_exec(worker, "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES (?, 'sub-old', '2026-06-01T00:00:00+00:00', '2026-06-01T00:00:00+00:00', '{}', 100)", (issuer,))
+    r = worker.post("/_load/open", body=open_body, headers=open_headers)
+    ok("opening after a way back refuses a person who already has another sub",
+       r.status == 409 and "mapping conflicts with existing Antigen links" in r.body, (r.status, r.body[:300]))
+    db_exec(worker, "DELETE FROM socialaccount_socialaccount WHERE provider = ? AND uid = 'sub-old'", (issuer,))
+    db_exec(worker, "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES (?, 'sub-admin', '2026-06-01T00:00:00+00:00', '2026-06-01T00:00:00+00:00', '{}', 100)", (issuer,))
+    db_exec(worker, "INSERT INTO socialaccount_socialaccount (provider, uid, last_login, date_joined, extra_data, user_id) VALUES (?, 'sub-member', '2026-06-01T00:00:00+00:00', '2026-06-01T00:00:00+00:00', '{}', 101)", (issuer,))
+    r = worker.post("/_load/open", body=open_body, headers=open_headers)
+    ok("opening after a way back accepts links that already match the mapping",
+       r.status == 200 and r.json.get("ok") is True and r.json.get("status") == "open" and r.json.get("linked") == 0, (r.status, r.body[:300]))
+    worker.stop(); worker = None
+
     # --- Fix 5 (deep): consistent snapshot without OFFSET skips/dupes, missing data fails, retention, restore next ids ---
     worker = Server(port=W_PORT, issuer="https://id.crowder.cloud", loader_token="loadtok", export_token="exptok", vupload_fake=f"http://127.0.0.1:{VUP_PORT}", export_pause=300)
     db_exec(worker, "INSERT INTO vhub_move_state (id, status, run, manifest_hash, tables_json, detail, updated_at) VALUES (1,'open','run1','','[]','','2026-12-26T00:00:00Z')")

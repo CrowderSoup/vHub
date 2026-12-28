@@ -641,7 +641,7 @@ fn end_open(c: Ctx) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, 
         let o = vsuite.Obj.new(); o.bool("ok", false); o.text("error", "accounts not mentioned in mapping file"); o.raw("unmapped", "[${std.text.join(parts, ",")}]")
         return end_json(409, o.done())
     }
-    let conflicts = Db.query("SELECT COUNT(*) AS n FROM vhub_move_account_map m JOIN socialaccount_socialaccount s ON s.provider = m.issuer AND (s.uid = m.sub OR s.user_id = m.account_id) WHERE m.kind = 'linked' AND (s.uid != m.sub OR s.user_id = m.account_id)", [])?
+    let conflicts = Db.query("SELECT COUNT(*) AS n FROM vhub_move_account_map m JOIN socialaccount_socialaccount s ON s.provider = m.issuer AND (s.uid = m.sub OR s.user_id = m.account_id) WHERE m.kind = 'linked' AND (s.uid != m.sub OR s.user_id != m.account_id)", [])?
     let nconf: i64 = if conflicts.len() > 0 { conflicts[0].int("n") } else { 0 }
     if nconf > 0 { return end_error(409, "mapping conflicts with existing Antigen links") }
     let confirmed = end_string_list(vsuite.value_at(v.clone(), "confirmed")) ?? []
