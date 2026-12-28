@@ -290,6 +290,15 @@ try:
     ok("after deleting one, add succeeds", r.status == 200, (r.status, r.body))
     r = c3.post_form("/hub/board/strokes/restore", {"ids": one})
     ok("restore refuses when board full", r.status == 409 and r.body == "The board is full. Clear it or rub some out to keep drawing.", (r.status, r.body))
+    # H1: 500 ids in one delete/restore stay one bound JSON parameter (D1 allows 100).
+    ids500 = [x["client_id"] for x in db_rows(worker, "SELECT client_id FROM boards_stroke WHERE board_id=1 AND deleted_rev IS NULL ORDER BY id LIMIT 500")]
+    ok("H1: 500 visible strokes selected for one gesture", len(ids500) == 500, len(ids500))
+    r = c3.post_form("/hub/board/strokes/delete", {"ids": ",".join(ids500)})
+    ok("H1: deleting 500 stroke ids in one request succeeds", r.status == 204 and db_one(worker, "SELECT COUNT(*) FROM boards_stroke WHERE board_id=1 AND deleted_rev IS NULL") == 2500,
+       (r.status, r.body[:300], db_one(worker, "SELECT COUNT(*) FROM boards_stroke WHERE board_id=1 AND deleted_rev IS NULL")))
+    r = c3.post_form("/hub/board/strokes/restore", {"ids": ",".join(ids500)})
+    ok("H1: restoring 500 stroke ids in one request succeeds", r.status == 204 and db_one(worker, "SELECT COUNT(*) FROM boards_stroke WHERE board_id=1 AND deleted_rev IS NULL") == 3000,
+       (r.status, r.body[:300], db_one(worker, "SELECT COUNT(*) FROM boards_stroke WHERE board_id=1 AND deleted_rev IS NULL")))
 finally:
     if worker: worker.stop()
     fake.close()

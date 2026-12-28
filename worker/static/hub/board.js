@@ -46,16 +46,25 @@
 
   // Outbox
 
-  const outbox = []; // { url, fields, onDone?, onReject? }
+  const outbox = []; // { url, fields, status?, count?, onDone?, onReject? }
   let sending = false;
   let retryMs = 2000;
   let failures = 0;
+  const SAME_5XX_LIMIT = 3;
 
   const form = (fields) => {
     const body = new FormData();
     body.append("csrfmiddlewaretoken", csrf());
     Object.keys(fields).forEach((k) => body.append(k, fields[k]));
     return body;
+  };
+
+  const reject = async (job, resp) => {
+    const status = resp ? resp.status : 0;
+    let text = "";
+    if (resp) { try { text = await resp.text(); } catch (err) { /* fine */ } }
+    if (job.onReject) job.onReject(status, text);
+    else say(status === 409 && text ? text : "That didn't save.");
   };
 
   const pump = async () => {
@@ -74,6 +83,22 @@
           resp = null;
         }
         if (!resp || resp.status >= 500) {
+          if (resp) {
+            // A hundred queued strokes must never wait forever behind one answer
+            // that keeps failing the same way. Different 5xx answers still retry.
+            if (job.lastStatus === resp.status) job.lastCount = (job.lastCount || 0) + 1;
+            else { job.lastStatus = resp.status; job.lastCount = 1; }
+          } else {
+            job.lastStatus = 0;
+            job.lastCount = 0;
+          }
+          if (resp && job.lastCount >= SAME_5XX_LIMIT) {
+            outbox.shift();
+            failures = 0;
+            retryMs = 2000;
+            await reject(job, resp);
+            continue;
+          }
           // Offline or the server's having a moment: keep it and try again.
           failures += 1;
           if (failures === 3) say("The board isn't saving yet. It'll keep trying.");
@@ -86,8 +111,8 @@
         retryMs = 2000;
         if (resp.ok) {
           if (job.onDone) job.onDone(resp);
-        } else if (job.onReject) {
-          job.onReject(resp.status, await resp.text());
+        } else {
+          await reject(job, resp);
         }
       }
     } finally {
@@ -97,7 +122,7 @@
 
   const enqueue = (url, fields, handlers) => {
     outbox.push(Object.assign({ url, fields }, handlers || {}));
-    pump();
+    return pump();
   };
 
   addEventListener("pagehide", () => {
@@ -106,6 +131,13 @@
       navigator.sendBeacon(job.url, form(job.fields));
     }
   });
+
+  if (globalThis.__vhubBoardTest) {
+    globalThis.__vhubBoardTest.enqueue = enqueue;
+    globalThis.__vhubBoardTest.outbox = outbox;
+    globalThis.__vhubBoardTest.pump = pump;
+    globalThis.__vhubBoardTest.say = say;
+  }
 
   // Drawing
 
@@ -316,7 +348,7 @@
       const s = { id: a.id, p: simplify(a.p, 0.8), c: a.c, w: a.w };
       strokes.set(s.id, s);
       drawStroke(prep2(), s, colors);
-      undoStack.push({ t: "add", ids: [s.id] });
+      undoStack.push({ t: "add", ids: [s.id], strokes: [s] });
       send(s);
     };
     // The ink layer with its transform, without clearing it.
@@ -394,8 +426,15 @@
         finish(a);
         drawLiveSoon();
       } else if (a.erased.length) {
-        undoStack.push({ t: "erase", strokes: a.erased });
-        enqueue(urls.delete, { ids: a.erased.map((s) => s.id).join(",") });
+        const erased = a.erased.slice();
+        undoStack.push({ t: "erase", strokes: erased });
+        enqueue(urls.delete, { ids: erased.map((s) => s.id).join(",") }, {
+          onReject: (status, text) => {
+            erased.forEach((s) => { strokes.set(s.id, s); gone.delete(s.id); });
+            redraw();
+            say(status === 409 && text ? text : "That didn't save.");
+          },
+        });
       }
       updateChrome();
     };
@@ -424,14 +463,20 @@
       if (!step) return;
       if (step.t === "add") {
         step.ids.forEach((id) => { strokes.delete(id); gone.add(id); });
-        enqueue(urls.delete, { ids: step.ids.join(",") });
+        enqueue(urls.delete, { ids: step.ids.join(",") }, {
+          onReject: (status, text) => {
+            (step.strokes || []).forEach((s) => { strokes.set(s.id, s); gone.delete(s.id); });
+            redraw();
+            say(status === 409 && text ? text : "That didn't save.");
+          },
+        });
       } else {
         step.strokes.forEach((s) => { strokes.set(s.id, s); gone.delete(s.id); });
         enqueue(urls.restore, { ids: step.strokes.map((s) => s.id).join(",") }, {
           onReject: (status, text) => {
             step.strokes.forEach((s) => { strokes.delete(s.id); gone.add(s.id); });
             redraw();
-            say(status === 409 ? text : "That didn't save.");
+            say(status === 409 && text ? text : "That didn't save.");
           },
         });
       }
@@ -461,7 +506,12 @@
       };
       redraw();
       if (window.vHub) window.vHub.later("board-clear", url, "Board cleared", back);
-      else enqueue(url(), {});
+      else enqueue(url(), {}, {
+        onReject: (status, text) => {
+          back();
+          say(status === 409 && text ? text : "That didn't clear.");
+        },
+      });
     };
 
     root.addEventListener("click", (e) => {
@@ -481,7 +531,11 @@
         updateChrome();
         enqueue(urls.restoreCleared, {}, {
           onDone: () => poll(),
-          onReject: (status, text) => say(status === 409 ? text : "That didn't come back. Try again."),
+          onReject: (status, text) => {
+            restorable = true;
+            updateChrome();
+            say(status === 409 && text ? text : "That didn't come back. Try again.");
+          },
         });
       }
     });

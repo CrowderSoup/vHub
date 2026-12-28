@@ -138,30 +138,20 @@ pub fn add_stroke(board_id: i64, client_id: str, points: Vec<i64>, color: str, w
     fail artery.BindingError { binding: "DB", reason: "board stroke was not inserted" }
 }
 
-fn in_clause(ids: Vec<str>) -> str {
-    let parts: Vec<str> = []
-    for _ in ids { parts.push("?") }
-    std.text.join(parts, ",")
-}
-
 pub fn delete_strokes(board_id: i64, ids: Vec<str>, now: i64) -> u64 needs { Db } fails { artery.BindingError } {
-    let sql = "WITH newrev(v) AS MATERIALIZED (SELECT revision + 1 FROM boards_board WHERE id = ?) UPDATE boards_stroke SET deleted_rev = (SELECT v FROM newrev), deleted_at = ?, clear_batch = NULL WHERE board_id = ? AND deleted_rev IS NULL AND client_id IN (${in_clause(ids.clone())})"
-    let params: Vec<artery.Value> = [vsuite.int(board_id), vsuite.text(vsuite.iso(now)), vsuite.int(board_id)]
-    for id in ids { params.push(vsuite.text(id)) }
-    let run = Db.run(sql, params)?
+    let ids_json = vsuite.json_texts(ids)
+    let sql = "WITH newrev(v) AS MATERIALIZED (SELECT revision + 1 FROM boards_board WHERE id = ?) UPDATE boards_stroke SET deleted_rev = (SELECT v FROM newrev), deleted_at = ?, clear_batch = NULL WHERE board_id = ? AND deleted_rev IS NULL AND client_id IN (SELECT value FROM json_each(?))"
+    let run = Db.run(sql, [vsuite.int(board_id), vsuite.text(vsuite.iso(now)), vsuite.int(board_id), vsuite.text(ids_json)])?
     run.changes
 }
 
 pub fn restore_strokes(board_id: i64, ids: Vec<str>, now: i64) -> RestoreOutcome needs { Db } fails { artery.BindingError } {
-    let sql = "WITH newrev(v) AS MATERIALIZED (SELECT revision + 1 FROM boards_board WHERE id = ?) UPDATE boards_stroke SET rev = (SELECT v FROM newrev), deleted_rev = NULL, deleted_at = NULL, clear_batch = NULL WHERE board_id = ? AND deleted_rev IS NOT NULL AND client_id IN (${in_clause(ids.clone())}) AND (SELECT COUNT(*) FROM boards_stroke s WHERE s.board_id = boards_stroke.board_id AND s.deleted_rev IS NULL) < 3000"
-    let params: Vec<artery.Value> = [vsuite.int(board_id), vsuite.int(board_id)]
-    for id in ids.clone() { params.push(vsuite.text(id)) }
-    let run = Db.run(sql, params)?
+    let ids_json = vsuite.json_texts(ids)
+    let sql = "WITH newrev(v) AS MATERIALIZED (SELECT revision + 1 FROM boards_board WHERE id = ?) UPDATE boards_stroke SET rev = (SELECT v FROM newrev), deleted_rev = NULL, deleted_at = NULL, clear_batch = NULL WHERE board_id = ? AND deleted_rev IS NOT NULL AND client_id IN (SELECT value FROM json_each(?)) AND (SELECT COUNT(*) FROM boards_stroke s WHERE s.board_id = boards_stroke.board_id AND s.deleted_rev IS NULL) < 3000"
+    let run = Db.run(sql, [vsuite.int(board_id), vsuite.int(board_id), vsuite.text(ids_json.clone())])?
     if run.changes > 0 { return .Done }
-    let check_sql = "SELECT COUNT(*) AS n FROM boards_stroke WHERE board_id = ? AND deleted_rev IS NOT NULL AND client_id IN (${in_clause(ids.clone())})"
-    let cparams: Vec<artery.Value> = [vsuite.int(board_id)]
-    for id in ids { cparams.push(vsuite.text(id)) }
-    let rows = Db.query(check_sql, cparams)?
+    let check_sql = "SELECT COUNT(*) AS n FROM boards_stroke WHERE board_id = ? AND deleted_rev IS NOT NULL AND client_id IN (SELECT value FROM json_each(?))"
+    let rows = Db.query(check_sql, [vsuite.int(board_id), vsuite.text(ids_json)])?
     if rows.len() == 1 && rows[0].int("n") > 0 { return .Full }
     .Done
 }
