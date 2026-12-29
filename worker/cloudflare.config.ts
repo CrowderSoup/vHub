@@ -10,6 +10,10 @@ const signupOpen = process.env.VHUB_SIGNUP_OPEN ?? "1";
 if (!dev && hubSource !== "live") throw new Error("HUB_SOURCE must be live outside development");
 if (signupOpen !== "0" && signupOpen !== "1") throw new Error("VHUB_SIGNUP_OPEN must be 0 or 1");
 
+// The addresses: names that are this Worker's own, and old names (pattern as in "old.example/*") that only reach it once their DNS goes through Cloudflare.
+const list = (s?: string) => (s || "").split(/[\s,]+/).filter(Boolean);
+const domains = list(process.env.VHUB_DOMAINS), routes = list(process.env.VHUB_ROUTES);
+
 export default defineConfig({
 	worker: {
 		name: process.env.VHUB_WORKER || "vhub",
@@ -17,7 +21,9 @@ export default defineConfig({
 		entrypoint: "./worker.js",
 		// One Durable Object per household for live fingerprints/SSE; exported class name Live.
 		exports: { HubLive: exports.durableObject({ storage: "sqlite" }) },
+		...(domains.length ? { domains } : {}),
 		triggers: [
+			...routes.map((pattern) => ({ type: "fetch" as const, pattern })),
 			{ type: "scheduled", schedule: "* * * * *" },
 			{ type: "scheduled", schedule: "0 3 * * *" },
 		],
