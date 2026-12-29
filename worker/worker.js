@@ -677,7 +677,19 @@ async function runScheduled(env, ctx, opts = {}) {
 	if (failed.length) throw new Error(`vHub scheduled jobs failed: ${failed.join(", ")}`);
 }
 
-async function moveRefusal(env, pathname) {
+// While vHub is closed. A page has to come back by itself: the kitchen screen's app only tries again when it can't connect,
+// so with an answer that doesn't reload it would stay on it until somebody walks up to it.
+function closedAnswer(request, text) {
+	const headers = { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "retry-after": "60" };
+	const page = (request.method === "GET" || request.method === "HEAD") && (request.headers.get("accept") || "").includes("text/html");
+	if (!page) return new Response(text + "\n", { status: 503, headers });
+	const [first, ...rest] = text.split(/(?<=\.) /);
+	const body = PAGE_500.replace("vHub: something went wrong", "vHub: back soon").replace("vHub hit a problem.", first)
+		.replace("Trying again in a moment…", [...rest, "This page tries again by itself."].join(" "));
+	return new Response(request.method === "HEAD" ? null : body, { status: 503, headers: { ...headers, "content-type": "text/html; charset=utf-8" } });
+}
+
+async function moveRefusal(env, request, pathname) {
 	if (pathname === "/healthz" || pathname === "/_dev/scheduled" || pathname.startsWith("/static/") || pathname.startsWith("/_load/") || pathname.startsWith("/_export/") || pathname.startsWith("/_ops/") || pathname.startsWith("/__internal/")) return null;
 	try {
 		const row = await env.DB.prepare("SELECT status FROM vhub_move_state WHERE id = 1").first();
@@ -691,9 +703,9 @@ async function moveRefusal(env, pathname) {
 		}
 	} catch (e) {
 		console.error("vhub: move gate failed:", e?.message ?? e);
-		return new Response("vHub is not ready.\n", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "retry-after": "60" } });
+		return closedAnswer(request, "vHub is not ready.");
 	}
-	return new Response("vHub is being moved. Try again shortly.\n", { status: 503, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff", "retry-after": "60" } });
+	return closedAnswer(request, "vHub is being moved. Try again shortly.");
 }
 
 async function handle(request, env, ctx) {
@@ -701,7 +713,7 @@ async function handle(request, env, ctx) {
 	const refused = configRefusal(env, "request");
 	if (refused) return refused;
 	const url = new URL(request.url);
-	const moving = await moveRefusal(env, url.pathname);
+	const moving = await moveRefusal(env, request, url.pathname);
 	if (moving) return moving;
 	if (env.DEV === "1" && request.method === "POST" && url.pathname === "/_dev/scheduled") {
 		try {
