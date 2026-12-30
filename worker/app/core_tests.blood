@@ -1,0 +1,116 @@
+namespace vhub
+
+fn hub_policy() -> vsuite.AddressPolicy { address_policy("https://hub.crowder.cloud", "https://hub.crowdersoup.com") }
+
+test "vHub old address: browser pages redirect, paired/shell and program routes answer" {
+    let p = hub_policy()
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/", "GET", p, false) == "send_on"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/household/settings/", "GET", p, false) == "send_on"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/photos/", "GET", p, false) == "send_on"
+    // A paired screen or kitchen shell at the old address is never redirected.
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/", "GET", p, true) == "answer"
+    // Answered at both addresses.
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/healthz", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/pair/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/pair/poll", "POST", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/activate/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/events", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/board/changes", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/accounts/oidc/pocketid/login/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/accounts/oidc/pocketid/login/callback/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/invite/token/", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/.well-known/assetlinks.json", "GET", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowdersoup.com/hub/list/items", "POST", p, false) == "answer"
+    assert vsuite.choice_for_request("https://hub.crowder.cloud/hub/", "GET", p, false) == "answer"
+}
+
+test "vHub old redirects keep path and query and stay on the main origin" {
+    let p = hub_policy()
+    let res = vsuite.redirect_response(p.app.main.clone(), "https://hub.crowdersoup.com/hub/week/?w=2", false)
+    assert res.status == 302 && res.headers.get("location") == .Some("https://hub.crowder.cloud/hub/week/?w=2")
+    let evil = vsuite.redirect_response(p.app.main.clone(), "https://hub.crowdersoup.com//evil.example/x", false)
+    assert evil.headers.get("location") == .Some("https://hub.crowder.cloud/")
+    let perm = vsuite.redirect_response(p.app.main.clone(), "https://hub.crowdersoup.com/", true)
+    assert perm.status == 301 && perm.headers.get("location") == .Some("https://hub.crowder.cloud/")
+}
+
+test "vHub 500 page reloads itself and login says Antigen" {
+    let page = page_500_html()
+    assert page.contains("http-equiv=\"refresh\" content=\"30\"")
+    assert page.contains("vHub hit a problem.")
+    let c = Ctx { req: artery.Request.of("GET", "/login/"), origin: "http://localhost", main_origin: "http://localhost", old_origin: "http://old", csrf: "token" }
+    let html = login_html(c, "", true)
+    assert html.contains("Sign in with Antigen") && html.contains("csrfmiddlewaretoken")
+    assert !html.contains("Pocket ID")
+}
+
+test "vHub next is relative only" {
+    assert vsuite.safe_next("/hub/?x=1", "/") == "/hub/?x=1"
+    assert vsuite.safe_next("https://hub.crowder.cloud/hub/", "/") == "/"
+    assert vsuite.safe_next("//evil.example/hub/", "/") == "/"
+}
+
+test "session bundle is one D1 query and keeps household latitude/longitude" {
+    provide { artery.Testing, Db.Memory } {
+        let cols: Vec<str> = []
+        let vals: Vec<artery.Value> = []
+        cols.push("session_key"); vals.push(vsuite.text("hash"))
+        cols.push("u_id"); vals.push(vsuite.int(7))
+        cols.push("username"); vals.push(vsuite.text("ada"))
+        cols.push("email"); vals.push(vsuite.text("ada@example.com"))
+        cols.push("first_name"); vals.push(vsuite.text("Ada"))
+        cols.push("last_name"); vals.push(vsuite.text("Lovelace"))
+        cols.push("is_staff"); vals.push(vsuite.int(0))
+        cols.push("is_superuser"); vals.push(vsuite.int(0))
+        cols.push("is_active"); vals.push(vsuite.int(1))
+        cols.push("m_id"); vals.push(vsuite.int(3))
+        cols.push("m_household_id"); vals.push(vsuite.int(5))
+        cols.push("m_user_id"); vals.push(vsuite.int(7))
+        cols.push("m_display_name"); vals.push(vsuite.text("Ada"))
+        cols.push("m_color"); vals.push(vsuite.text("#0F766E"))
+        cols.push("m_role"); vals.push(vsuite.text("admin"))
+        cols.push("m_assignee"); vals.push(vsuite.int(4))
+        cols.push("m_sort"); vals.push(vsuite.int(0))
+        cols.push("h_id"); vals.push(vsuite.int(5))
+        cols.push("h_name"); vals.push(vsuite.text("Home"))
+        cols.push("h_slug"); vals.push(vsuite.text("home"))
+        cols.push("h_timezone"); vals.push(vsuite.text("America/Denver"))
+        cols.push("h_ws"); vals.push(vsuite.int(2))
+        cols.push("h_projects"); vals.push(vsuite.text("[1]"))
+        cols.push("h_fahrenheit"); vals.push(vsuite.int(1))
+        cols.push("h_lat"); vals.push(artery.Value.Real { value: 39.7392 })
+        cols.push("h_lon"); vals.push(artery.Value.Real { value: -104.9903 })
+        cols.push("h_place"); vals.push(vsuite.text("Denver"))
+        artery.D1Control.answer(session_bundle_sql(), [artery.Row.of(cols, vals)])
+        let before = artery.D1Control.log().len()
+        let b = load_session_bundle("hash", 1000)?
+        assert artery.D1Control.log().len() == before + 1
+        assert b.account is .Some(a) && a.id == 7 && a.username == "ada"
+        assert b.membership is .Some(m) && m.id == 3 && m.role == "admin"
+        assert b.household is .Some(h) && h.id == 5 && h.name == "Home"
+        if b.household is .Some(h) {
+            assert h.latitude is .Some(lat) && lat > 39.7 && lat < 39.8
+            assert h.longitude is .Some(lon) && lon > -105.0 && lon < -104.9
+        }
+    }
+}
+
+test "household_by_id keeps latitude and longitude" {
+    provide { artery.Testing, Db.Memory } {
+        let cols: Vec<str> = []
+        let vals: Vec<artery.Value> = []
+        cols.push("id"); vals.push(vsuite.int(5))
+        cols.push("name"); vals.push(vsuite.text("Home"))
+        cols.push("slug"); vals.push(vsuite.text("home"))
+        cols.push("timezone"); vals.push(vsuite.text("America/Denver"))
+        cols.push("vtodo_workspace_id"); vals.push(artery.Value.Null)
+        cols.push("vtodo_chore_project_ids"); vals.push(vsuite.text("[]"))
+        cols.push("fahrenheit"); vals.push(vsuite.int(1))
+        cols.push("latitude"); vals.push(artery.Value.Real { value: 39.7392 })
+        cols.push("longitude"); vals.push(artery.Value.Real { value: -104.9903 })
+        cols.push("place_name"); vals.push(vsuite.text("Denver"))
+        artery.D1Control.answer("SELECT id, name, slug, timezone, vtodo_workspace_id, vtodo_chore_project_ids, fahrenheit, latitude, longitude, place_name FROM households_household WHERE id = ?", [artery.Row.of(cols, vals)])
+        let h = household_by_id(5)?
+        assert h is .Some(x) && x.latitude is .Some(lat) && lat == 39.7392 && x.longitude is .Some(lon) && lon == -104.9903
+    }
+}

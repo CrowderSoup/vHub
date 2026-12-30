@@ -1,0 +1,37 @@
+/// S5 routes: /household/, /household/settings/, /invite/<token>/.
+namespace vhub
+
+pub fn hh_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let path = c.path.clone()
+    let is_household = path == "/household/"
+    let is_settings = path == "/household/settings/"
+    let token: str = if path.starts_with("/invite/") && path.ends_with("/") && path.len() > 8 {
+        path[8..path.len() - 1].clone()
+    } else { "" }
+    let is_invite = token.len() > 0 && !token.contains("/")
+    if !(is_household || is_settings || is_invite) { return .None }
+    if is_invite {
+        let .Some(inv) = hh_open_invite_by_token(token.clone(), c.now)? else {
+            return .Some(html_response(404, hh_invite_gone_html(c.clone())))
+        }
+        if c.account is .Some(acct) {
+            if hh_accept_invite(inv.clone(), acct.id, c.now)? {
+                hh_flash(c.clone(), "success", "Welcome to ${inv.household_name}!")?
+                return .Some(vsuite.go("/household/"))
+            }
+            return .Some(html_response(404, hh_invite_gone_html(c.clone())))
+        }
+        return .Some(html_response(200, hh_invite_login_html(c.clone(), inv)))
+    }
+    let a = match require_household(c.clone())? {
+        .Ok(x) => x,
+        .Err(res) => return .Some(res),
+    }
+    if is_settings {
+        if !(a.membership is .Some(m) && m.role == "admin") { return .Some(html_response(404, "")) }
+        if c.method == "POST" { return .Some(hh_settings_post(c.clone(), a)?) }
+        return .Some(hh_settings_get(c.clone(), a)?)
+    }
+    if c.method == "POST" { return .Some(hh_household_post(c.clone(), a)?) }
+    .Some(hh_household_page(c.clone(), a)?)
+}

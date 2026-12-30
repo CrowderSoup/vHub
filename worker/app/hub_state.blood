@@ -1,0 +1,479 @@
+/// S6 hub state: read-cache wrappers (generation captured before upstream), tile grouping,
+/// visible lists overrides/hiding/order, week/peek rows, and fixed ?idle= parsing (BUGS #1).
+namespace vhub
+
+pub struct HubTile {
+    pub key: str = ""
+    pub name: str = ""
+    pub initial: str = ""
+    pub color: str = "#0F766E"
+    pub chores: Vec<Chore> = []
+    pub member: Option<Membership> = .None
+}
+
+pub struct WeekChore {
+    pub chore: Chore = Chore {}
+    pub name: str = ""
+    pub initial: str = ""
+    pub color: str = "#6E7A86"
+}
+
+pub struct WeekDay {
+    pub date_days: i64 = 0
+    pub date: str = ""
+    pub events: Vec<AgendaEvent> = []
+    pub chores: Vec<WeekChore> = []
+    pub is_today: bool = false
+    pub is_past: bool = false
+}
+
+pub struct WeekPeekEvent { pub date_days: i64 = 0, pub event: AgendaEvent = AgendaEvent {} }
+pub struct PeekRow { pub days: str = "", pub event: AgendaEvent = AgendaEvent {} }
+
+pub struct Week {
+    pub monday_days: i64 = 0
+    pub monday: str = ""
+    pub offset: i64 = 0
+    pub days: Vec<WeekDay> = []
+    pub peek: Vec<WeekPeekEvent> = []
+    pub has_calendars: bool = false
+    pub calendar_errors: i64 = 0
+    pub chores_error: str = ""
+}
+
+pub fn hub_initial(name: str) -> str {
+    if name.len() == 0 { return "" }
+    let c = name.byte(0)
+    let up: u8 = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+    let out: str = ""
+    out.push_scalar(up.to_u32())
+    out
+}
+
+pub fn hub_members(household_id: i64) -> Vec<Membership> needs { Db } fails { artery.BindingError } {
+    let out: Vec<Membership> = []
+    let rows = Db.query("SELECT id, household_id, user_id, display_name, color, role, vtodo_assignee_id, sort_order FROM households_householdmember WHERE household_id = ? ORDER BY sort_order, id", [vsuite.int(household_id)])?
+    for r in rows {
+        let uid: Option<i64> = if r.is_null("user_id") { .None } else { .Some(r.int("user_id")) }
+        let _ = uid
+        let assignee: Option<i64> = if r.is_null("vtodo_assignee_id") { .None } else { .Some(r.int("vtodo_assignee_id")) }
+        out.push(Membership {
+            id: r.int("id"), household_id: r.int("household_id"), user_id: r.int("user_id"),
+            display_name: r.text("display_name"), color: r.text("color"), role: r.text("role"),
+            vtodo_assignee_id: assignee, sort_order: r.int("sort_order"),
+        })
+    }
+    out
+}
+
+fn chore_to_json(c: Chore) -> str {
+    let o = vsuite.Obj.new()
+    o.int("id", c.id); o.text("title", c.title)
+    if c.assignee_id is .Some(v) { o.int("assignee_id", v) } else { o.raw("assignee_id", "null") }
+    if c.due_date is .Some(v) { o.text("due_date", v) } else { o.raw("due_date", "null") }
+    o.text("status", c.status); o.bool("done", c.done)
+    if c.recurrence_days is .Some(v) { o.int("recurrence_days", v) } else { o.raw("recurrence_days", "null") }
+    o.text("recurrence_from", c.recurrence_from)
+    o.done()
+}
+
+fn chores_json(items: Vec<Chore>) -> str {
+    let parts: Vec<str> = []
+    for c in items { parts.push(chore_to_json(c)) }
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn chore_parse(v: std.json.Value) -> Chore {
+    let due_val = vsuite.text_at(v.clone(), "due_date") ?? ""
+    Chore {
+        id: vsuite.int_at(v.clone(), "id") ?? 0,
+        title: vsuite.text_at(v.clone(), "title") ?? "",
+        assignee_id: json_int_or_none(v.clone(), "assignee_id"),
+        due_date: if due_val.len() > 0 { .Some(due_val) } else { .None },
+        status: vsuite.text_at(v.clone(), "status") ?? "",
+        done: vsuite.is_true(v.clone(), "done"),
+        recurrence_days: json_int_or_none(v.clone(), "recurrence_days"),
+        recurrence_from: vsuite.text_at(v, "recurrence_from") ?? "",
+    }
+}
+
+fn chores_parse(text: str) -> Vec<Chore> {
+    let out: Vec<Chore> = []
+    if vsuite.parsed(text) is .Some(v) {
+        if vsuite.list_at(v, "0") is .Some(_) { }
+        match v {
+            .List { items } => {
+                for i in 0..items.len() { out.push(chore_parse(items[i].clone())) }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn lists_json(items: Vec<HubList>) -> str {
+    let parts: Vec<str> = []
+    for l in items {
+        let iparts: Vec<str> = []
+        for i in l.items {
+            let io = vsuite.Obj.new(); io.text("id", i.id); io.text("text", i.text); io.bool("checked", i.checked)
+            iparts.push(io.done())
+        }
+        let lo = vsuite.Obj.new(); lo.text("id", l.id); lo.text("title", l.title)
+        lo.raw("items", "[${std.text.join(iparts, ",")}]")
+        parts.push(lo.done())
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+fn lists_parse(text: str) -> Vec<HubList> {
+    let out: Vec<HubList> = []
+    if vsuite.parsed(text) is .Some(v) {
+        match v {
+            .List { items } => {
+                for i in 0..items.len() {
+                    let lv = items[i].clone()
+                    let li: Vec<ListItem> = []
+                    for iv in vsuite.list_at(lv.clone(), "items") ?? [] {
+                        li.push(ListItem {
+                            id: vsuite.text_at(iv.clone(), "id") ?? "",
+                            text: vsuite.text_at(iv.clone(), "text") ?? "",
+                            checked: vsuite.is_true(iv, "checked"),
+                        })
+                    }
+                    out.push(HubList { id: vsuite.text_at(lv.clone(), "id") ?? "", title: vsuite.text_at(lv, "title") ?? "", items: li })
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn hub_today_for(household: Household, now: i64) -> str {
+    local_date_iso(now, household.timezone.clone())
+}
+
+/// Today's chores with the 30 s read cache. The generation is captured BEFORE upstream; a
+/// write that bumps it while the read is slow means this answer is stored under the old
+/// generation and never served as fresh.
+pub fn hub_chores_cached(household: Household, today: str, now: i64, fresh: bool) -> Vec<Chore> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let gen = read_generation(household.id)?
+    let name = "chores:${household.vtodo_workspace_id ?? -1}:${household.vtodo_chore_project_ids}:${today}"
+    if !fresh {
+        if read_cache_get_fresh(household.id, gen, name.clone(), false, now)? is .Some(cached) {
+            return chores_parse(cached)
+        }
+    }
+    let items = chores_for(household, today, now)?
+    let encoded = chores_json(items.clone())
+    read_cache_put(household.id, gen, name, encoded, now)?
+    items
+}
+
+pub fn hub_upcoming_cached(household: Household, today: str, until: str, now: i64, fresh: bool) -> Vec<Chore> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let gen = read_generation(household.id)?
+    let name = "upcoming:${household.vtodo_workspace_id ?? -1}:${household.vtodo_chore_project_ids}:${today}:${until}"
+    if !fresh {
+        if read_cache_get_fresh(household.id, gen, name.clone(), false, now)? is .Some(cached) {
+            return chores_parse(cached)
+        }
+    }
+    let items = upcoming_chores_for(household, today, until, now)?
+    let encoded = chores_json(items.clone())
+    read_cache_put(household.id, gen, name, encoded, now)?
+    items
+}
+
+pub struct ListRow {
+    pub id: str = ""
+    pub title_override: str = ""
+    pub sort_order: i64 = 0
+    pub is_hidden: bool = false
+}
+
+pub fn hub_list_rows(household_id: i64) -> Vec<ListRow> needs { Db } fails { artery.BindingError } {
+    let out: Vec<ListRow> = []
+    let rows = Db.query("SELECT vjournal_list_id, title_override, sort_order, is_hidden FROM households_householdlist WHERE household_id = ? ORDER BY sort_order, id", [vsuite.int(household_id)])?
+    for r in rows {
+        out.push(ListRow { id: r.text("vjournal_list_id"), title_override: r.text("title_override"), sort_order: r.int("sort_order"), is_hidden: r.int("is_hidden") == 1 })
+    }
+    out
+}
+
+/// Visible lists: no configured rows means all source lists; otherwise configured rows not
+/// hidden in their order, with title overrides applied and missing lists dropped.
+pub fn hub_visible_lists(household: Household, now: i64, fresh: bool) -> Vec<HubList> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let rows = hub_list_rows(household.id)?
+    if rows.len() == 0 {
+        let gen = read_generation(household.id)?
+        let name = "lists:*"
+        if !fresh {
+            if read_cache_get_fresh(household.id, gen, name.clone(), false, now)? is .Some(cached) {
+                return lists_parse(cached)
+            }
+        }
+        let fetched = lists_for(household, .None, now)?
+        // Don't cache an empty result: vJournal omits lists it couldn't fetch, so an empty
+        // answer after a failure must be retried rather than hiding feeds for 30 s.
+        if fetched.len() > 0 {
+            let encoded = lists_json(fetched.clone())
+            read_cache_put(household.id, gen, name, encoded, now)?
+        }
+        return fetched
+    }
+    let visible_rows: Vec<ListRow> = []
+    let ids: Vec<str> = []
+    for row in rows {
+        if !row.is_hidden {
+            ids.push(row.id.clone())
+            visible_rows.push(row.clone())
+        }
+    }
+    if ids.len() == 0 { return [] }
+    let gen = read_generation(household.id)?
+    let name = "lists:${std.text.join(ids, ",")}"
+    let mut_fetched: Vec<HubList> = []
+    if !fresh && read_cache_get_fresh(household.id, gen, name.clone(), false, now)? is .Some(cached) {
+        mut_fetched = lists_parse(cached)
+    } else {
+        let requested = ids.len()
+        mut_fetched = lists_for(household, .Some(ids), now)?
+        if mut_fetched.len() == requested {
+            let encoded = lists_json(mut_fetched.clone())
+            read_cache_put(household.id, gen, name, encoded, now)?
+        }
+    }
+    let out: Vec<HubList> = []
+    for row in visible_rows {
+        let mut_found = false
+        for l in mut_fetched.clone() {
+            if l.id == row.id {
+                let title: str = if row.title_override.len() > 0 { row.title_override.clone() } else { l.title.clone() }
+                out.push(HubList { id: l.id.clone(), title, items: l.items.clone() })
+                mut_found = true
+                break
+            }
+        }
+        let _ = mut_found
+    }
+    out
+}
+
+pub fn hub_tiles_for(household_id: i64, chores: Vec<Chore>) -> Vec<HubTile> needs { Db } fails { artery.BindingError } {
+    let members = hub_members(household_id)?
+    let tiles: Vec<HubTile> = []
+    let claimed: Vec<i64> = []
+    for m in members {
+        let mine: Vec<Chore> = []
+        for c in chores.clone() {
+            if m.vtodo_assignee_id is .Some(a) && c.assignee_id is .Some(ca) && a == ca {
+                mine.push(c.clone()); claimed.push(c.id)
+            }
+        }
+        tiles.push(HubTile { key: "${m.id}", name: m.display_name.clone(), initial: hub_initial(m.display_name.clone()), color: m.color.clone(), chores: mine, member: .Some(m.clone()) })
+    }
+    let rest: Vec<Chore> = []
+    for c in chores {
+        if !claimed.contains(c.id) { rest.push(c.clone()) }
+    }
+    if rest.len() > 0 {
+        tiles.push(HubTile { key: "everyone", name: "Everyone", initial: "★", color: "#6E7A86", chores: rest, member: .None })
+    }
+    tiles
+}
+
+pub fn tile_done_count(t: HubTile) -> i64 {
+    let n: i64 = 0
+    for c in t.chores { if c.done { n += 1 } }
+    n
+}
+pub fn tile_all_done(t: HubTile) -> bool {
+    t.chores.len() > 0 && tile_done_count(t.clone()) == t.chores.len().to_i64()
+}
+pub fn tile_percent(t: HubTile) -> i64 {
+    let total = t.chores.len().to_i64()
+    if total == 0 { return 0 }
+    let v: f64 = 100.0 * tile_done_count(t).to_f64() / total.to_f64()
+    v.round_ties_even().to_i64()
+}
+pub fn tile_next_title(t: HubTile) -> str {
+    for c in t.chores { if !c.done { return c.title.clone() } }
+    ""
+}
+
+/// Fixed ?idle= parsing: blank/invalid/negative falls back to config idle_after_seconds; huge
+/// values clamp to a day. Never 500s (BUGS #1).
+pub fn hub_safe_idle(raw: str, fallback: i64) -> i64 {
+    let t = vsuite.trim(raw)
+    if t.len() == 0 { return fallback }
+    let n: i64 = (try std.num.parse_i64(t)).ok() ?? return fallback
+    if n <= 0 { fallback } else if n > 86400 { 86400 } else { n }
+}
+
+pub fn hub_undo_seconds() -> i64 { 10 }
+
+pub fn week_for_state(household: Household, now: i64, offset: i64) -> Week needs { Db, artery.Fetch, artery.Crypto, artery.Vars } fails { artery.BindingError } {
+    let tz = household.timezone.clone()
+    let today_days = cal_today_days(now, tz.clone())
+    let wd = floor_mod(today_days + 3, 7)
+    let monday = today_days - wd + offset * 7
+    let today = date_from_days(today_days)
+    let sunday = date_from_days(monday + 6)
+    let agenda = agenda_for_range(household.id, tz.clone(), now, 14, .Some(monday), false)?
+    let members = hub_members(household.id)?
+    let mut_today_chores: Vec<Chore> = []
+    let mut_upcoming_chores: Vec<Chore> = []
+    let mut_chores_error: str = ""
+    if sunday >= today {
+        let got_today: Result<Vec<Chore>, SourceError> = try {
+            if monday <= today_days {
+                let cc = hub_chores_cached(household.clone(), today.clone(), now, false)?
+                let out: Vec<Chore> = []
+                for c in cc { if !c.done { out.push(c.clone()) } }
+                .Ok(out)
+            } else { .Ok([]) }
+        } catch {
+            SourceError { message } => .Err(SourceError { message }),
+            artery.BindingError { .. } => .Err(SourceError { message: "binding" }),
+        }
+        let got_up: Result<Vec<Chore>, SourceError> = try {
+            let cc = hub_upcoming_cached(household.clone(), today.clone(), sunday.clone(), now, false)?
+            let out: Vec<Chore> = []
+            for c in cc {
+                if c.due_date is .Some(d) {
+                    if date_days(d.clone()) is .Some(dd) && dd >= monday { out.push(c.clone()) }
+                }
+            }
+            .Ok(out)
+        } catch {
+            SourceError { message } => .Err(SourceError { message }),
+            artery.BindingError { .. } => .Err(SourceError { message: "binding" }),
+        }
+        match got_today {
+            .Ok(items) => { for c in items { mut_today_chores.push(c.clone()) } }
+            .Err(_) => { mut_chores_error = "Couldn't reach vTodo, so chores aren't shown.".clone() }
+        }
+        match got_up {
+            .Ok(items) => { for c in items { mut_upcoming_chores.push(c.clone()) } }
+            .Err(_) => { if mut_chores_error.len() == 0 { mut_chores_error = "Couldn't reach vTodo, so chores aren't shown.".clone() } }
+        }
+    }
+    let days: Vec<WeekDay> = []
+    for i in 0..7 {
+        let dd = monday + i.to_i64()
+        let base = agenda.days[i].clone()
+        let mut_list: Vec<WeekChore> = []
+        let combined: Vec<(Chore, bool)> = []
+        for c in mut_today_chores.clone() { combined.push((c.clone(), true)) }
+        for c in mut_upcoming_chores.clone() { combined.push((c.clone(), false)) }
+        for (c, is_today_chore) in combined {
+            let place_today: bool = is_today_chore && dd == today_days
+            let place_due: bool = !is_today_chore && c.due_date is .Some(d) && date_days(d) == .Some(dd)
+            if place_today || place_due {
+                let mut_name: str = "Everyone".clone()
+                let mut_initial: str = "★".clone()
+                let mut_color: str = "#6E7A86".clone()
+                if c.assignee_id is .Some(aid) {
+                    for m in members.clone() {
+                        if m.vtodo_assignee_id is .Some(ma) && ma == aid {
+                            mut_name = m.display_name.clone(); mut_initial = hub_initial(m.display_name.clone()); mut_color = m.color.clone()
+                        }
+                    }
+                }
+                mut_list.push(WeekChore { chore: c.clone(), name: mut_name, initial: mut_initial, color: mut_color })
+            }
+        }
+        days.push(WeekDay {
+            date_days: dd, date: base.date.clone(), events: base.events.clone(), chores: mut_list,
+            is_today: base.is_today, is_past: base.is_past,
+        })
+    }
+    let peek: Vec<WeekPeekEvent> = []
+    for i in 7..agenda.days.len() {
+        for e in agenda.days[i].events.clone() {
+            peek.push(WeekPeekEvent { date_days: agenda.days[i].date_days, event: e.clone() })
+        }
+    }
+    Week {
+        monday_days: monday, monday: date_from_days(monday), offset,
+        days, peek, has_calendars: agenda.has_sources, calendar_errors: agenda.errors, chores_error: mut_chores_error,
+    }
+}
+
+pub fn week_day_shown_events(d: WeekDay) -> Vec<AgendaEvent> {
+    let out: Vec<AgendaEvent> = []
+    let n = if d.events.len() > 6 { 6 } else { d.events.len() }
+    for i in 0..n { out.push(d.events[i].clone()) }
+    out
+}
+
+pub fn week_day_shown_chores(d: WeekDay) -> Vec<WeekChore> {
+    let out: Vec<WeekChore> = []
+    let have = if d.events.len() > 6 { 6 } else { d.events.len() }
+    let room: u64 = 6 - have
+    let n = if d.chores.len() > room { room } else { d.chores.len() }
+    for i in 0..n { out.push(d.chores[i].clone()) }
+    out
+}
+
+pub fn week_day_more(d: WeekDay) -> i64 {
+    let se = if d.events.len() > 6 { 6 } else { d.events.len() }.to_i64()
+    let sc = week_day_shown_chores(d.clone()).len().to_i64()
+    d.events.len().to_i64() + d.chores.len().to_i64() - se - sc
+}
+
+fn label_days(dates: Vec<i64>) -> str {
+    let sorted: Vec<i64> = []
+    for d in dates {
+        let mut_has = false
+        for x in sorted.clone() { if x == d { mut_has = true } }
+        if !mut_has { sorted.push(d) }
+    }
+    sorted.sort_by { a, b => a.cmp(b) }
+    if sorted.len() >= 3 && sorted[sorted.len() - 1] - sorted[0] == (sorted.len() - 1).to_i64() {
+        return "${cal_weekday_short(sorted[0])}–${cal_weekday_short(sorted[sorted.len() - 1])}"
+    }
+    let parts: Vec<str> = []
+    for d in sorted { parts.push(cal_weekday_short(d)) }
+    std.text.join(parts, ", ")
+}
+
+pub fn week_peek_rows(week: Week, tz: str) -> Vec<PeekRow> {
+    let keys: Vec<str> = []
+    let dates: Vec<Vec<i64>> = []
+    let events: Vec<AgendaEvent> = []
+    for p in week.peek {
+        let e = p.event.clone()
+        let time_key: str = if e.all_day { "a".clone() } else {
+            let sod = floor_mod(local_seconds(e.start, tz.clone()), 86400)
+            "t${sod}"
+        }
+        let key = "${e.title}|${e.all_day}|${time_key}"
+        let mut_idx: Option<u64> = .None
+        for i in 0..keys.len() { if keys[i] == key { mut_idx = .Some(i) } }
+        if mut_idx is .Some(i) {
+            dates[i].push(p.date_days)
+        } else {
+            keys.push(key); dates.push([p.date_days]); events.push(e)
+        }
+    }
+    let out: Vec<PeekRow> = []
+    for i in 0..keys.len() {
+        out.push(PeekRow { days: label_days(dates[i].clone()), event: events[i].clone() })
+    }
+    out
+}
+
+pub fn week_peek_shown(week: Week, tz: str) -> Vec<PeekRow> {
+    let rows = week_peek_rows(week, tz)
+    let out: Vec<PeekRow> = []
+    let n = if rows.len() > 5 { 5 } else { rows.len() }
+    for i in 0..n { out.push(rows[i].clone()) }
+    out
+}
+
+pub fn week_peek_more(week: Week, tz: str) -> i64 {
+    let n = week_peek_rows(week, tz).len().to_i64()
+    if n > 5 { n - 5 } else { 0 }
+}

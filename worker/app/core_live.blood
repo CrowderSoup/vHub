@@ -1,0 +1,116 @@
+/// S0+S10 shared Durable Object class (binding LIVE, export HubLive). One object per household
+/// holds hibernating WebSockets for /hub/events; a 10 s alarm while screens are connected
+/// checks the fingerprint and broadcasts changed; heartbeat comments live in the Worker only.
+@derive(artery.DurableObject) @artery.binding("LIVE")
+pub service HubLive {
+    fn init(obj: artery.Durable) fails { artery.BindingError };
+    fn on_connect(obj: artery.Durable, socket: artery.Socket) fails { artery.BindingError };
+    fn on_message(obj: artery.Durable, socket: artery.Socket, text: str) fails { artery.BindingError };
+    fn on_close(obj: artery.Durable, socket: artery.Socket, code: u64, reason: str) fails { artery.BindingError };
+    fn alarm(obj: artery.Durable) fails { artery.BindingError };
+    fn publish(obj: artery.Durable, channel: str, text: str) -> i64 fails { artery.BindingError };
+    fn stats(obj: artery.Durable) -> str fails { artery.BindingError };
+}
+
+fn live_report(message: str) -> () needs { artery.Fetch } fails { artery.BindingError } {
+    let o = vsuite.Obj.new()
+    o.text("message", message)
+    let req = artery.Request { method: "POST", url: "https://report.internal/live", body: std.bytes.of_str(o.done()) }
+    req.headers.set("content-type", "application/json")
+    let res = artery.Fetch.send(req)?
+    let _ = res.status
+    ()
+}
+
+fn live_report_safe(message: str) -> () needs { artery.Fetch, artery.host.Sys } {
+    let out: Option<()> = try {
+        live_report(message)?
+        .Some(())
+    } catch {
+        artery.BindingError { reason } => {
+            let _ = artery.host.log("vhub live report failed: ${reason}")
+            .None
+        }
+    }
+    let _ = out
+}
+
+pub layer HubLive.Live: HubLive needs { artery.Sockets, artery.Storage, Db, artery.Fetch, artery.Crypto, artery.Vars, artery.host.Sys } {
+    fn init(obj: artery.Durable) fails { artery.BindingError } { vsuite.live_init(obj)? }
+    fn on_connect(obj: artery.Durable, socket: artery.Socket) fails { artery.BindingError } {
+        vsuite.live_on_connect(obj, socket)?
+        // Give the Worker stream a moment to attach its listener, then run a catch-up check.
+        obj.set_alarm_in(100)?
+    }
+    fn on_message(obj: artery.Durable, socket: artery.Socket, text: str) fails { artery.BindingError } { vsuite.live_on_message(obj, socket, text)? }
+    fn on_close(obj: artery.Durable, socket: artery.Socket, code: u64, reason: str) fails { artery.BindingError } {
+        vsuite.live_on_close(obj, socket, code, reason)?
+        let socks = artery.Sockets.sockets(obj)?
+        if socks.len() == 0 {
+            let _ = obj.cancel_alarm()?
+        }
+    }
+    fn alarm(obj: artery.Durable) fails { artery.BindingError } {
+        let name = obj.name.clone()
+        let mut_hid: i64 = 0
+        if name.len() > 10 {
+            mut_hid = (try std.num.parse_i64(name[10..name.len()].clone())).ok() ?? 0
+        }
+        let mut_failed: bool = false
+        let st_rows = try { Db.query("SELECT status FROM vhub_move_state WHERE id = 1", [])? } catch { artery.BindingError { .. } => [] }
+        if st_rows.len() == 1 && st_rows[0].text("status") != "open" {
+            try { obj.cancel_alarm()? } catch { artery.BindingError { reason } => { let _ = artery.host.log("vhub live alarm close cancel failed: ${reason}") } }
+            return
+        }
+        let check: Option<()> = try {
+            if mut_hid > 0 {
+                let nrows = Db.query("SELECT unixepoch() AS now", [])?
+                let now: i64 = if nrows.len() == 1 { nrows[0].int("now") } else { 0 }
+                if now > 0 {
+                    let cur = vhub.live_compute_fingerprint(mut_hid, now)?
+                    let stored = obj.get("fp")? ?? ""
+                    if stored.len() == 0 {
+                        let _ = obj.put("fp", cur.clone())?
+                    } else if stored != cur {
+                        let _ = obj.put("fp", cur.clone())?
+                        let _ = vsuite.live_publish(obj, name.clone(), "1")?
+                    }
+                }
+            }
+            .Some(())
+        } catch {
+            artery.BindingError { reason } => {
+                mut_failed = true
+                let msg = "vhub live alarm failed for household ${mut_hid}: ${reason}"
+                let _ = artery.host.log(msg.clone())
+                live_report_safe(msg)
+                .None
+            }
+        }
+        let _ = check
+        let socks_opt: Option<Vec<artery.Socket>> = try { .Some(artery.Sockets.sockets(obj)?) } catch {
+            artery.BindingError { reason } => {
+                let msg = "vhub live alarm could not list sockets: ${reason}"
+                let _ = artery.host.log(msg.clone())
+                live_report_safe(msg)
+                .None
+            }
+        }
+        // Always set the next alarm, even after an error; failures back off longer.
+        let delay: u64 = if mut_failed { 15000u64 } else { 10000u64 }
+        if socks_opt is .Some(socks) && socks.len() == 0 {
+            try { obj.cancel_alarm()? } catch { artery.BindingError { reason } => { let msg = "vhub live alarm cancel failed: ${reason}"; let _ = artery.host.log(msg.clone()); live_report_safe(msg) } }
+        } else {
+            try { obj.set_alarm_in(delay)? } catch { artery.BindingError { reason } => { let msg = "vhub live alarm reschedule failed: ${reason}"; let _ = artery.host.log(msg.clone()); live_report_safe(msg) } }
+        }
+    }
+    fn publish(obj: artery.Durable, channel: str, text: str) -> i64 fails { artery.BindingError } {
+        vsuite.live_publish(obj, channel, text)?
+    }
+    fn stats(obj: artery.Durable) -> str fails { artery.BindingError } {
+        let n = vsuite.live_socket_count(obj)?
+        let o = vsuite.Obj.new()
+        o.int("sockets", n)
+        o.done()
+    }
+}

@@ -1,0 +1,65 @@
+namespace vhub
+
+test "src date and ISO datetime helpers: offsets, Z, fractions, local Denver date" {
+    assert date_days("1970-01-01") == .Some(0)
+    assert date_days("2026-11-25") == .Some(20782)
+    assert date_days("2026-11-25T06:30:00Z") == .Some(20782)
+    assert date_days("bad") == .None
+    assert date_from_days(20782) == "2026-11-25"
+    assert date_add_days("2026-11-25", 1) == "2026-11-26"
+    assert date_add_days("2026-12-31", 1) == "2027-01-01"
+    assert date_add_days("2024-02-28", 1) == "2024-02-29"
+    let base: i64 = 1795586400 // 2026-11-25T06:00:00Z
+    assert iso_epoch_seconds("2026-11-25T06:00:00Z") == .Some(base)
+    assert iso_epoch_seconds("2026-11-25T06:00:00.123Z") == .Some(base)
+    assert iso_epoch_seconds("2026-11-24T23:00:00-07:00") == .Some(base)
+    assert iso_epoch_seconds("2026-11-25T06:00:00+00:00") == .Some(base)
+    assert iso_epoch_seconds("2026-11-25T06:00:00") == .Some(base)
+    assert iso_epoch_seconds("nope") == .None
+    // 06:30Z on the 26th is still 23:30 on the 25th in Denver.
+    assert local_date_iso(1795586400 + 1800 + 86400, "America/Denver") == "2026-11-25"
+    assert local_date_iso(1795704000, "America/Denver") == "2026-11-26"
+    assert head200("abcdefghij") == "abcdefghij"
+    let long = "1234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345"
+    assert head200(long).len() == 200
+}
+
+test "src JSON helpers and chore subtitles match Django" {
+    let v = vsuite.parsed("{\"id\": 7, \"name\": \"x\", \"is_archived\": false, \"color\": null, \"n\": \"12\"}") ?? std.json.Value.Null
+    assert json_truthy(v.clone(), "is_archived") == false
+    assert json_truthy(v.clone(), "id") == true
+    assert json_int_or_none(v.clone(), "id") == .Some(7)
+    assert json_int_or_none(v.clone(), "n") == .Some(12)
+    assert json_int_or_none(v.clone(), "color") == .None
+    let daily = Chore { id: 1, title: "Bed", due_date: .Some("2026-11-25"), done: false, recurrence_days: .Some(1), recurrence_from: "due_date" }
+    assert chore_subtitle(daily, "2026-11-25") == "Daily"
+    let late = Chore { id: 2, title: "Dust", due_date: .Some("2026-11-22"), done: false, recurrence_days: .Some(7), recurrence_from: "completion" }
+    // 2026-11-22 is a Sunday.
+    assert chore_subtitle(late, "2026-11-25") == "Weekly · since Sunday"
+    let overdue_one = Chore { id: 3, title: "Porch", due_date: .Some("2026-11-24"), done: false, recurrence_days: .Some(14), recurrence_from: "" }
+    assert chore_subtitle(overdue_one, "2026-11-25") == "Every 14 days · since yesterday"
+    let done = Chore { id: 4, title: "Done", due_date: .Some("2026-11-20"), done: true, recurrence_days: .None }
+    assert chore_subtitle(done, "2026-11-25") == ""
+}
+
+test "src fixture embeds cpu.json: workspace, statuses, projects, assignees, lists shape" {
+    let ws = fixture_workspaces()
+    assert ws.len() == 1 && ws[0].id == 4 && ws[0].name == "CPU"
+    let projects = fixture_projects(4)
+    assert projects.len() == 1 && projects[0].id == 1 && projects[0].name == "Chores"
+    assert fixture_projects(9).len() == 0
+    let people = fixture_assignees(4)
+    assert people.len() == 4 && people[0].id == 1 && people[3].name == "Rosa Jones"
+    let data = fixture_data()
+    assert fixture_workspace_id(data.clone()) == 4
+    assert fixture_done_status(data.clone()) == "done"
+    let tasks = vsuite.list_at(data.clone(), "tasks") ?? []
+    assert tasks.len() == 13
+    let lists = vsuite.list_at(data.clone(), "lists") ?? []
+    assert lists.len() == 2
+    assert vsuite.text_at(lists[0].clone(), "id") == .Some("aaaaaaaa-0000-4000-8000-000000000001")
+    assert vsuite.text_at(lists[0], "title") == .Some("Grocery List")
+    assert strip_list_suffix(path_last_segment("/Home/Grocery List.list")) == "Grocery List"
+    assert strip_list_suffix(path_last_segment("Costco.list")) == "Costco"
+    assert strip_list_suffix(path_last_segment("Odd")) == "Odd"
+}

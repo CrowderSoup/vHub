@@ -1,0 +1,352 @@
+/// S2 fixture source: the shipped cpu.json, parsed from an embedded copy, with writes kept in
+/// D1 (per household) so dev/tests across isolates see them; production live mode ignores it.
+namespace vhub
+
+const CPU_FIXTURE_JSON: str = """
+{
+  "_about": "A made-up household. Due dates are days from today (due_offset) so the prototype always has something due. The people, chores and lists are all invented.",
+  "workspace_id": 4,
+  "chore_project_ids": [1],
+  "statuses": [
+    {"slug": "backlog", "name": "Backlog", "is_done": false},
+    {"slug": "todo", "name": "To Do", "is_done": false},
+    {"slug": "in_progress", "name": "In Progress", "is_done": false},
+    {"slug": "done", "name": "Done", "is_done": true}
+  ],
+  "assignees": [
+    {"id": 1, "name": "CrowderSoup"},
+    {"id": 3, "name": "Avery Jones"},
+    {"id": 4, "name": "Eloise Jones"},
+    {"id": 5, "name": "Rosa Jones"}
+  ],
+  "tasks": [
+    {"id": 490, "title": "Sweep the porch (quick)", "status": "backlog", "project": 1, "assignee": null, "due_offset": -2, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 523, "title": "Clean the fish tank (glass + filter)", "status": "backlog", "project": 1, "assignee": null, "due_offset": -1, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 491, "title": "Sweep the porch (deep)", "status": "backlog", "project": 1, "assignee": null, "due_offset": 1, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 534, "title": "Water the plants", "status": "backlog", "project": 1, "assignee": null, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "due_date"},
+    {"id": 453, "title": "Dust the shelves", "status": "todo", "project": 1, "assignee": 1, "due_offset": -2, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 9001, "title": "Make your bed", "status": "todo", "project": 1, "assignee": 4, "due_offset": 0, "recurrence_days": 1, "recurrence_from": "due_date"},
+    {"id": 9002, "title": "Unload the dishwasher", "status": "todo", "project": 1, "assignee": 4, "due_offset": 0, "recurrence_days": 1, "recurrence_from": "due_date"},
+    {"id": 9003, "title": "Make your bed", "status": "todo", "project": 1, "assignee": 5, "due_offset": 0, "recurrence_days": 1, "recurrence_from": "due_date"},
+    {"id": 9004, "title": "Tidy your room", "status": "todo", "project": 1, "assignee": 5, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "completion"},
+    {"id": 9005, "title": "Put laundry away", "status": "done", "project": 1, "assignee": 5, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "completion", "completed_today": true},
+    {"id": 9006, "title": "Plan this week's dinners", "status": "todo", "project": 1, "assignee": 3, "due_offset": 0, "recurrence_days": 7, "recurrence_from": "due_date"},
+    {"id": 9007, "title": "Take out recycling", "status": "todo", "project": 1, "assignee": 4, "due_offset": 3, "recurrence_days": 7, "recurrence_from": "due_date"},
+    {"id": 9008, "title": "Vacuum the car", "status": "backlog", "project": 1, "assignee": 1, "due_offset": 5, "recurrence_days": 14, "recurrence_from": "completion"}
+  ],
+  "lists": [
+    {
+      "id": "aaaaaaaa-0000-4000-8000-000000000001",
+      "title": "Grocery List",
+      "items": [
+        {"id": "g1", "text": "Milk", "checked": false},
+        {"id": "g2", "text": "Bananas", "checked": false},
+        {"id": "g3", "text": "Tortillas", "checked": false},
+        {"id": "g4", "text": "Eggs", "checked": true},
+        {"id": "g5", "text": "Shredded cheese", "checked": true},
+        {"id": "g6", "text": "Apples", "checked": true},
+        {"id": "g7", "text": "Bread", "checked": true}
+      ]
+    },
+    {
+      "id": "aaaaaaaa-0000-4000-8000-000000000002",
+      "title": "Costco",
+      "items": [
+        {"id": "c1", "text": "Paper towels", "checked": false},
+        {"id": "c2", "text": "Chicken thighs", "checked": true},
+        {"id": "c3", "text": "Coffee beans", "checked": true}
+      ]
+    }
+  ]
+}
+
+"""
+
+fn fixture_data() -> std.json.Value {
+    vsuite.parsed(CPU_FIXTURE_JSON.clone()) ?? std.json.Value.Null
+}
+
+fn fixture_workspace_id(data: std.json.Value) -> i64 {
+    vsuite.int_at(data, "workspace_id") ?? 4
+}
+
+fn fixture_done_slugs(data: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in vsuite.list_at(data.clone(), "statuses") ?? [] {
+        if json_truthy(s.clone(), "is_done") {
+            let slug = vsuite.text_at(s, "slug") ?? ""
+            if slug.len() > 0 { out.push(slug) }
+        }
+    }
+    out
+}
+
+fn fixture_done_status(data: std.json.Value) -> str {
+    let slugs = fixture_done_slugs(data)
+    if slugs.len() > 0 { return slugs[0].clone() }
+    "done"
+}
+
+fn fixture_project_filter(household: Household) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if vsuite.parsed(household.vtodo_chore_project_ids.clone()) is .Some(data) {
+        match data {
+            .List { items } => {
+                for i in 0..items.len() {
+                    let item = items[i].clone()
+                    match item {
+                        .Number { value } => {
+                            if (try std.num.parse_i64(value.text)).ok() is .Some(id) { out.push(id) }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+// task_id -> (status, completed_today)
+fn fixture_overrides(household_id: i64) -> Vec<(i64, str, bool)> needs { Db } fails { artery.BindingError } {
+    let out: Vec<(i64, str, bool)> = []
+    let rows = Db.query("SELECT task_id, status, completed_today FROM src_fixture_task_overrides WHERE household_id = ?", [vsuite.int(household_id)])?
+    for r in rows { out.push((r.int("task_id"), r.text("status"), r.int("completed_today") == 1)) }
+    out
+}
+
+fn fixture_task_state(id: i64, base_status: str, base_completed: bool, overrides: Vec<(i64, str, bool)>) -> (str, bool) {
+    for o in overrides {
+        if o.0 == id { return (o.1.clone(), o.2) }
+    }
+    (base_status.clone(), base_completed)
+}
+
+fn fixture_chore_from_task(t: std.json.Value, household: Household, today: str, projects: Vec<i64>, done_slugs: Vec<str>, overrides: Vec<(i64, str, bool)>) -> Option<Chore> {
+    let id = vsuite.int_at(t.clone(), "id") ?? 0
+    let project: Option<i64> = json_int_or_none(t.clone(), "project")
+    if projects.len() > 0 {
+        let mut_allowed: bool = false
+        if project is .Some(p) {
+            for allowed in projects { if allowed == p { mut_allowed = true } }
+        }
+        if !mut_allowed { return .None }
+    }
+    let base_status = vsuite.text_at(t.clone(), "status") ?? ""
+    let base_completed = json_truthy(t.clone(), "completed_today")
+    let (status, completed_today) = fixture_task_state(id, base_status, base_completed, overrides)
+    let mut_done: bool = false
+    for slug in done_slugs { if status == slug { mut_done = true } }
+    let offset: i64 = vsuite.int_at(t.clone(), "due_offset") ?? 0
+    let due = date_add_days(today.clone(), offset)
+    if mut_done && !completed_today { return .None }
+    if !mut_done && due > today { return .None }
+    .Some(Chore {
+        id,
+        title: vsuite.text_at(t.clone(), "title") ?? "",
+        assignee_id: json_int_or_none(t.clone(), "assignee"),
+        due_date: .Some(due),
+        status,
+        done: mut_done,
+        recurrence_days: json_int_or_none(t.clone(), "recurrence_days"),
+        recurrence_from: vsuite.text_at(t, "recurrence_from") ?? "",
+    })
+}
+
+pub fn fixture_chores(household: Household, today: str, now: i64) -> Vec<Chore> needs { Db } fails { SourceError, artery.BindingError } {
+    let _ = now
+    let data = fixture_data()
+    let projects = fixture_project_filter(household.clone())
+    let done_slugs = fixture_done_slugs(data.clone())
+    let overrides = fixture_overrides(household.id)?
+    let out: Vec<Chore> = []
+    for t in vsuite.list_at(data, "tasks") ?? [] {
+        if fixture_chore_from_task(t, household.clone(), today.clone(), projects.clone(), done_slugs.clone(), overrides.clone()) is .Some(c) {
+            out.push(c)
+        }
+    }
+    sort_chores(out, today)
+}
+
+pub fn fixture_upcoming_chores(household: Household, today: str, until: str, now: i64) -> Vec<Chore> needs { Db } fails { SourceError, artery.BindingError } {
+    let _ = now
+    let data = fixture_data()
+    let projects = fixture_project_filter(household.clone())
+    let done_slugs = fixture_done_slugs(data.clone())
+    let overrides = fixture_overrides(household.id)?
+    let out: Vec<Chore> = []
+    for t in vsuite.list_at(data, "tasks") ?? [] {
+        let id = vsuite.int_at(t.clone(), "id") ?? 0
+        let project: Option<i64> = json_int_or_none(t.clone(), "project")
+        if projects.len() > 0 {
+            let mut_allowed: bool = false
+            if project is .Some(p) { for allowed in projects { if allowed == p { mut_allowed = true } } }
+            if !mut_allowed { continue }
+        }
+        let base_status = vsuite.text_at(t.clone(), "status") ?? ""
+        let base_completed = json_truthy(t.clone(), "completed_today")
+        let (status, _completed) = fixture_task_state(id, base_status, base_completed, overrides.clone())
+        let mut_done: bool = false
+        for slug in done_slugs.clone() { if status == slug { mut_done = true } }
+        if mut_done { continue }
+        let offset: i64 = vsuite.int_at(t.clone(), "due_offset") ?? 0
+        let due = date_add_days(today.clone(), offset)
+        if !(today < due && due <= until) { continue }
+        out.push(Chore {
+            id,
+            title: vsuite.text_at(t.clone(), "title") ?? "",
+            assignee_id: json_int_or_none(t.clone(), "assignee"),
+            due_date: .Some(due),
+            status,
+            done: false,
+            recurrence_days: json_int_or_none(t.clone(), "recurrence_days"),
+            recurrence_from: vsuite.text_at(t, "recurrence_from") ?? "",
+        })
+    }
+    sort_chores_due(out)
+}
+
+pub fn fixture_complete_chore(household: Household, task_id: i64, now: i64) -> () needs { Db } fails { SourceError, artery.BindingError } {
+    let _ = now
+    let data = fixture_data()
+    let mut_found: bool = false
+    for t in vsuite.list_at(data.clone(), "tasks") ?? [] {
+        if (vsuite.int_at(t, "id") ?? 0) == task_id { mut_found = true }
+    }
+    if !mut_found { fail SourceError { message: "no task ${task_id}" } }
+    let done_slug = fixture_done_status(data)
+    let _ = Db.run(
+        "INSERT INTO src_fixture_task_overrides (household_id, task_id, status, completed_today) VALUES (?, ?, ?, 1) ON CONFLICT(household_id, task_id) DO UPDATE SET status = excluded.status, completed_today = 1",
+        [vsuite.int(household.id), vsuite.int(task_id), vsuite.text(done_slug)],
+    )?;
+    ()
+}
+
+pub fn fixture_workspaces() -> Vec<Workspace> {
+    let data = fixture_data()
+    [Workspace { id: fixture_workspace_id(data), name: "CPU" }]
+}
+
+pub fn fixture_projects(workspace_id: i64) -> Vec<Project> {
+    let data = fixture_data()
+    if workspace_id != fixture_workspace_id(data.clone()) { return [] }
+    let ids: Vec<i64> = []
+    for t in vsuite.list_at(data, "tasks") ?? [] {
+        if json_int_or_none(t, "project") is .Some(p) {
+            if !ids.contains(p) { ids.push(p) }
+        }
+    }
+    ids.sort_by { a, b => a.cmp(b) }
+    let out: Vec<Project> = []
+    for id in ids {
+        let name: str = if id == 1 { "Chores" } else { "Project ${id}" }
+        out.push(Project { id, name, color: "" })
+    }
+    out
+}
+
+pub fn fixture_assignees(workspace_id: i64) -> Vec<Assignee> {
+    let data = fixture_data()
+    if workspace_id != fixture_workspace_id(data.clone()) { return [] }
+    let out: Vec<Assignee> = []
+    for a in vsuite.list_at(data, "assignees") ?? [] {
+        out.push(Assignee { id: vsuite.int_at(a.clone(), "id") ?? 0, name: vsuite.text_at(a, "name") ?? "" })
+    }
+    out
+}
+
+fn fixture_list_value(data: std.json.Value, list_id: str) -> Option<std.json.Value> {
+    for l in vsuite.list_at(data, "lists") ?? [] {
+        if (vsuite.text_at(l.clone(), "id") ?? "") == list_id { return .Some(l.clone()) }
+    }
+    .None
+}
+
+pub fn fixture_list_index(household: Household, now: i64) -> Vec<ListIndexEntry> needs { Db } fails { SourceError, artery.BindingError } {
+    let _ = household
+    let _ = now
+    let data = fixture_data()
+    let out: Vec<ListIndexEntry> = []
+    for l in vsuite.list_at(data, "lists") ?? [] {
+        out.push(ListIndexEntry { id: vsuite.text_at(l.clone(), "id") ?? "", title: vsuite.text_at(l, "title") ?? "", owner: "" })
+    }
+    out
+}
+
+fn fixture_checked_overrides(household_id: i64, list_id: str) -> Vec<(str, bool)> needs { Db } fails { artery.BindingError } {
+    let out: Vec<(str, bool)> = []
+    let rows = Db.query("SELECT item_id, checked FROM src_fixture_item_checked WHERE household_id = ? AND list_id = ?", [vsuite.int(household_id), vsuite.text(list_id)])?
+    for r in rows { out.push((r.text("item_id"), r.int("checked") == 1)) }
+    out
+}
+
+fn fixture_added_items(household_id: i64, list_id: str) -> Vec<ListItem> needs { Db } fails { artery.BindingError } {
+    let out: Vec<ListItem> = []
+    let rows = Db.query("SELECT item_id, text FROM src_fixture_added_items WHERE household_id = ? AND list_id = ? ORDER BY sort_order, item_id", [vsuite.int(household_id), vsuite.text(list_id)])?
+    for r in rows { out.push(ListItem { id: r.text("item_id"), text: r.text("text"), checked: false }) }
+    out
+}
+
+fn fixture_list_items(household_id: i64, list_val: std.json.Value, list_id: str) -> Vec<ListItem> needs { Db } fails { artery.BindingError } {
+    let checked_over = fixture_checked_overrides(household_id, list_id.clone())?
+    let out: Vec<ListItem> = []
+    for i in vsuite.list_at(list_val, "items") ?? [] {
+        let id = vsuite.text_at(i.clone(), "id") ?? ""
+        let text = vsuite.text_at(i.clone(), "text") ?? ""
+        let mut_checked = json_truthy(i, "checked")
+        for o in checked_over.clone() { if o.0 == id { mut_checked = o.1 } }
+        out.push(ListItem { id, text, checked: mut_checked })
+    }
+    for add in fixture_added_items(household_id, list_id.clone())? { out.push(add.clone()) }
+    out
+}
+
+pub fn fixture_lists(household: Household, ids: Option<Vec<str>>, now: i64) -> Vec<HubList> needs { Db } fails { SourceError, artery.BindingError } {
+    let _ = now
+    let data = fixture_data()
+    let wanted: Vec<str> = if ids is .Some(given) {
+        let out: Vec<str> = []
+        for id in given.clone() { out.push(id.clone()) }
+        out
+    } else {
+        let out: Vec<str> = []
+        for l in vsuite.list_at(data.clone(), "lists") ?? [] { out.push(vsuite.text_at(l, "id") ?? "") }
+        out
+    }
+    let out: Vec<HubList> = []
+    for id in wanted {
+        if fixture_list_value(data.clone(), id.clone()) is .Some(l) {
+            let items = fixture_list_items(household.id, l.clone(), id.clone())?
+            out.push(HubList { id: id.clone(), title: vsuite.text_at(l, "title") ?? "", items })
+        }
+    }
+    out
+}
+
+pub fn fixture_add_to_list(household: Household, list_id: str, text: str, now: i64) -> ListItem needs { Db, artery.Crypto } fails { SourceError, artery.BindingError } {
+    let _ = now
+    let clean = vsuite.collapse_ws(text.clone())
+    if clean.len() == 0 { fail SourceError { message: "empty item" } }
+    let data = fixture_data()
+    let .Some(lst) = fixture_list_value(data, list_id.clone()) else { fail SourceError { message: "no list ${list_id}" } }
+    let items = fixture_list_items(household.id, lst, list_id.clone())?
+    let key = vsuite.lower(clean.clone())
+    for item in items.clone() {
+        if vsuite.lower(vsuite.collapse_ws(item.text.clone())) == key {
+            if item.checked {
+                let _ = Db.run(
+                    "INSERT INTO src_fixture_item_checked (household_id, list_id, item_id, checked) VALUES (?, ?, ?, 0) ON CONFLICT(household_id, list_id, item_id) DO UPDATE SET checked = 0",
+                    [vsuite.int(household.id), vsuite.text(list_id.clone()), vsuite.text(item.id.clone())],
+                )?;
+                return ListItem { id: item.id.clone(), text: item.text.clone(), checked: false }
+            }
+            return ListItem { id: item.id.clone(), text: item.text.clone(), checked: false }
+        }
+    }
+    let id = vsuite.hex(artery.random_bytes(3)?)
+    let rows = Db.query("SELECT COALESCE(MAX(sort_order), -1) + 1 AS n FROM src_fixture_added_items WHERE household_id = ? AND list_id = ?", [vsuite.int(household.id), vsuite.text(list_id.clone())])?
+    let order: i64 = if rows.len() == 1 { rows[0].int("n") } else { 0 }
+    let _ = Db.run("INSERT INTO src_fixture_added_items (household_id, list_id, item_id, text, sort_order) VALUES (?, ?, ?, ?, ?)", [vsuite.int(household.id), vsuite.text(list_id.clone()), vsuite.text(id.clone()), vsuite.text(clean.clone()), vsuite.int(order)])?;
+    ListItem { id, text: clean, checked: false }
+}

@@ -1,0 +1,8 @@
+node_modules/
+.artery/
+.blood/
+build/
+.wrangler/
+.dev.vars
+*.log
+.cloudflare/

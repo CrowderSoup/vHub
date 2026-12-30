@@ -1,0 +1,41 @@
+/// S1 HTML pages matching templates/devices/pair.html and templates/devices/activate.html.
+namespace vhub
+
+pub fn pair_page_html(c: Ctx, code: str, qr: str) -> str {
+    let activate = "${c.origin}/activate/"
+    let short = activate[(activate.find("://") ?? 0) + 3..].clone()
+    let short2: str = if short.ends_with("/") { short[0..short.len() - 1].clone() } else { short }
+    let s: str = page_base_head("Pair this screen · vHub", "", "")
+    s.push("<body class=\"auth pair\" hx-headers='{\"X-CSRFToken\": \"${vsuite.html_escape(c.csrf)}\"}'>\n")
+    s.push("<main class=\"pair-wrap\" data-poll=\"/pair/poll\" data-hub=\"/hub/\" data-interval=\"5\" data-csrf=\"${vsuite.html_escape(c.csrf)}\">\n")
+    s.push("  <div class=\"pair-card\">\n    <div class=\"pair-text\">\n")
+    s.push("      <div class=\"auth-mark\"><img src=\"/static/hub/favicon.svg\" alt=\"\" width=\"56\" height=\"56\"><span>vHub</span></div>\n")
+    s.push("      <h1>Pair this screen</h1>\n")
+    s.push("      <p class=\"muted\">Scan the code with your phone, or go to <strong>${vsuite.html_escape(short2)}</strong> and enter:</p>\n")
+    s.push("      <p class=\"pair-code\" aria-label=\"Pairing code\">${vsuite.html_escape(code)}</p>\n")
+    s.push("      <p class=\"muted small\" data-status>Waiting for someone to approve it…</p>\n")
+    s.push("    </div>\n    <div class=\"pair-qr\">${qr}</div>\n  </div>\n</main>\n")
+    s.push("<script>\n  (function () {\n    var root = document.querySelector(\".pair-wrap\");\n    var status = document.querySelector(\"[data-status]\");\n    function poll() {\n      fetch(root.dataset.poll, { method: \"POST\", credentials: \"same-origin\", headers: { \"X-CSRFToken\": root.dataset.csrf } })\n        .then(function (r) { return r.json(); })\n        .then(function (d) {\n          if (d.status === \"approved\") { status.textContent = \"Paired! Opening the hub…\"; location.href = root.dataset.hub; }\n          else if (d.status === \"expired\" || d.status === \"denied\") { location.reload(); }\n        })\n        .catch(function () { /* offline for a moment: try again next time */ });\n    }\n    setInterval(poll, (Number(root.dataset.interval) || 5) * 1000);\n  })();\n</script>\n</body>\n</html>")
+    s
+}
+
+pub fn activate_page_html(c: Ctx, household_name: str, is_admin: bool, code: str, error: str) -> str {
+    let card: str = ""
+    card.push("    <h1>Pair a screen</h1>\n")
+    if !is_admin {
+        card.push("    <p class=\"muted\">Only an admin of ${vsuite.html_escape(household_name)} can pair a screen.</p>\n")
+        card.push("    <a class=\"button wide\" href=\"/household/\">Back</a>\n")
+    } else {
+        card.push("    <p class=\"muted\">Check that the code matches the one on the screen. Once approved, it shows ${vsuite.html_escape(household_name)}'s hub: chores, lists and photos, with no access to settings.</p>\n")
+        if error.len() > 0 { card.push("    <p class=\"notice error\" role=\"alert\">${vsuite.html_escape(error)}</p>\n") }
+        card.push("    <form method=\"post\" class=\"invite-form\"><input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"${vsuite.html_escape(c.csrf)}\">\n")
+        card.push("      <label class=\"field\"><span>Code on the screen</span>\n")
+        card.push("        <input type=\"text\" name=\"code\" value=\"${vsuite.html_escape(code)}\" required autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" placeholder=\"XXXX-XXXX\" class=\"code-input\"></label>\n")
+        card.push("      <label class=\"field\"><span>Name this screen</span>\n")
+        card.push("        <input type=\"text\" name=\"name\" value=\"Kitchen screen\" maxlength=\"60\" required></label>\n")
+        card.push("      <button class=\"button primary wide\" type=\"submit\" name=\"op\" value=\"approve\">Approve</button>\n")
+        card.push("      <button class=\"button wide\" type=\"submit\" name=\"op\" value=\"deny\">That's not my screen</button>\n")
+        card.push("    </form>\n")
+    }
+    auth_page_html(c, "Pair a screen", card)
+}

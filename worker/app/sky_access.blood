@@ -1,0 +1,120 @@
+/// Access checks matching apps/households/access.py (household_required / hub_access), plus the
+/// household weather coordinates and slideshow config helpers shared by S4/S7/S8. Core lacks
+/// device-cookie lookup in open_ctx and returns no coordinates yet; this reads both directly.
+namespace vhub
+
+pub struct HubAccess {
+    pub household: Household = Household {}
+    pub membership: Option<Membership> = .None
+    pub device: Option<Device> = .None
+}
+
+pub fn login_redirect(c: Ctx) -> artery.Response {
+    let full: str = if c.query.len() > 0 { "${c.path}?${c.query}" } else { c.path.clone() }
+    // Django's redirect_to_login urlencodes with safe="/".
+    let enc = vsuite.url_encode(full)
+    let safe = enc.replace("%2F", "/").replace("%2f", "/")
+    vsuite.go("/login/?next=${safe}")
+}
+
+fn membership_adult(m: Membership) -> bool { m.role == "admin" || m.role == "member" }
+
+/// Signed-in adult only (household_required). Redirects to login or renders the 403 page.
+pub fn require_household(c: Ctx) -> Result<HubAccess, artery.Response> fails { artery.BindingError } {
+    let .Some(acct) = c.account.clone() else { return .Err(login_redirect(c.clone())) }
+    if c.membership is .Some(m) && membership_adult(m.clone()) && c.household is .Some(h) {
+        return .Ok(HubAccess { household: h.clone(), membership: .Some(m.clone()), device: .None })
+    }
+    let res = html_response(403, no_household_html(c.clone(), acct))
+    .Err(res)
+}
+
+fn device_from_cookie(c: Ctx) -> Option<Device> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    if c.device is .Some(d) { return .Some(d.clone()) }
+    let token = c.req.cookie("vhub_device") ?? ""
+    if token.len() < 20 { return .None }
+    let h = vsuite.hash_secret(token)?
+    let rows = try {
+        Db.query("SELECT id, household_id, name, token_hash, approved_by_id, approved_at, last_seen_at, revoked_at FROM devices_hubdevice WHERE token_hash = ? AND revoked_at IS NULL", [vsuite.text(h)])?
+    } catch { artery.BindingError { .. } => return .None }
+    if rows.len() != 1 { return .None }
+    let r = rows[0].clone()
+    let ab: Option<i64> = if r.is_null("approved_by_id") { .None } else { .Some(r.int("approved_by_id")) }
+    .Some(Device {
+        id: r.int("id"), household_id: r.int("household_id"), name: r.text("name"),
+        token_hash: r.text("token_hash"), approved_by_id: ab, approved_at: r.text("approved_at"),
+        last_seen_at: r.text("last_seen_at"), revoked_at: r.text("revoked_at"),
+    })
+}
+
+/// Signed-in adult or paired screen (hub_access).
+pub fn require_hub(c: Ctx) -> Result<HubAccess, artery.Response> needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    if c.account is .Some(_) { return require_household(c)? }
+    if device_from_cookie(c.clone())? is .Some(d) {
+        if household_by_id(d.household_id)? is .Some(h) {
+            return .Ok(HubAccess { household: h, membership: .None, device: .Some(d) })
+        }
+    }
+    if is_shell(c.req.clone()) { return .Err(vsuite.go("/pair/")) }
+    .Err(login_redirect(c))
+}
+
+fn value_f64(r: artery.Row, name: str) -> Option<f64> {
+    match r.get(name) {
+        artery.Value.Real { value } => .Some(value),
+        artery.Value.Int { value } => .Some(value.to_f64()),
+        _ => .None,
+    }
+}
+
+/// Coordinates straight from the household row (household_by_id does not return them yet).
+pub fn coords_for(household_id: i64) -> (Option<f64>, Option<f64>) needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT latitude, longitude FROM households_household WHERE id = ?", [vsuite.int(household_id)])?
+    if rows.len() != 1 { return (.None, .None) }
+    let r = rows[0].clone()
+    (value_f64(r.clone(), "latitude"), value_f64(r, "longitude"))
+}
+
+pub fn weather_for_household(h: Household, now: i64) -> Option<Weather> needs { Db, Files, artery.Fetch } fails { artery.BindingError } {
+    let (lat, lon) = coords_for(h.id)?
+    weather_for(lat, lon, h.timezone, h.fahrenheit, now)
+}
+
+fn parse_hms(s: str) -> i64 {
+    let parts = s.split(":")
+    if parts.len() < 2 { return 0 }
+    let h: i64 = std.num.parse_i64(parts[0].trim()) ?? 0
+    let m: i64 = std.num.parse_i64(parts[1].trim()) ?? 0
+    let mut_sec: i64 = 0
+    if parts.len() >= 3 { mut_sec = std.num.parse_i64(parts[2].trim()) ?? 0 }
+    h * 3600 + m * 60 + mut_sec
+}
+
+pub struct SlideshowConfig {
+    pub idle_after_seconds: i64 = 300
+    pub photo_interval_seconds: i64 = 15
+    pub night_start_sec: i64 = 75600
+    pub night_end_sec: i64 = 21600
+}
+
+pub fn slideshow_config(household_id: i64) -> SlideshowConfig needs { Db } fails { artery.BindingError } {
+    // S8's table may not exist in an S7-only checkout; fall back to the model defaults.
+    let created: bool = try { let _ = Db.run("INSERT OR IGNORE INTO photos_slideshowconfig (household_id) VALUES (?)", [vsuite.int(household_id)])?; true } catch { artery.BindingError { .. } => false }
+    let _ = created
+    let rows = try { Db.query("SELECT idle_after_seconds, photo_interval_seconds, night_start, night_end FROM photos_slideshowconfig WHERE household_id = ?", [vsuite.int(household_id)])? } catch { artery.BindingError { .. } => return SlideshowConfig {} }
+    if rows.len() != 1 { return SlideshowConfig {} }
+    let r = rows[0].clone()
+    SlideshowConfig {
+        idle_after_seconds: r.int("idle_after_seconds"),
+        photo_interval_seconds: r.int("photo_interval_seconds"),
+        night_start_sec: parse_hms(r.text("night_start")),
+        night_end_sec: parse_hms(r.text("night_end")),
+    }
+}
+
+/// ("light"|"dark", light spans JSON) for the household now (_theme in hub/views.py).
+pub fn theme_for(h: Household, now_sec: i64) -> (str, str) needs { Db } fails { artery.BindingError } {
+    let (lat, lon) = coords_for(h.id)?
+    let cfg = slideshow_config(h.id)?
+    theme_and_light(lat, lon, h.timezone, now_sec, cfg.night_start_sec, cfg.night_end_sec)
+}

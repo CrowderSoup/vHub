@@ -1,0 +1,5 @@
+/// vhub: vHub on Cloudflare Workers, built on the shared vsuite package.
+Package {
+    name: "vhub"
+    deps: [Dep { name: "vsuite" }, Dep { name: "artery" }]
+}

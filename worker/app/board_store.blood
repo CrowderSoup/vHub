@@ -1,0 +1,249 @@
+/// Board storage in D1. Django's select_for_update locks are replaced by single-statement
+/// conditional SQL plus AFTER triggers on boards_stroke that bump boards_board.revision.
+namespace vhub
+
+pub const BOARD_MAX_STROKES: i64 = 3000
+pub const BOARD_MAX_POINTS: i64 = 2000
+pub const BOARD_COLORS: [str; 6] = ["ink", "teal", "success", "marigold", "copper", "danger"]
+pub const BOARD_WIDTHS: [str; 2] = ["pen", "marker"]
+
+pub fn valid_color(c: str) -> bool {
+    for x in BOARD_COLORS { if x == c { return true } }
+    false
+}
+pub fn valid_width(w: str) -> bool {
+    for x in BOARD_WIDTHS { if x == w { return true } }
+    false
+}
+pub const BOARD_PURGE_SECONDS: i64 = 7 * 86400
+
+pub struct Board {
+    pub id: i64 = 0
+    pub household_id: i64 = 0
+    pub title: str = "Board"
+    pub revision: i64 = 0
+    pub updated_at: str = ""
+    pub sort_order: i64 = 0
+}
+
+pub struct BoardStroke {
+    pub client_id: str = ""
+    pub points: Vec<i64> = []
+    pub color: str = "ink"
+    pub width: str = "pen"
+    pub rev: i64 = 0
+}
+
+pub struct ParsedStroke {
+    pub client_id: str = ""
+    pub points: Vec<i64> = []
+    pub color: str = "ink"
+    pub width: str = "pen"
+}
+
+pub enum AddOutcome { Added { rev: i64 }, Full }
+pub enum RestoreOutcome { Done, Full }
+pub enum ClearOutcome { Restored, Full, None }
+
+fn board_from_row(r: artery.Row) -> Board {
+    Board {
+        id: r.int("id"), household_id: r.int("household_id"), title: r.text("title"),
+        revision: r.int("revision"), updated_at: r.text("updated_at"), sort_order: r.int("sort_order"),
+    }
+}
+
+pub fn board_for(household_id: i64, now: i64) -> Board needs { Db } fails { artery.BindingError } {
+    let _ = Db.run("INSERT OR IGNORE INTO boards_board (household_id, title, revision, updated_at, sort_order) VALUES (?, 'Board', 0, ?, 0)", [vsuite.int(household_id), vsuite.text(vsuite.iso(now))])?
+    let rows = Db.query("SELECT id, household_id, title, revision, updated_at, sort_order FROM boards_board WHERE household_id = ?", [vsuite.int(household_id)])?
+    if rows.len() == 0 { fail artery.BindingError { binding: "DB", reason: "board row missing after insert" } }
+    board_from_row(rows[0].clone())
+}
+
+/// Only after a clear, as today: what was wiped stays there to be brought back until the next one (BUGS #4).
+pub fn purge_old(board_id: i64, now: i64) needs { Db } fails { artery.BindingError } {
+    let cutoff: str = vsuite.iso(now - BOARD_PURGE_SECONDS)
+    let _ = Db.run("DELETE FROM boards_stroke WHERE board_id = ? AND deleted_at IS NOT NULL AND deleted_at < ?", [vsuite.int(board_id), vsuite.text(cutoff)])?
+}
+
+pub fn last_cleared(board_id: i64) -> Option<str> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("SELECT clear_batch FROM boards_stroke WHERE board_id = ? AND clear_batch IS NOT NULL AND deleted_rev IS NOT NULL ORDER BY deleted_rev DESC, id DESC LIMIT 1", [vsuite.int(board_id)])?
+    if rows.len() == 1 { .Some(rows[0].text("clear_batch")) } else { .None }
+}
+
+fn points_text(points: Vec<i64>) -> str {
+    let parts: Vec<str> = []
+    for p in points { parts.push("$p") }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+pub fn int_opt(s: str) -> Option<i64> { (try std.num.parse_i64(s)).ok() }
+pub fn float_opt(s: str) -> Option<f64> { (try std.num.parse_f64(s)).ok() }
+
+fn parse_points_text(text: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let t = vsuite.trim(text)
+    if !t.starts_with("[") || !t.ends_with("]") { return out }
+    let inner = vsuite.trim(t[1..t.len() - 1].clone())
+    if inner.len() == 0 { return out }
+    for part in inner.split(",") {
+        let p = vsuite.trim(part)
+        if p.len() == 0 { continue }
+        if int_opt(p.clone()) is .Some(n) { out.push(n) }
+        else if float_opt(p) is .Some(f) { out.push(f.round_ties_even().to_i64()) }
+    }
+    out
+}
+
+pub fn visible_strokes(board_id: i64) -> Vec<BoardStroke> needs { Db } fails { artery.BindingError } {
+    let out: Vec<BoardStroke> = []
+    let rows = Db.query("SELECT client_id, points, color, width, rev FROM boards_stroke WHERE board_id = ? AND deleted_rev IS NULL ORDER BY rev, id", [vsuite.int(board_id)])?
+    for r in rows {
+        out.push(BoardStroke {
+            client_id: r.text("client_id"), points: parse_points_text(r.text("points")),
+            color: r.text("color"), width: r.text("width"), rev: r.int("rev"),
+        })
+    }
+    out
+}
+
+pub fn stroke_json(s: BoardStroke) -> str {
+    let pts = points_text(s.points)
+    let id = vsuite.quoted(s.client_id)
+    let c = vsuite.quoted(s.color)
+    let w = vsuite.quoted(s.width)
+    "{\"id\": $id, \"p\": $pts, \"c\": $c, \"w\": $w, \"r\": ${s.rev}}"
+}
+
+pub fn board_data_json(revision: i64, strokes: Vec<BoardStroke>, restorable: bool) -> str {
+    let parts: Vec<str> = []
+    for s in strokes { parts.push(stroke_json(s)) }
+    let arr = "[${std.text.join(parts, ", ")}]"
+    "{\"revision\": ${revision}, \"strokes\": $arr, \"restorable\": ${if restorable { "true" } else { "false" }}}"
+}
+
+pub fn add_stroke(board_id: i64, client_id: str, points: Vec<i64>, color: str, width: str, member_id: Option<i64>, device_id: Option<i64>, now: i64) -> AddOutcome needs { Db } fails { artery.BindingError } {
+    let pts = points_text(points)
+    let created = vsuite.iso(now)
+    let mem = vsuite.maybe_int(member_id)
+    let dev = vsuite.maybe_int(device_id)
+    let rows = Db.query(
+        "INSERT INTO boards_stroke (board_id, client_id, points, color, width, rev, member_id, device_id, created_at) SELECT b.id, ?, ?, ?, ?, b.revision + 1, ?, ?, ? FROM boards_board b WHERE b.id = ? AND (SELECT COUNT(*) FROM boards_stroke s WHERE s.board_id = b.id AND s.deleted_rev IS NULL) < 3000 AND NOT EXISTS (SELECT 1 FROM boards_stroke e WHERE e.board_id = b.id AND e.client_id = ?) RETURNING rev",
+        [vsuite.text(client_id.clone()), vsuite.text(pts), vsuite.text(color), vsuite.text(width), mem, dev, vsuite.text(created), vsuite.int(board_id), vsuite.text(client_id.clone())],
+    )?
+    if rows.len() == 1 { return .Added { rev: rows[0].int("rev") } }
+    let existing = Db.query("SELECT rev FROM boards_stroke WHERE board_id = ? AND client_id = ?", [vsuite.int(board_id), vsuite.text(client_id)])?
+    if existing.len() == 1 { return .Added { rev: existing[0].int("rev") } }
+    let count = Db.query("SELECT COUNT(*) AS n FROM boards_stroke WHERE board_id = ? AND deleted_rev IS NULL", [vsuite.int(board_id)])?
+    if count.len() == 1 && count[0].int("n") >= BOARD_MAX_STROKES { return .Full }
+    fail artery.BindingError { binding: "DB", reason: "board stroke was not inserted" }
+}
+
+pub fn delete_strokes(board_id: i64, ids: Vec<str>, now: i64) -> u64 needs { Db } fails { artery.BindingError } {
+    let ids_json = vsuite.json_texts(ids)
+    let sql = "WITH newrev(v) AS MATERIALIZED (SELECT revision + 1 FROM boards_board WHERE id = ?) UPDATE boards_stroke SET deleted_rev = (SELECT v FROM newrev), deleted_at = ?, clear_batch = NULL WHERE board_id = ? AND deleted_rev IS NULL AND client_id IN (SELECT value FROM json_each(?))"
+    let run = Db.run(sql, [vsuite.int(board_id), vsuite.text(vsuite.iso(now)), vsuite.int(board_id), vsuite.text(ids_json)])?
+    run.changes
+}
+
+pub fn restore_strokes(board_id: i64, ids: Vec<str>, now: i64) -> RestoreOutcome needs { Db } fails { artery.BindingError } {
+    let ids_json = vsuite.json_texts(ids)
+    let sql = "WITH newrev(v) AS MATERIALIZED (SELECT revision + 1 FROM boards_board WHERE id = ?) UPDATE boards_stroke SET rev = (SELECT v FROM newrev), deleted_rev = NULL, deleted_at = NULL, clear_batch = NULL WHERE board_id = ? AND deleted_rev IS NOT NULL AND client_id IN (SELECT value FROM json_each(?)) AND (SELECT COUNT(*) FROM boards_stroke s WHERE s.board_id = boards_stroke.board_id AND s.deleted_rev IS NULL) < 3000"
+    let run = Db.run(sql, [vsuite.int(board_id), vsuite.int(board_id), vsuite.text(ids_json.clone())])?
+    if run.changes > 0 { return .Done }
+    let check_sql = "SELECT COUNT(*) AS n FROM boards_stroke WHERE board_id = ? AND deleted_rev IS NOT NULL AND client_id IN (SELECT value FROM json_each(?))"
+    let rows = Db.query(check_sql, [vsuite.int(board_id), vsuite.text(ids_json)])?
+    if rows.len() == 1 && rows[0].int("n") > 0 { return .Full }
+    .Done
+}
+
+pub fn clear_board(board_id: i64, upto: i64, batch: str, now: i64) -> u64 needs { Db } fails { artery.BindingError } {
+    let run = Db.run(
+        "WITH newrev(v) AS MATERIALIZED (SELECT revision + 1 FROM boards_board WHERE id = ?) UPDATE boards_stroke SET deleted_rev = (SELECT v FROM newrev), deleted_at = ?, clear_batch = ? WHERE board_id = ? AND deleted_rev IS NULL AND rev <= ?",
+        [vsuite.int(board_id), vsuite.text(vsuite.iso(now)), vsuite.text(batch), vsuite.int(board_id), vsuite.int(upto)],
+    )?
+    run.changes
+}
+
+pub fn restore_cleared(board_id: i64, batch: str, now: i64) -> ClearOutcome needs { Db } fails { artery.BindingError } {
+    let run = Db.run(
+        "WITH newrev(v) AS MATERIALIZED (SELECT revision + 1 FROM boards_board WHERE id = ?) UPDATE boards_stroke SET rev = (SELECT v FROM newrev), deleted_rev = NULL, deleted_at = NULL, clear_batch = NULL WHERE id IN (SELECT id FROM boards_stroke WHERE board_id = ? AND clear_batch = ? AND deleted_rev IS NOT NULL ORDER BY id LIMIT MAX(0, 3000 - (SELECT COUNT(*) FROM boards_stroke WHERE board_id = ? AND deleted_rev IS NULL)))",
+        [vsuite.int(board_id), vsuite.int(board_id), vsuite.text(batch.clone()), vsuite.int(board_id)],
+    )?
+    if run.changes > 0 { return .Restored }
+    let rows = Db.query("SELECT COUNT(*) AS n FROM boards_stroke WHERE board_id = ? AND clear_batch = ? AND deleted_rev IS NOT NULL", [vsuite.int(board_id), vsuite.text(batch)])?
+    if rows.len() == 1 && rows[0].int("n") > 0 { return .Full }
+    .None
+}
+
+/// Lowercase canonical UUID for the forms Django's uuid.UUID accepts (canonical, braces,
+/// urn:uuid:, 32 hex).
+pub fn parse_uuid(raw: str) -> Option<str> {
+    let s0: str = raw.trim()
+    let mut_s: str = s0
+    if mut_s.starts_with("{") && mut_s.ends_with("}") { mut_s = mut_s[1..mut_s.len() - 1].clone() }
+    let low0: str = vsuite.lower(mut_s)
+    let mut_low: str = low0
+    if mut_low.starts_with("urn:uuid:") { mut_low = mut_low[9..mut_low.len()].clone() }
+    if mut_low.len() == 32 {
+        for i in 0..32 { if std.enc.hex_nibble(mut_low.byte(i)) is .None { return .None } }
+        return .Some("${mut_low[0..8]}-${mut_low[8..12]}-${mut_low[12..16]}-${mut_low[16..20]}-${mut_low[20..32]}")
+    }
+    vsuite.as_id(mut_low)
+}
+
+pub fn parse_ids(raw: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for part in raw.split(",") {
+        let p = part.trim()
+        if p.len() == 0 { continue }
+        if parse_uuid(p.clone()) is .Some(id) { if !out.contains(id.clone()) { out.push(id) } }
+    }
+    if out.len() == 0 || out.len() > 500 { return .None }
+    .Some(out)
+}
+
+pub fn parse_stroke(raw: str) -> Option<ParsedStroke> {
+    let .Some(.Object { .. }) = vsuite.parsed(raw) else { return .None }
+    let data = vsuite.parsed(raw) ?? std.json.Value.Null
+    let .Some(id_raw) = vsuite.text_at(data.clone(), "id") else { return .None }
+    let .Some(client_id) = parse_uuid(id_raw) else { return .None }
+    let .Some(.List { items }) = vsuite.value_at(data.clone(), "p") else { return .None }
+    let n: u64 = items.len()
+    if n < 2 || n > (BOARD_MAX_POINTS * 2).to_u64() || n % 2 != 0 { return .None }
+    let color: str = if vsuite.text_at(data.clone(), "c") is .Some(c) { c } else { "ink" }
+    let width: str = if vsuite.text_at(data.clone(), "w") is .Some(w) { w } else { "pen" }
+    if !valid_color(color.clone()) || !valid_width(width.clone()) { return .None }
+    let points: Vec<i64> = []
+    for i in 0..n {
+        let x: f64 = match items[i] {
+            .Number { value } => {
+                let f = (try std.num.parse_f64(value.text)).ok()
+                let .Some(fv) = f else { return .None }
+                if !fv.is_finite() { return .None }
+                fv
+            }
+            _ => return .None,
+        }
+        let limit: f64 = if i % 2 == 0 { 1600.0 } else { 1000.0 }
+        let mut_r: i64 = x.round_ties_even().to_i64()
+        if mut_r < 0 { mut_r = 0 }
+        if mut_r.to_f64() > limit { mut_r = limit.to_i64() }
+        points.push(mut_r)
+    }
+    .Some(ParsedStroke { client_id, points, color, width })
+}
+
+pub fn changes_json(board_id: i64, revision: i64, since_raw: i64, full: bool, now: i64) -> str needs { Db } fails { artery.BindingError } {
+    let mut_since: i64 = if full { 0 } else { since_raw }
+    let added_rows = Db.query("SELECT client_id, points, color, width, rev FROM boards_stroke WHERE board_id = ? AND rev > ? AND deleted_rev IS NULL ORDER BY rev, id", [vsuite.int(board_id), vsuite.int(mut_since)])?
+    let added: Vec<str> = []
+    for r in added_rows {
+        let s = BoardStroke { client_id: r.text("client_id"), points: parse_points_text(r.text("points")), color: r.text("color"), width: r.text("width"), rev: r.int("rev") }
+        added.push(stroke_json(s))
+    }
+    let deleted_rows = Db.query("SELECT client_id FROM boards_stroke WHERE board_id = ? AND deleted_rev > ? ORDER BY id", [vsuite.int(board_id), vsuite.int(mut_since)])?
+    let deleted: Vec<str> = []
+    for r in deleted_rows { deleted.push(vsuite.quoted(r.text("client_id"))) }
+    let restorable: bool = last_cleared(board_id)? is .Some(_)
+    "{\"revision\": ${revision}, \"added\": [${std.text.join(added, ", ")}], \"deleted\": [${std.text.join(deleted, ", ")}], \"full\": ${if full { "true" } else { "false" }}, \"restorable\": ${if restorable { "true" } else { "false" }}}"
+}

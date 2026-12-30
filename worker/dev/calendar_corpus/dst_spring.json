@@ -1,0 +1,37 @@
+{
+ "tz": "America/Denver",
+ "start": 1772262000,
+ "end": 1773468000,
+ "events": [
+  [
+   "Spring weekly",
+   1772812800,
+   1772816400,
+   false
+  ],
+  [
+   "Late daily",
+   1772951400,
+   1772955000,
+   false
+  ],
+  [
+   "Late daily",
+   1773034200,
+   1773037800,
+   false
+  ],
+  [
+   "Late daily",
+   1773120600,
+   1773124200,
+   false
+  ],
+  [
+   "Spring weekly",
+   1773414000,
+   1773417600,
+   false
+  ]
+ ]
+}

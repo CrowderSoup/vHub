@@ -1,0 +1,97 @@
+{
+ "tz": "America/Denver",
+ "start": 1795503600,
+ "end": 1796713200,
+ "events": [
+  [
+   "Every other day",
+   1795568400,
+   1795572000,
+   false
+  ],
+  [
+   "With rdate",
+   1795618800,
+   1795622400,
+   false
+  ],
+  [
+   "Mon Wed",
+   1795644000,
+   1795647600,
+   false
+  ],
+  [
+   "Every other day",
+   1795741200,
+   1795744800,
+   false
+  ],
+  [
+   "With rdate",
+   1795793400,
+   1795797000,
+   false
+  ],
+  [
+   "Every other day",
+   1795914000,
+   1795917600,
+   false
+  ],
+  [
+   "Never ending weekly",
+   1796047200,
+   1796049000,
+   false
+  ],
+  [
+   "Mon Wed",
+   1796076000,
+   1796079600,
+   false
+  ],
+  [
+   "Every other day",
+   1796086800,
+   1796090400,
+   false
+  ],
+  [
+   "Mon Wed",
+   1796248800,
+   1796252400,
+   false
+  ],
+  [
+   "Every other day",
+   1796259600,
+   1796263200,
+   false
+  ],
+  [
+   "Every other day",
+   1796432400,
+   1796436000,
+   false
+  ],
+  [
+   "Every other day",
+   1796605200,
+   1796608800,
+   false
+  ],
+  [
+   "Never ending weekly",
+   1796652000,
+   1796653800,
+   false
+  ],
+  [
+   "Mon Wed",
+   1796680800,
+   1796684400,
+   false
+  ]
+ ]
+}

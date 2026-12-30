@@ -1,0 +1,76 @@
+/// Frozen S0 contracts shared by every vHub slice. Later slices add their own `<prefix>_*.blood`
+/// files and return a response from `<prefix>_routes(c)`; only S0 edits this file and app.blood.
+namespace vhub
+
+@derive(std.Json)
+pub struct Account {
+    pub id: i64 = 0
+    pub username: str = ""
+    pub email: str = ""
+    pub first_name: str = ""
+    pub last_name: str = ""
+    pub is_staff: bool = false
+    pub is_superuser: bool = false
+    pub is_active: bool = true
+}
+
+pub struct Membership {
+    pub id: i64 = 0
+    pub household_id: i64 = 0
+    pub user_id: i64 = 0
+    pub display_name: str = ""
+    pub color: str = ""
+    pub role: str = ""
+    pub vtodo_assignee_id: Option<i64> = .None
+    pub sort_order: i64 = 0
+}
+
+pub struct Household {
+    pub id: i64 = 0
+    pub name: str = ""
+    pub slug: str = ""
+    pub timezone: str = "America/Denver"
+    pub vtodo_workspace_id: Option<i64> = .None
+    pub vtodo_chore_project_ids: str = "[]"
+    pub fahrenheit: bool = true
+    pub latitude: Option<f64> = .None
+    pub longitude: Option<f64> = .None
+    pub place_name: str = ""
+}
+
+pub struct Device {
+    pub id: i64 = 0
+    pub household_id: i64 = 0
+    pub name: str = ""
+    pub token_hash: str = ""
+    pub approved_by_id: Option<i64> = .None
+    pub approved_at: str = ""
+    pub last_seen_at: str = ""
+    pub revoked_at: str = ""
+}
+
+/// What every route gets: the request, the known address it was asked at, and who is signed in.
+pub struct Ctx {
+    pub req: artery.Request
+    pub url: str = ""
+    pub path: str = ""
+    pub query: str = ""
+    pub method: str = "GET"
+    pub origin: str = ""
+    pub main_origin: str = ""
+    pub old_origin: str = ""
+    pub at_old: bool = false
+    pub now: i64 = 0
+    pub secure: bool = false
+    pub account: Option<Account> = .None
+    pub membership: Option<Membership> = .None
+    pub household: Option<Household> = .None
+    pub device: Option<Device> = .None
+    pub csrf: str = ""
+    pub csrf_new: bool = false
+}
+
+/// Shared contract for every later slice: return .Some(response) when the slice owns the route,
+/// .None to let the S0 dispatcher carry on. S0's app layer provides all bindings/services, so a
+/// slice can add `needs { ... }` using only those.
+pub fn slice_placeholder() -> Option<artery.Response> { .None }

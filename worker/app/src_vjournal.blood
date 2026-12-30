@@ -1,0 +1,223 @@
+/// S2 vJournal lists client and the unified list source (vJournal when VJOURNAL_API_TOKEN is
+/// set in either HUB_SOURCE mode, else the CPU fixture). Requests match apps/sources/vjournal.py:
+/// Bearer token, Accept application/json, 5 s timeout, exact error envelope, and a single retry
+/// when an ops POST answers 409 from a fresh GET.
+namespace vhub
+
+pub const VJOURNAL_DEFAULT_URL: str = "https://vjournal.crowdersoup.com"
+
+fn vjournal_token() -> str needs { artery.Vars } {
+    artery.Vars.get("VJOURNAL_API_TOKEN") ?? ""
+}
+
+fn vjournal_base_url() -> str needs { artery.Vars } {
+    let raw = vsuite.trim(artery.Vars.get("VJOURNAL_API_URL") ?? "")
+    let base: str = if raw.len() == 0 { VJOURNAL_DEFAULT_URL } else { raw }
+    let end: u64 = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    base[0..end].clone()
+}
+
+fn vjournal_spec(method: str, path: str, body: str) -> FetchSpec needs { artery.Vars } fails { SourceError } {
+    let token = vjournal_token()
+    if token.len() == 0 { fail SourceError { message: "vJournal has no API token" } }
+    let headers: Vec<(str, str)> = []
+    headers.push(("Authorization", "Bearer ${token}"))
+    headers.push(("Accept", "application/json"))
+    if body.len() > 0 { headers.push(("Content-Type", "application/json")) }
+    FetchSpec { method: method.clone(), url: "${vjournal_base_url()}/api/v1/${path}", headers, body: body.clone(), timeout_ms: SRC_TIMEOUT_MS }
+}
+
+fn vjournal_error_message(method: str, path: str, status: u16, body: str) -> str {
+    let mut_code: str = "error"
+    let mut_message: str = head200(body.clone())
+    if vsuite.parsed(body.clone()) is .Some(v) {
+        if vsuite.value_at(v, "error") is .Some(err) {
+            if vsuite.text_at(err.clone(), "code") is .Some(c) { mut_code = c.clone() }
+            if vsuite.text_at(err, "message") is .Some(m) { mut_message = m.clone() }
+        }
+    }
+    "vJournal ${method} ${path}: ${status} ${mut_code}: ${mut_message}"
+}
+
+fn vjournal_call(method: str, path: str, body: str) -> str needs { artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let spec = vjournal_spec(method.clone(), path.clone(), body)?
+    let ans = src_fetch_one(spec)?
+    if ans.status == 0 { fail SourceError { message: "vJournal unreachable: ${ans.error}" } }
+    if ans.status >= 400 {
+        fail SourceError { message: vjournal_error_message(method, path, ans.status, ans.body.clone()) }
+    }
+    ans.body
+}
+
+fn vjournal_checked(v: std.json.Value) -> bool {
+    match vsuite.value_at(v, "checked") {
+        .Some(.Bool { value }) => value,
+        .Some(.Number { value }) => (try std.num.parse_i64(value.text)).ok() != .Some(0),
+        .Some(.Str { value }) => value.len() > 0,
+        _ => false,
+    }
+}
+
+fn parse_hub_list(data: std.json.Value) -> (HubList, i64) {
+    let items: Vec<ListItem> = []
+    for i in vsuite.list_at(data.clone(), "items") ?? [] {
+        items.push(ListItem {
+            id: vsuite.text_at(i.clone(), "id") ?? "",
+            text: vsuite.text_at(i.clone(), "text") ?? "",
+            checked: vjournal_checked(i),
+        })
+    }
+    let lst = HubList {
+        id: vsuite.text_at(data.clone(), "id") ?? "",
+        title: vsuite.text_at(data.clone(), "title") ?? "",
+        items,
+    }
+    let rev: i64 = vsuite.int_at(data, "revision") ?? 0
+    (lst, rev)
+}
+
+fn parse_json_body(body: str, method: str, path: str) -> std.json.Value needs {} fails { SourceError } {
+    if body.len() == 0 { fail SourceError { message: "vJournal ${method} ${path}: empty answer" } }
+    let .Some(v) = vsuite.parsed(body) else { fail SourceError { message: "vJournal ${method} ${path}: invalid JSON" } }
+    v
+}
+
+pub fn vjournal_get(list_id: str, now: i64) -> (HubList, i64) needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = now
+    let path = "lists/${list_id}"
+    let body = vjournal_call("GET", path.clone(), "")?
+    let data = parse_json_body(body, "GET", path)?
+    parse_hub_list(data)
+}
+
+fn path_last_segment(p: str) -> str {
+    let mut_index: u64 = 0
+    for i in 0..p.len() { if p.byte(i) == '/' { mut_index = i + 1 } }
+    p[mut_index..p.len()].clone()
+}
+
+fn strip_list_suffix(name: str) -> str {
+    if name.len() >= 5 && name[name.len() - 5..name.len()] == ".list" {
+        return name[0..name.len() - 5].clone()
+    }
+    name.clone()
+}
+
+pub fn vjournal_list_index(household: Household, now: i64) -> Vec<ListIndexEntry> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = household
+    let _ = now
+    let body = vjournal_call("GET", "lists", "")?
+    let data = parse_json_body(body, "GET", "lists")?
+    let out: Vec<ListIndexEntry> = []
+    for e in vsuite.list_at(data, "lists") ?? [] {
+        let path = vsuite.text_at(e.clone(), "path") ?? ""
+        let title = strip_list_suffix(path_last_segment(path))
+        out.push(ListIndexEntry {
+            id: vsuite.text_at(e.clone(), "id") ?? "",
+            title,
+            owner: vsuite.text_at(e, "owner") ?? "",
+        })
+    }
+    out
+}
+
+fn vjournal_list_ids() -> Vec<str> needs { artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let body = vjournal_call("GET", "lists", "")?
+    let data = parse_json_body(body, "GET", "lists")?
+    let out: Vec<str> = []
+    for e in vsuite.list_at(data, "lists") ?? [] {
+        let id = vsuite.text_at(e, "id") ?? ""
+        if id.len() > 0 { out.push(id) }
+    }
+    out
+}
+
+pub fn vjournal_lists(household: Household, ids: Option<Vec<str>>, now: i64) -> Vec<HubList> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = household
+    let _ = now
+    let list_ids: Vec<str> = if ids is .Some(given) { given } else { vjournal_list_ids()? }
+    if list_ids.len() == 0 { return [] }
+    let specs: Vec<FetchSpec> = []
+    for id in list_ids.clone() { specs.push(vjournal_spec("GET", "lists/${id}", "")?) }
+    let answers = src_fetch_batch(specs)?
+    let out: Vec<HubList> = []
+    for ans in answers {
+        // One list gone/unshared/failing shouldn't blank the others.
+        if ans.status == 0 || ans.status >= 400 || ans.body.len() == 0 { continue }
+        let .Some(data) = vsuite.parsed(ans.body) else { continue }
+        let (lst, _rev) = parse_hub_list(data)
+        out.push(lst)
+    }
+    out
+}
+
+fn find_item(items: Vec<ListItem>, key: str) -> Option<ListItem> {
+    for i in items {
+        if vsuite.lower(vsuite.collapse_ws(i.text.clone())) == key { return .Some(i.clone()) }
+    }
+    .None
+}
+
+pub fn vjournal_add_to_list(household: Household, list_id: str, text: str, now: i64) -> ListItem needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = household
+    let clean = vsuite.collapse_ws(text.clone())
+    if clean.len() == 0 { fail SourceError { message: "empty item" } }
+    let key = vsuite.lower(clean.clone())
+    for attempt in 0..2 {
+        let (lst, revision) = vjournal_get(list_id.clone(), now)?
+        let matched = find_item(lst.items.clone(), key.clone())
+        if matched is .Some(m) && !m.checked { return m.clone() }
+        let ops: str = if matched is .Some(m) {
+            "{\"op\":\"uncheck\",\"id\":${vsuite.quoted(m.id)}}"
+        } else {
+            "{\"op\":\"add\",\"text\":${vsuite.quoted(clean.clone())}}"
+        }
+        let body = "{\"ops\":[${ops}],\"base_revision\":${revision}}"
+        let path = "lists/${list_id}/ops"
+        let answer: str = try {
+            vjournal_call("POST", path.clone(), body)?
+        } catch {
+            SourceError { message } => {
+                if attempt == 0 && message.contains(" 409 ") { continue }
+                fail SourceError { message }
+            }
+            _ => ?,
+        }
+        let data = parse_json_body(answer, "POST", path)?
+        let new_id: str = if matched is .Some(m) {
+            m.id.clone()
+        } else if vsuite.list_at(data.clone(), "results") is .Some(results) && results.len() > 0 {
+            vsuite.text_at(results[0].clone(), "id") ?? ""
+        } else {
+            ""
+        }
+        let (updated, _rev) = parse_hub_list(data)
+        for item in updated.items {
+            if item.id == new_id { return item.clone() }
+        }
+        return ListItem { id: new_id, text: clean.clone(), checked: false }
+    }
+    fail SourceError { message: "the list kept changing; try again" }
+}
+
+// --- unified source selection ---------------------------------------------------------------
+
+pub fn src_list_source_is_vjournal() -> bool needs { artery.Vars } {
+    vjournal_token().len() > 0
+}
+
+pub fn list_index_for(household: Household, now: i64) -> Vec<ListIndexEntry> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    if src_list_source_is_vjournal() { return vjournal_list_index(household, now)? }
+    fixture_list_index(household, now)?
+}
+
+pub fn lists_for(household: Household, ids: Option<Vec<str>>, now: i64) -> Vec<HubList> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    if src_list_source_is_vjournal() { return vjournal_lists(household, ids, now)? }
+    fixture_lists(household, ids, now)?
+}
+
+pub fn add_to_list_for(household: Household, list_id: str, text: str, now: i64) -> ListItem needs { Db, artery.Fetch, artery.Vars, artery.Crypto } fails { SourceError, artery.BindingError } {
+    if src_list_source_is_vjournal() { return vjournal_add_to_list(household, list_id, text, now)? }
+    fixture_add_to_list(household, list_id, text, now)?
+}

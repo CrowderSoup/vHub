@@ -1,0 +1,153 @@
+/// S5 invites: create/replace by email, open lookup, single-use atomic claim (concurrent links
+/// only one wins), membership creation/claiming seed member rows, and sign-in email matching.
+namespace vhub
+
+pub struct InviteRow {
+    pub id: i64 = 0
+    pub household_id: i64 = 0
+    pub member_id: Option<i64> = .None
+    pub display_name: str = ""
+    pub email: str = ""
+    pub role: str = "member"
+    pub token: str = ""
+    pub invited_by_id: Option<i64> = .None
+    pub inviter_name: str = ""
+    pub household_name: str = ""
+    pub created_at: str = ""
+    pub expires_at: str = ""
+    pub emailed_at: str = ""
+    pub accepted_at: str = ""
+    pub accepted_by_id: Option<i64> = .None
+}
+
+fn invite_from_row(r: artery.Row) -> InviteRow {
+    let mid: Option<i64> = if r.is_null("member_id") { .None } else { .Some(r.int("member_id")) }
+    let iid: Option<i64> = if r.is_null("invited_by_id") { .None } else { .Some(r.int("invited_by_id")) }
+    let aid: Option<i64> = if r.is_null("accepted_by_id") { .None } else { .Some(r.int("accepted_by_id")) }
+    let em: str = if r.is_null("emailed_at") { "" } else { r.text("emailed_at") }
+    let ac: str = if r.is_null("accepted_at") { "" } else { r.text("accepted_at") }
+    let mut_inviter: str = "Someone".clone()
+    if !r.is_null("inv_first_name") || !r.is_null("inv_username") {
+        let fn_ = if r.is_null("inv_first_name") { "" } else { r.text("inv_first_name") }
+        let ln_ = if r.is_null("inv_last_name") { "" } else { r.text("inv_last_name") }
+        let un = if r.is_null("inv_username") { "" } else { r.text("inv_username") }
+        if fn_.len() > 0 { mut_inviter = fn_.clone() }
+        else if ln_.len() > 0 { mut_inviter = ln_.clone() }
+        else if un.len() > 0 { mut_inviter = un }
+    }
+    InviteRow {
+        id: r.int("id"), household_id: r.int("household_id"), member_id: mid,
+        display_name: r.text("display_name"), email: r.text("email"), role: r.text("role"),
+        token: r.text("token"), invited_by_id: iid, inviter_name: mut_inviter,
+        household_name: r.text("household_name"), created_at: r.text("created_at"),
+        expires_at: r.text("expires_at"), emailed_at: em, accepted_at: ac, accepted_by_id: aid,
+    }
+}
+
+const INVITE_SELECT: str = "SELECT i.id, i.household_id, i.member_id, i.display_name, i.email, i.role, i.token, i.invited_by_id, i.created_at, i.expires_at, i.emailed_at, i.accepted_at, i.accepted_by_id, h.name AS household_name, u.first_name AS inv_first_name, u.last_name AS inv_last_name, u.username AS inv_username FROM households_householdinvite i JOIN households_household h ON h.id = i.household_id LEFT JOIN users_user u ON u.id = i.invited_by_id"
+
+pub fn hh_invite_by_id(id: i64, household_id: i64) -> Option<InviteRow> needs { Db } fails { artery.BindingError } {
+    let rows = Db.query("${INVITE_SELECT} WHERE i.id = ? AND i.household_id = ?", [vsuite.int(id), vsuite.int(household_id)])?
+    if rows.len() == 1 { .Some(invite_from_row(rows[0].clone())) } else { .None }
+}
+
+pub fn hh_open_invite_by_token(token: str, now: i64) -> Option<InviteRow> needs { Db } fails { artery.BindingError } {
+    if token.len() == 0 { return .None }
+    let rows = Db.query("${INVITE_SELECT} WHERE i.token = ? AND i.accepted_at IS NULL AND i.expires_at > ?", [vsuite.text(token), vsuite.text(vsuite.iso(now))])?
+    if rows.len() == 1 { .Some(invite_from_row(rows[0].clone())) } else { .None }
+}
+
+pub fn hh_open_invites_for_household(household_id: i64, now: i64) -> Vec<InviteRow> needs { Db } fails { artery.BindingError } {
+    let out: Vec<InviteRow> = []
+    let rows = Db.query("${INVITE_SELECT} WHERE i.household_id = ? AND i.accepted_at IS NULL AND i.expires_at > ? ORDER BY i.created_at DESC, i.id DESC", [vsuite.int(household_id), vsuite.text(vsuite.iso(now))])?
+    for r in rows { out.push(invite_from_row(r)) }
+    out
+}
+
+pub struct CreatedInvite { pub invite: InviteRow = InviteRow {}, pub error: str = "" }
+
+pub fn hh_create_invite(household_id: i64, household_name: str, account_id: i64, email_raw: str, role_raw: str,
+                        member_id: Option<i64>, display_name_raw: str, now: i64) -> CreatedInvite needs { Db, artery.Crypto, artery.Fetch } fails { artery.BindingError } {
+    let email = vsuite.trim(email_raw)
+    if !vsuite.is_email(email.clone()) { return CreatedInvite { error: "That doesn't look like an email address.".clone() } }
+    let mut_role: str = vsuite.trim(role_raw)
+    if mut_role != "admin" && mut_role != "member" { return CreatedInvite { error: "Only adults are invited; kids don't sign in.".clone() } }
+    let mut_name: str = vsuite.collapse_ws(display_name_raw.clone())
+    if mut_name.len() > 40 { mut_name = mut_name[0..mut_name.floor_char_boundary(40)].clone() }
+    let mut_member: Option<i64> = .None
+    if member_id is .Some(mid) {
+        let rows = Db.query("SELECT id, household_id, user_id, display_name, role FROM households_householdmember WHERE id = ?", [vsuite.int(mid)])?
+        if rows.len() != 1 { return CreatedInvite { error: "That person isn't in this household.".clone() } }
+        let r = rows[0].clone()
+        if r.int("household_id") != household_id { return CreatedInvite { error: "That person isn't in this household.".clone() } }
+        let dname = r.text("display_name")
+        if !r.is_null("user_id") { return CreatedInvite { error: "${dname} has already joined.".clone() } }
+        mut_member = .Some(mid)
+        let mname = r.text("display_name")
+        mut_name = if mname.len() > 40 { mname[0..mname.floor_char_boundary(40)].clone() } else { mname }
+        // If no explicit role posted, the member's role is used; caller passes that as role_raw.
+    }
+    if mut_name.len() == 0 {
+        let at = cal_find(email.clone(), "@") ?? email.len()
+        let local = email[0..at].clone()
+        mut_name = if local.len() > 40 { local[0..local.floor_char_boundary(40)].clone() } else { local }
+    }
+    let dup = Db.query("SELECT 1 AS y FROM households_householdmember m JOIN users_user u ON u.id = m.user_id WHERE m.household_id = ? AND lower(u.email) = lower(?) LIMIT 1", [vsuite.int(household_id), vsuite.text(email.clone())])?
+    if dup.len() > 0 { return CreatedInvite { error: "${email} is already in ${household_name}.".clone() } }
+    let expires = vsuite.iso(now + 14 * 86400)
+    let mut_id: i64 = 0
+    // Replacing the old open invite and inserting the new one is one D1 batch/transaction:
+    // if the insert fails (or the Worker stops), the old invite is still there.
+    for _ in 0..5 {
+        let tok = vsuite.new_token(24)?
+        let stmts: Vec<DbStmt> = [
+            DbStmt { sql: "DELETE FROM households_householdinvite WHERE household_id = ? AND lower(email) = lower(?) AND accepted_at IS NULL", params: [vsuite.int(household_id), vsuite.text(email.clone())] },
+            DbStmt { sql: "INSERT INTO households_householdinvite (household_id, member_id, display_name, email, role, token, invited_by_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", params: [
+                vsuite.int(household_id),
+                if mut_member is .Some(m) { vsuite.int(m) } else { artery.Value.Null },
+                vsuite.text(mut_name.clone()), vsuite.text(email.clone()), vsuite.text(mut_role.clone()),
+                vsuite.text(tok.clone()), vsuite.int(account_id), vsuite.text(vsuite.iso(now)), vsuite.text(expires.clone()),
+            ] },
+        ]
+        let res: Option<Vec<DbBatchResult>> = try { .Some(db_batch(stmts)?) } catch { _ => .None }
+        if res is .Some(rows) {
+            if rows.len() == 2 && rows[1].changes == 1 {
+                mut_id = rows[1].last_row_id
+                break
+            }
+        }
+    }
+    if mut_id == 0 { return CreatedInvite { error: "Couldn't create that invite. Try again.".clone() } }
+    let .Some(row) = hh_invite_by_id(mut_id, household_id)? else { return CreatedInvite { error: "Couldn't create that invite. Try again.".clone() } }
+    CreatedInvite { invite: row, error: "" }
+}
+
+/// Claims an open invite for `account` and ensures membership. Returns true only for the
+/// request that won the invite row; a second concurrent or later use returns false and joins
+/// nobody. Membership creation is idempotent and respects the one-membership-per-user index.
+pub fn hh_accept_invite(invite: InviteRow, account: i64, now: i64) -> bool needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let now_iso = vsuite.iso(now)
+    let mut_stmts: Vec<DbStmt> = []
+    mut_stmts.push(DbStmt { sql: "UPDATE households_householdinvite SET accepted_at = ?, accepted_by_id = ? WHERE id = ? AND accepted_at IS NULL AND expires_at > ?", params: [vsuite.text(now_iso.clone()), vsuite.int(account), vsuite.int(invite.id), vsuite.text(now_iso.clone())] })
+    if invite.member_id is .Some(mid) {
+        mut_stmts.push(DbStmt { sql: "UPDATE households_householdmember SET user_id = ?, role = ? WHERE id = ? AND household_id = ? AND user_id IS NULL AND EXISTS (SELECT 1 FROM households_householdinvite WHERE id = ? AND accepted_at = ? AND accepted_by_id = ?)", params: [vsuite.int(account), vsuite.text(invite.role.clone()), vsuite.int(mid), vsuite.int(invite.household_id), vsuite.int(invite.id), vsuite.text(now_iso.clone()), vsuite.int(account)] })
+    }
+    mut_stmts.push(DbStmt { sql: "INSERT INTO households_householdmember (household_id, user_id, display_name, color, role, sort_order) SELECT ?1, ?2, ?3, '#0F766E', ?4, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM households_householdmember WHERE household_id = ?1) WHERE EXISTS (SELECT 1 FROM households_householdinvite WHERE id = ?5 AND accepted_at = ?6 AND accepted_by_id = ?2) AND NOT EXISTS (SELECT 1 FROM households_householdmember WHERE household_id = ?1 AND user_id = ?2)", params: [vsuite.int(invite.household_id), vsuite.int(account), vsuite.text(invite.display_name.clone()), vsuite.text(invite.role.clone()), vsuite.int(invite.id), vsuite.text(now_iso.clone())] })
+    let results = db_batch(mut_stmts)?
+    if results.len() < 1 || results[0].changes != 1 { return false }
+    true
+}
+
+/// Sign-in hook: join every household with an open invite for this account's email. Errors
+/// never stop sign-in.
+pub fn hh_join_by_email(account: i64, now: i64) needs { Db, artery.Fetch } fails { artery.BindingError } {
+    let rows = Db.query("SELECT email FROM users_user WHERE id = ?", [vsuite.int(account)])?
+    if rows.len() != 1 { return }
+    let email = vsuite.trim(rows[0].text("email"))
+    if email.len() == 0 { return }
+    let invite_rows = Db.query("${INVITE_SELECT} WHERE lower(i.email) = lower(?) AND i.accepted_at IS NULL AND i.expires_at > ? ORDER BY i.id", [vsuite.text(email), vsuite.text(vsuite.iso(now))])?
+    for r in invite_rows {
+        let inv = invite_from_row(r)
+        let _ = hh_accept_invite(inv, account, now)?;
+    }
+}

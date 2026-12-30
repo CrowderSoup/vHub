@@ -1,0 +1,172 @@
+/// vUpload service-binding client (apps/photos/store.py's VUploadStore): three-step upload,
+/// inline download, delete (404 is success). Reached only through https://vupload.internal,
+/// which worker.js forwards to the VUPLOAD service binding with the app bearer key.
+namespace vhub
+
+pub struct PhotoStoreError {
+    pub status: i64 = 0
+    pub code: str = "error"
+    pub message: str = ""
+}
+
+pub struct StoreResp { pub status: i64 = 0, pub body: Vec<u8> = [] }
+pub struct PhotoDownload { pub data: Vec<u8> = [], pub length: Option<u64> = .None }
+
+fn app_key() -> str needs { artery.Vars } {
+    artery.Vars.get("VUPLOAD_APP_KEY") ?? "dev-vupload-key"
+}
+
+fn text_200(s: str) -> str {
+    if s.len() <= 200 { return s.clone() }
+    s[0..s.floor_char_boundary(200)].clone()
+}
+
+fn parse_err(status: i64, body: str) -> PhotoStoreError {
+    let mut_code: str = "error"
+    let mut_msg: str = text_200(body)
+    if vsuite.parsed(body.clone()) is .Some(v) {
+        if vsuite.value_at(v, "error") is .Some(e) {
+            if vsuite.text_at(e.clone(), "code") is .Some(c) { mut_code = c }
+            if vsuite.text_at(e, "message") is .Some(m) { mut_msg = m.clone() }
+        }
+    }
+    PhotoStoreError { status, code: mut_code, message: mut_msg }
+}
+
+fn api_call(method: str, path: str, json_body: Option<str>) -> Result<StoreResp, PhotoStoreError> needs { artery.Fetch, artery.Vars } {
+    let key = app_key()
+    for attempt in 1..=2 {
+        let h = artery.Headers.new()
+        h.set("authorization", "Bearer ${key}")
+        h.set("accept", "application/json")
+        let body: Vec<u8> = if json_body is .Some(b) { std.bytes.of_str(b.clone()) } else { [] }
+        if json_body is .Some(_) { h.set("content-type", "application/json") }
+        let req = artery.Request { method: method.clone(), url: "https://vupload.internal${path}", headers: h, body }
+        let got = try { artery.Fetch.send(req)? } catch {
+            artery.BindingError { reason } => {
+                if attempt == 1 { continue }
+                return .Err(PhotoStoreError { status: 0, code: "unreachable", message: "vUpload unreachable: ${reason}" })
+            }
+        }
+        let status: i64 = got.status.to_i64()
+        if status >= 200 && status < 300 {
+            let bytes = got.body.into_vec()
+            return .Ok(StoreResp { status, body: bytes })
+        }
+        if status >= 400 {
+            return .Err(parse_err(status, got.text_body()))
+        }
+        let bytes = got.body.into_vec()
+        return .Ok(StoreResp { status, body: bytes })
+    }
+    .Err(PhotoStoreError { status: 0, code: "unreachable", message: "vUpload unreachable" })
+}
+
+fn best_effort_delete(file_id: str) needs { artery.Fetch, artery.Vars } {
+    let _ = delete_file(file_id)
+}
+
+pub fn delete_file(file_id: str) -> Result<(), PhotoStoreError> needs { artery.Fetch, artery.Vars } {
+    match api_call("DELETE", "/v1/files/${file_id}", .None) {
+        .Ok(_) => .Ok(()),
+        .Err(e) => {
+            if e.status == 404 || e.code == "not_found" { .Ok(()) } else { .Err(e) }
+        }
+    }
+}
+
+fn json_text_at(v: std.json.Value, key: str) -> Option<str> { vsuite.text_at(v, key) }
+
+fn upload_headers_from(v: std.json.Value) -> artery.Headers {
+    let h = artery.Headers.new()
+    if vsuite.value_at(v, "upload_headers") is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() {
+            if i < values.len() && values[i] is .Str { value } { h.set(keys[i].clone(), value.clone()) }
+        }
+    }
+    h
+}
+
+pub fn vupload_put(owner: str, filename: str, content_type: str, data: Vec<u8>) -> Result<str, PhotoStoreError> needs { artery.Fetch, artery.Vars } {
+    let o = vsuite.Obj.new()
+    o.text("owner", owner)
+    o.text("filename", filename)
+    o.text("content_type", content_type)
+    o.int("size", data.len().to_i64())
+    let created = match api_call("POST", "/v1/uploads", .Some(o.done())) {
+        .Ok(r) => r,
+        .Err(e) => return .Err(e),
+    }
+    let created_text = std.text.from_utf8_lossy(created.body.view_of())
+    let v = vsuite.parsed(created_text) ?? std.json.Value.Null
+    let .Some(file_obj) = vsuite.value_at(v.clone(), "file") else {
+        return .Err(PhotoStoreError { status: 500, code: "error", message: "vUpload's answer had no file" })
+    }
+    let .Some(file_id) = vsuite.text_at(file_obj, "id") else {
+        return .Err(PhotoStoreError { status: 500, code: "error", message: "vUpload's answer had no file id" })
+    }
+    let .Some(upload_url) = vsuite.text_at(v.clone(), "upload_url") else {
+        let _ = best_effort_delete(file_id.clone())
+        return .Err(PhotoStoreError { status: 500, code: "error", message: "vUpload's answer had no upload_url" })
+    }
+    let mut_method: str = vsuite.text_at(v.clone(), "upload_method") ?? "PUT"
+    if mut_method.len() == 0 { mut_method = "PUT" }
+    let headers = upload_headers_from(v)
+    let put_res = try {
+        artery.Fetch.send(artery.Request { method: mut_method, url: upload_url, headers, body: data.clone() })? 
+    } catch {
+        artery.BindingError { reason } => {
+            let _ = best_effort_delete(file_id.clone())
+            return .Err(PhotoStoreError { status: 0, code: "upload_failed", message: "upload to Spaces failed: ${reason}" })
+        }
+    }
+    if put_res.status >= 300 {
+        let st: i64 = put_res.status.to_i64()
+        let _ = best_effort_delete(file_id.clone())
+        return .Err(PhotoStoreError { status: st, code: "upload_failed", message: "Spaces refused the upload: ${st}" })
+    }
+    match api_call("POST", "/v1/files/${file_id}/complete", .None) {
+        .Ok(_) => .Ok(file_id),
+        .Err(e) => {
+            let _ = best_effort_delete(file_id)
+            .Err(e)
+        }
+    }
+}
+
+fn parse_length(headers: artery.Headers) -> Option<u64> {
+    if headers.get("content-encoding") is .Some(ce) && ce.len() > 0 { return .None }
+    let .Some(len) = headers.get("content-length") else { return .None }
+    let t = vsuite.trim(len)
+    if t.len() == 0 { return .None }
+    for i in 0..t.len() { let c = t.byte(i); if c < 48u8 || c > 57u8 { return .None } }
+    (try std.num.parse_u64(t)).ok()
+}
+
+pub fn vupload_open(file_id: str) -> Result<PhotoDownload, PhotoStoreError> needs { artery.Fetch, artery.Vars } {
+    let url_res = match api_call("GET", "/v1/files/${file_id}/url?disposition=inline", .None) {
+        .Ok(r) => r,
+        .Err(e) => return .Err(e),
+    }
+    let url_text = std.text.from_utf8_lossy(url_res.body.view_of())
+    let v = vsuite.parsed(url_text) ?? std.json.Value.Null
+    let .Some(url) = vsuite.text_at(v, "url") else {
+        return .Err(PhotoStoreError { status: 500, code: "error", message: "vUpload's answer had no url" })
+    }
+    let h = artery.Headers.new()
+    h.set("accept-encoding", "identity")
+    let got = try {
+        artery.Fetch.send(artery.Request { method: "GET", url: url, headers: h })? 
+    } catch {
+        artery.BindingError { reason } => {
+            return .Err(PhotoStoreError { status: 0, code: "download_failed", message: "download from Spaces failed: ${reason}" })
+        }
+    }
+    let status: i64 = got.status.to_i64()
+    if status != 200 {
+        return .Err(PhotoStoreError { status, code: "download_failed", message: "Spaces answered ${status}" })
+    }
+    let length = parse_length(got.headers)
+    let bytes = got.body.into_vec()
+    .Ok(PhotoDownload { data: bytes, length })
+}

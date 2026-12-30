@@ -1,0 +1,72 @@
+/// hub/board.html rendered with the same base layout and attributes as the Django template.
+namespace vhub
+
+fn board_esc(s: str) -> str { vsuite.html_escape(s) }
+
+fn board_markup() -> str {
+    let s: str = ""
+    s.push("<div class=\"board\" data-board\n")
+    s.push("     data-url-add=\"/hub/board/strokes\" data-url-delete=\"/hub/board/strokes/delete\"\n")
+    s.push("     data-url-restore=\"/hub/board/strokes/restore\" data-url-clear=\"/hub/board/clear\"\n")
+    s.push("     data-url-restore-cleared=\"/hub/board/restore-cleared\" data-url-changes=\"/hub/board/changes\">\n")
+    s.push("  <div class=\"board-tools\" role=\"toolbar\" aria-label=\"Drawing tools\">\n")
+    s.push("    <div class=\"board-colors\" role=\"radiogroup\" aria-label=\"Colour\">\n")
+    let colors: [(str, str); 6] = [("ink", "Ink"), ("teal", "Teal"), ("success", "Green"), ("marigold", "Yellow"), ("copper", "Orange"), ("danger", "Red")]
+    for i in 0..6 {
+        let (c, name) = colors[i]
+        let checked: str = if i == 0 { "true" } else { "false" }
+        s.push("      <button type=\"button\" class=\"board-swatch bc-${c}\" role=\"radio\" data-color=\"${c}\" aria-label=\"${name}\" aria-checked=\"${checked}\"><span></span></button>\n")
+    }
+    s.push("    </div>\n")
+    s.push("    <div class=\"board-modes\" role=\"radiogroup\" aria-label=\"Tool\">\n")
+    s.push("      <button type=\"button\" class=\"board-tool\" role=\"radio\" data-tool=\"pen\" aria-checked=\"true\" aria-label=\"Pen\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 20l1-4L16 5l3 3L8 19z\" /><path d=\"M14 7l3 3\" /></svg></button>\n")
+    s.push("      <button type=\"button\" class=\"board-tool\" role=\"radio\" data-tool=\"marker\" aria-checked=\"false\" aria-label=\"Marker\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 19c4-1 6-5 9-8s5-4 5-6\" stroke-width=\"5\" /></svg></button>\n")
+    s.push("      <button type=\"button\" class=\"board-tool\" role=\"radio\" data-tool=\"eraser\" aria-checked=\"false\" aria-label=\"Eraser\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 20h11\" /><path d=\"M4.5 15.5l9-9a2 2 0 0 1 2.8 0l2.2 2.2a2 2 0 0 1 0 2.8L10 20H8.5z\" /><path d=\"M9 11l5 5\" /></svg></button>\n")
+    s.push("    </div>\n")
+    s.push("    <div class=\"board-actions\">\n")
+    s.push("      <button type=\"button\" class=\"board-tool\" data-undo aria-label=\"Undo\" disabled><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 14L4 9l5-5\" /><path d=\"M4 9h11a5 5 0 0 1 0 10h-3\" /></svg></button>\n")
+    s.push("      <button type=\"button\" class=\"board-tool\" data-clear aria-label=\"Clear the board\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 7h16\" /><path d=\"M10 11v6M14 11v6\" /><path d=\"M6 7l1 13h10l1-13\" /><path d=\"M9 7V4h6v3\" /></svg></button>\n")
+    s.push("    </div>\n")
+    s.push("  </div>\n")
+    s.push("  <div class=\"board-stage\" data-stage>\n")
+    s.push("    <div class=\"board-paper\" data-paper>\n")
+    s.push("      <canvas data-layer=\"ink\"></canvas>\n")
+    s.push("      <canvas data-layer=\"live\"></canvas>\n")
+    s.push("      <div class=\"board-empty\" data-empty hidden>\n")
+    s.push("        <span>Draw here</span>\n")
+    s.push("        <button type=\"button\" class=\"chip\" data-restore-cleared hidden>Bring back the last board</button>\n")
+    s.push("      </div>\n")
+    s.push("    </div>\n")
+    s.push("  </div>\n")
+    s.push("</div>\n")
+    s
+}
+
+pub fn board_page_html(c: Ctx, a: HubAccess, board: Board, board_data: str, theme: str, light: str, weather: Option<Weather>, idle_after: i64, undo_seconds: i64) -> str {
+    let on_screen: str = if a.device is .Some(_) { " on-screen" } else { "" }
+    let html_attrs = " class=\"kiosk-html${on_screen}\" data-theme=\"${board_esc(theme)}\""
+    let extra = "  <script src=\"/static/hub/hub.js\" defer></script>\n  <script src=\"/static/hub/board.js\" defer></script>\n"
+    let s: str = page_base_head("${board_esc(board.title)} · vHub", extra, html_attrs)
+    s.push("<body class=\"kiosk\" hx-headers='{\"X-CSRFToken\": \"${board_esc(c.csrf)}\"}'>\n")
+    s.push("<div class=\"hub\" hx-boost=\"true\" data-screen=\"board\" data-idle-after=\"${idle_after}\" data-idle-url=\"/hub/idle/\" data-undo-seconds=\"${undo_seconds}\" data-csrf=\"${board_esc(c.csrf)}\" data-tz=\"${board_esc(a.household.timezone)}\" data-events=\"/hub/events\" data-light=\"${board_esc(light)}\">\n")
+    s.push("  <header class=\"hub-bar\">\n")
+    s.push("    <a class=\"hub-back\" href=\"/hub/\" aria-label=\"Home\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M15 5l-7 7 7 7\" /></svg></a>\n")
+    s.push("    <div class=\"hub-clock\"><span data-clock>${clock_time(c.now, a.household.timezone)}</span><small data-date>${clock_date(c.now, a.household.timezone)}</small></div>\n")
+    if weather is .Some(_) { s.push("    ${weather_html(weather)}\n") }
+    s.push("    <div class=\"hub-title\">${board_esc(board.title)}</div>\n")
+    if a.device is .None {
+        s.push("    <a class=\"hub-menu\" hx-boost=\"false\" href=\"/household/\" aria-label=\"Household, photos and settings\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\" /></svg></a>\n")
+    }
+    s.push("  </header>\n")
+    let full = if c.query.len() > 0 { "${c.path}?${c.query}" } else { c.path.clone() }
+    s.push("  <main id=\"main\" class=\"hub-main\"\n")
+    s.push("        hx-get=\"${board_esc(full)}\" hx-trigger=\"every 300s, refresh\" data-refresh\n")
+    s.push("        hx-select=\"#main\" hx-target=\"#main\" hx-swap=\"outerHTML\"\n")
+    s.push("        hx-disinherit=\"hx-get hx-trigger hx-select hx-target hx-swap\">\n")
+    s.push(board_markup())
+    s.push("<script id=\"board-data\" type=\"application/json\">${board_data}</script>\n")
+    s.push("  </main>\n")
+    s.push("  <div class=\"toast\" data-toast hidden>\n    <span data-toast-text></span>\n    <button type=\"button\" class=\"toast-undo\" data-toast-undo>Undo</button>\n  </div>\n")
+    s.push("</div>\n</body>\n</html>")
+    s
+}

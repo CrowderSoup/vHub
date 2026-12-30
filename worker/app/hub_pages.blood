@@ -1,0 +1,244 @@
+/// S6 hub HTML bodies matching templates/hub/{home,week,day,list,_list_body,_agenda}.html.
+namespace vhub
+
+fn p_esc(s: str) -> str { vsuite.html_escape(s) }
+
+fn open_items(l: HubList) -> Vec<ListItem> {
+    let out: Vec<ListItem> = []
+    for i in l.items { if !i.checked { out.push(i.clone()) } }
+    out
+}
+
+fn checked_items(l: HubList) -> Vec<ListItem> {
+    let out: Vec<ListItem> = []
+    for i in l.items { if i.checked { out.push(i.clone()) } }
+    out
+}
+
+fn escapejs(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '\\' { out.push("\\\\") }
+        else if c == '\'' { out.push("\\'") }
+        else if c == '"' { out.push("\\\"") }
+        else if c == '<' { out.push("\\u003C") }
+        else if c == '>' { out.push("\\u003E") }
+        else if c == '&' { out.push("\\u0026") }
+        else if c == '\n' { out.push("\\n") }
+        else if c == '\r' { out.push("\\r") }
+        else { out.push_scalar(c.to_u32()) }
+    }
+    out
+}
+
+pub fn home_main(household: Household, tiles: Vec<HubTile>, lists: Vec<HubList>, agenda: Agenda,
+                 board: Board, strokes: Vec<BoardStroke>, tz: str) -> str {
+    let s: str = "<div class=\"home\">\n"
+    let crowded: str = if tiles.len() > 5 { " is-crowded" } else { "" }
+    s.push("<section class=\"tiles${crowded}\" aria-label=\"Today's chores\">\n")
+    for t in tiles {
+        let cls: str = if tile_all_done(t.clone()) { "tile is-complete" } else { "tile" }
+        let href: str = if t.member is .Some(m) { "/hub/day/${m.id}/" } else { "/hub/day/everyone/" }
+        s.push("  <a class=\"${cls}\" style=\"--who: ${p_esc(t.color)}\"\n     href=\"${href}\">\n")
+        s.push("    <span class=\"avatar\">${p_esc(t.initial)}</span>\n")
+        s.push("    <span class=\"tile-name\">${p_esc(t.name)}</span>\n")
+        let total = t.chores.len()
+        if total > 0 {
+            let done_n = tile_done_count(t.clone())
+            let pct = tile_percent(t.clone())
+            s.push("      <span class=\"progress\" role=\"img\" aria-label=\"${done_n} of ${total} done\"><span style=\"width: ${pct}%\"></span></span>\n")
+            let next: str = if tile_all_done(t.clone()) { "All done!" } else { tile_next_title(t.clone()) }
+            s.push("      <span class=\"tile-next\">${p_esc(next)}</span>\n")
+            s.push("      <span class=\"tile-count\">${done_n} of ${total} done</span>\n")
+        } else {
+            s.push("      <span class=\"tile-next muted\">Nothing today</span>\n")
+        }
+        s.push("  </a>\n")
+    }
+    s.push("</section>\n\n<div class=\"home-lower\">\n")
+    s.push("  <a class=\"agenda agenda-link\" href=\"/hub/week/\" aria-label=\"Calendar: open the week\">\n")
+    s.push("    <span class=\"agenda-week\" aria-hidden=\"true\">Week <svg viewBox=\"0 0 24 24\"><path d=\"M9 5l7 7-7 7\" /></svg></span>\n")
+    s.push(agenda_html(agenda, tz.clone()))
+    s.push("  </a>\n")
+    s.push("  <section class=\"list-cards\" aria-label=\"Lists\">\n")
+    for l in lists {
+        let opens = open_items(l.clone())
+        s.push("    <a class=\"list-card\" href=\"/hub/lists/${p_esc(l.id)}/\">\n")
+        s.push("      <h2>${p_esc(l.title)} <span class=\"count\">${opens.len()}</span></h2>\n")
+        s.push("      <ul>\n")
+        if opens.len() == 0 {
+            s.push("        <li class=\"muted\">Empty. Tap to add.</li>\n")
+        } else {
+            let n = if opens.len() > 8 { 8 } else { opens.len() }
+            for i in 0..n { s.push("        <li>${p_esc(opens[i].text.clone())}</li>\n") }
+            if opens.len() > 8 { s.push("        <li class=\"muted\">+${opens.len() - 8} more</li>\n") }
+        }
+        s.push("      </ul>\n    </a>\n")
+    }
+    s.push("    <a class=\"list-card board-card\" href=\"/hub/board/\" aria-label=\"${p_esc(board.title)}: open it to draw\">\n")
+    s.push("      <h2>${p_esc(board.title)}</h2>\n")
+    let thumb_cls = if strokes.len() == 0 { "board-thumb is-empty" } else { "board-thumb" }
+    s.push("      <div class=\"${thumb_cls}\">\n")
+    if strokes.len() > 0 {
+        s.push("        ${board_svg(strokes, 10, board.title.clone())}\n")
+    } else {
+        s.push("        <span class=\"muted\">Tap to draw</span>\n")
+    }
+    s.push("      </div>\n    </a>\n")
+    s.push("  </section>\n</div>\n</div>")
+    s
+}
+
+pub fn week_hub_title(week: Week) -> str {
+    let s: str = ""
+    if week.offset > 0 {
+        s.push("<a class=\"week-step\" href=\"?w=${week.offset - 1}\" aria-label=\"Earlier week\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M15 5l-7 7 7 7\" /></svg></a>")
+    }
+    let mon_short: str = if date_days(week.monday.clone()) is .Some(d) {
+        let idx = floor_mod(d + 3, 7)
+        if idx == 0 { "Jan" } else if idx == 1 { "Feb" } else if idx == 2 { "Mar" } else if idx == 3 { "Apr" } else if idx == 4 { "May" } else if idx == 5 { "Jun" } else if idx == 6 { "Jul" } else if idx == 7 { "Aug" } else if idx == 8 { "Sep" } else if idx == 9 { "Oct" } else if idx == 10 { "Nov" } else { "Dec" }
+    } else { "" }
+    let _ = mon_short
+    let name: str = if week.offset == 0 { "This week".clone() } else if week.offset == 1 { "Next week".clone() } else {
+        let dd = date_days(week.monday.clone()) ?? 0
+        let d = std.time.civil_from_days(dd)
+        let mon: str = if d.month == 1u8 { "Jan" } else if d.month == 2u8 { "Feb" } else if d.month == 3u8 { "Mar" } else if d.month == 4u8 { "Apr" } else if d.month == 5u8 { "May" } else if d.month == 6u8 { "Jun" } else if d.month == 7u8 { "Jul" } else if d.month == 8u8 { "Aug" } else if d.month == 9u8 { "Sep" } else if d.month == 10u8 { "Oct" } else if d.month == 11u8 { "Nov" } else { "Dec" }
+        "Week of ${mon} ${d.day.to_u64()}"
+    }
+    s.push("<span class=\"week-name\">${name}</span>")
+    if week.offset < 4 {
+        s.push("<a class=\"week-step\" href=\"?w=${week.offset + 1}\" aria-label=\"Later week\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M9 5l7 7-7 7\" /></svg></a>")
+    }
+    s
+}
+
+pub fn week_main(week: Week, tz: str) -> str {
+    let s: str = "<section class=\"week\" aria-label=\"The week\">\n"
+    for d in week.days {
+        let cls: str = "week-day${if d.is_today { " is-today" } else { "" }}${if d.is_past { " is-past" } else { "" }}"
+        s.push("  <div class=\"${cls}\">\n")
+        let dd = d.date_days
+        let wd = cal_weekday_short(dd)
+        let dt = std.time.civil_from_days(dd)
+        let badge: str = if d.is_today { " <span class=\"today-badge\">Today</span>" } else { "" }
+        s.push("    <h2><span class=\"wd\">${wd}</span> <span class=\"dn\">${dt.day.to_u64()}</span>${badge}</h2>\n")
+        s.push("    <ul class=\"week-items\">\n")
+        let evs = week_day_shown_events(d.clone())
+        for e in evs {
+            s.push("      <li class=\"week-event\" style=\"--who: ${p_esc(e.color)}\">\n")
+            if !e.all_day {
+                let (hm, ap) = hub_time_hm(e.start, tz.clone())
+                s.push("        <span class=\"we-time\">${hm}<small>${ap}</small></span>\n")
+            }
+            s.push("        <span class=\"we-title\">${p_esc(e.title)}</span>\n")
+            s.push("      </li>\n")
+        }
+        let wcs = week_day_shown_chores(d.clone())
+        for wc in wcs {
+            s.push("      <li class=\"week-chore\" style=\"--who: ${p_esc(wc.color)}\">\n")
+            s.push("        <span class=\"wc-dot\" aria-hidden=\"true\">${p_esc(wc.initial)}</span><span class=\"we-title\">${p_esc(wc.chore.title)}</span><span class=\"visually-hidden\"> (${p_esc(wc.name)})</span>\n")
+            s.push("      </li>\n")
+        }
+        let more = week_day_more(d.clone())
+        if more > 0 { s.push("      <li class=\"week-more\">+${more} more</li>\n") }
+        if d.events.len() == 0 && d.chores.len() == 0 && !d.is_past {
+            s.push("      <li class=\"week-free\">Nothing planned</li>\n")
+        }
+        s.push("    </ul>\n  </div>\n")
+    }
+    let peek_label: str = if week.offset == 0 { "Next week".clone() } else { "The week after".clone() }
+    s.push("  <div class=\"week-day week-peek\">\n")
+    s.push("    <h2>${peek_label}</h2>\n")
+    s.push("    <ul class=\"week-items\">\n")
+    let rows = week_peek_shown(week.clone(), tz.clone())
+    if rows.len() == 0 { s.push("      <li class=\"week-free\">Nothing yet</li>\n") }
+    for row in rows {
+        s.push("      <li class=\"week-event\" style=\"--who: ${p_esc(row.event.color)}\"><span class=\"we-time\">${p_esc(row.days)}</span><span class=\"we-title\">${p_esc(row.event.title)}</span></li>\n")
+    }
+    let pm = week_peek_more(week.clone(), tz.clone())
+    if pm > 0 { s.push("      <li class=\"week-more\">+${pm} more</li>\n") }
+    s.push("    </ul>\n  </div>\n</section>\n")
+    if !week.has_calendars {
+        s.push("<p class=\"muted small-note\">No calendars yet. An admin can add one under ☰ → Household → Calendars.</p>\n")
+    }
+    if week.calendar_errors > 0 {
+        let plural: str = if week.calendar_errors == 1 { "" } else { "s" }
+        s.push("<p class=\"muted small-note\">${week.calendar_errors} calendar${plural} couldn't be read just now.</p>\n")
+    }
+    if week.chores_error.len() > 0 {
+        s.push("<p class=\"muted small-note\">${p_esc(week.chores_error)}</p>\n")
+    }
+    s
+}
+
+pub fn day_hub_title(tile: HubTile) -> str {
+    "<span class=\"avatar small\" style=\"--who: ${p_esc(tile.color)}\">${p_esc(tile.initial)}</span> ${p_esc(tile.name)}"
+}
+
+pub fn day_main(tile: HubTile, today: str) -> str {
+    let s: str = "<section class=\"day\" style=\"--who: ${p_esc(tile.color)}\" data-day>\n"
+    if tile.chores.len() > 0 {
+        s.push("  <div class=\"chores\">\n")
+        for c in tile.chores.clone() {
+            let cls: str = if c.done { "chore is-done" } else { "chore" }
+            if c.done {
+                s.push("    <button type=\"button\" class=\"${cls}\" disabled>\n")
+            } else {
+                s.push("    <button type=\"button\" class=\"${cls}\"\n            data-chore=\"${c.id}\" data-url=\"/hub/chores/${c.id}/done\">\n")
+            }
+            s.push("      <span class=\"check\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\"><path d=\"M5 12.5l4.5 4.5L19 7.5\" /></svg></span>\n")
+            s.push("      <span class=\"chore-text\">\n        <span class=\"chore-title\">${p_esc(c.title)}</span>\n")
+            let sub = chore_subtitle(c.clone(), today.clone())
+            if sub.len() > 0 { s.push("        <span class=\"chore-sub\">${p_esc(sub)}</span>\n") }
+            s.push("      </span>\n    </button>\n")
+        }
+        s.push("  </div>\n")
+    }
+    let hidden: str = if tile_all_done(tile.clone()) { "" } else { " hidden" }
+    s.push("  <div class=\"celebrate\" data-celebrate${hidden}>\n")
+    s.push("    <div class=\"burst\" aria-hidden=\"true\">")
+    for _ in 0..12 { s.push("<i></i>") }
+    s.push("</div>\n")
+    s.push("    <p>All done, ${p_esc(tile.name)}!</p>\n  </div>\n")
+    if tile.chores.len() == 0 {
+        s.push("  <p class=\"empty\">Nothing to do today.</p>\n")
+    }
+    s.push("</section>")
+    s
+}
+
+pub fn list_body_html(current: HubList, error: str) -> str {
+    let s: str = "<section class=\"list\">\n"
+    s.push("  <form class=\"add\" hx-post=\"/hub/lists/${p_esc(current.id.clone())}/items\" hx-target=\"#list-body\" hx-swap=\"innerHTML\">\n")
+    s.push("    <input name=\"text\" type=\"text\" maxlength=\"200\" autocomplete=\"off\" placeholder=\"Add to ${p_esc(current.title.clone())}\" aria-label=\"Add to ${p_esc(current.title.clone())}\" required>\n")
+    s.push("    <button type=\"submit\">Add</button>\n  </form>\n")
+    if error.len() > 0 { s.push("  <p class=\"hub-error\" role=\"status\">${p_esc(error)}</p>\n") }
+    let checked = checked_items(current.clone())
+    if checked.len() > 0 {
+        s.push("  <div class=\"quick\" aria-label=\"Add again\">\n")
+        for item in checked {
+            s.push("    <button type=\"button\" class=\"chip\" hx-post=\"/hub/lists/${p_esc(current.id.clone())}/items\" hx-vals='{\"text\": \"${escapejs(item.text.clone())}\"}' hx-target=\"#list-body\">+ ${p_esc(item.text)}</button>\n")
+        }
+        s.push("  </div>\n")
+    }
+    s.push("  <ul class=\"items\">\n")
+    let opens = open_items(current.clone())
+    if opens.len() == 0 {
+        s.push("    <li class=\"muted\">Nothing on ${p_esc(current.title.clone())}.</li>\n")
+    } else {
+        for item in opens { s.push("    <li>${p_esc(item.text)}</li>\n") }
+    }
+    s.push("  </ul>\n</section>")
+    s
+}
+
+pub fn list_main(lists: Vec<HubList>, current: HubList, error: str) -> str {
+    let s: str = "<nav class=\"tabs\" aria-label=\"Lists\">\n"
+    for l in lists {
+        let cur: str = if l.id == current.id { " aria-current=\"page\"" } else { "" }
+        s.push("  <a href=\"/hub/lists/${p_esc(l.id)}/\"${cur}>${p_esc(l.title)}</a>\n")
+    }
+    s.push("</nav>\n<div id=\"list-body\">${list_body_html(current, error)}</div>")
+    s
+}

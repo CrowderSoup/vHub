@@ -1,0 +1,13 @@
+/// S9 route: GET/any /hub/idle/ (adults and paired screens via hub_access).
+namespace vhub
+
+pub fn idle_routes(c: Ctx) -> Option<artery.Response> needs { Db, Files, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if c.path != "/hub/idle/" { return .None }
+    let a = match require_hub(c.clone())? {
+        .Ok(x) => x,
+        .Err(res) => return .Some(res),
+    }
+    let st = idle_load_state(c.clone(), a.clone())?
+    let html = idle_page_html(c.clone(), a, st)
+    .Some(html_response(200, html))
+}

@@ -1,0 +1,31 @@
+/// S10 live updates helper: Worker-side SSE is opened by worker.js via openSse; Blood supplies
+/// the access check for /hub/events and a publish helper writes call after changes.
+namespace vhub
+
+pub fn live_notify_household(household_id: i64, now: i64) needs { HubLive, artery.Crypto } fails { artery.BindingError } {
+    let _ = now
+    let name = "household:${household_id}"
+    let obj = HubLive.named(name.clone())
+    let _ = HubLive.publish(obj, name.clone(), "1")?
+}
+
+pub fn live_routes(c: Ctx) -> Option<artery.Response> needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    if c.path == "/__internal/live/auth" {
+        if (c.req.header("x-vhub-internal") ?? "") != "1" { return .None }
+        // Keep the original path so access redirects point at /hub/events.
+        let c2 = Ctx { req: c.req.clone(), url: c.url.clone(), path: "/hub/events".clone(), query: "".clone(), method: c.method.clone(),
+            origin: c.origin.clone(), main_origin: c.main_origin.clone(), old_origin: c.old_origin.clone(), at_old: c.at_old,
+            now: c.now, secure: c.secure, account: c.account.clone(), membership: c.membership.clone(), household: c.household.clone(),
+            device: c.device.clone(), csrf: c.csrf.clone(), csrf_new: c.csrf_new }
+        let a = match require_hub(c2)? {
+            .Ok(x) => x,
+            .Err(res) => return .Some(res),
+        }
+        let o = vsuite.Obj.new()
+        o.int("household", a.household.id)
+        let res = artery.Response.json(200, o.done())
+        res.headers.set("cache-control", "no-store")
+        return .Some(res)
+    }
+    .None
+}

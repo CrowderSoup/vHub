@@ -1,0 +1,393 @@
+/// S3 recurrence expansion and event window filtering, matching Django's
+/// recurring_ical_events/icalendar behaviour for the tested RRULE features (DAILY/WEEKLY/
+/// MONTHLY/YEARLY/HOURLY/MINUTELY, INTERVAL, COUNT, UNTIL, BYDAY, BYMONTHDAY, EXDATE, RDATE,
+/// RECURRENCE-ID overrides, CANCELLED, all-day, DST wall times, floating/unknown zones).
+/// Caps parse/expansion at 5000 events in a window like agenda.MAX_EVENTS.
+namespace vhub
+
+pub struct CalEvent {
+    pub title: str = ""
+    pub start: i64 = 0
+    pub end: i64 = 0
+    pub all_day: bool = false
+}
+
+pub struct RRuleParts {
+    pub freq: str = ""
+    pub interval: i64 = 1
+    pub count: i64 = -1
+    pub until: str = ""
+    pub byday: Vec<str> = []
+    pub bymonthday: Vec<i64> = []
+    pub wkst: str = "MO"
+}
+
+fn weekday_mon0(days: i64) -> i64 { floor_mod(days + 3, 7) } // 1970-01-01 Thursday => 3
+
+fn weekday_code_to_idx(code: str) -> i64 {
+    let c = cal_upper(code)
+    if c == "MO" { 0 } else if c == "TU" { 1 } else if c == "WE" { 2 } else if c == "TH" { 3 }
+    else if c == "FR" { 4 } else if c == "SA" { 5 } else if c == "SU" { 6 } else { -1 }
+}
+
+fn parse_rrule(text: str) -> RRuleParts {
+    let r = RRuleParts {}
+    let parts: Vec<str> = []
+    for p in text.split(";") { if p.len() > 0 { parts.push(p.clone()) } }
+    for p in parts {
+        let .Some(eq) = cal_find2(p.clone(), "=") else { continue }
+        let key = cal_upper(vsuite.trim(p[0..eq].clone()))
+        let val = vsuite.trim(p[eq + 1..p.len()].clone())
+        if key == "FREQ" { r.freq = cal_upper(val) }
+        else if key == "INTERVAL" { let n = parse_uint(val); if n > 0 { r.interval = n } }
+        else if key == "COUNT" { let n = parse_uint(val); if n >= 0 { r.count = n } }
+        else if key == "UNTIL" { r.until = val }
+        else if key == "BYDAY" {
+            for d in val.split(",") {
+                let t = cal_upper(vsuite.trim(d.clone()))
+                // Strip optional ordinal prefix for weekly (e.g. 1MO -> MO); ordinal monthly unsupported.
+                let mut_code = t.clone()
+                for i in 0..t.len() {
+                    let c = t.byte(i)
+                    if (c >= 'A' && c <= 'Z') { mut_code = t[i..t.len()].clone(); break }
+                }
+                if weekday_code_to_idx(mut_code) >= 0 { r.byday.push(mut_code) }
+            }
+        } else if key == "BYMONTHDAY" {
+            for d in val.split(",") {
+                let n = parse_uint(vsuite.trim(d.clone()))
+                if n != -1 || vsuite.trim(d.clone()) == "-1" { }
+                if n >= 1 && n <= 31 { r.bymonthday.push(n) }
+                else if vsuite.trim(d.clone()).starts_with("-") {
+                    let neg = parse_uint(vsuite.trim(d.clone())[1..].clone())
+                    if neg >= 1 && neg <= 31 { r.bymonthday.push(-neg) }
+                }
+            }
+        } else if key == "WKST" { r.wkst = cal_upper(val) }
+    }
+    r
+}
+
+fn days_in_month_of(days: i64) -> i64 {
+    let d = std.time.civil_from_days(days)
+    std.time.days_in_month(d.year, d.month).to_i64()
+}
+
+fn days_ymd(y: i32, m: i64, d: i64) -> i64 {
+    let date = try { std.time.date(y, std.time.Month(m.to_u8()), std.time.Day(d.to_u8()))? } catch { std.Malformed { .. } => return 0 }
+    std.time.days_from_civil(date)
+}
+
+fn days_add_months(days: i64, months: i64, clamp_day: bool) -> i64 {
+    let c = std.time.civil_from_days(days)
+    let orig_day: i64 = c.day.to_i64()
+    let total: i64 = c.year.to_i64() * 12 + (c.month.to_i64() - 1) + months
+    let ny: i64 = floor_div(total, 12)
+    let nm: i64 = floor_mod(total, 12) + 1
+    let dim = std.time.days_in_month(ny.to_i32(), std.time.Month(nm.to_u8())).to_i64()
+    let nd: i64 = if orig_day > dim { if clamp_day { dim } else { 0 } } else { orig_day }
+    if nd == 0 { return -1 }
+    days_ymd(ny.to_i32(), nm, nd)
+}
+
+fn occ_epoch(ev: RawEvent, days: i64, household_tz: str) -> i64 {
+    if ev.all_day { return local_epoch_sec(std.time.civil_from_days(days), 0, 0, 0, household_tz) }
+    if ev.tz_name == "UTC" {
+        return days * 86400 + ev.start_h * 3600 + ev.start_m * 60 + ev.start_s
+    }
+    local_epoch_sec(std.time.civil_from_days(days), ev.start_h, ev.start_m, ev.start_s, ev.tz_name.clone())
+}
+
+fn raw_end(ev: RawEvent, household_tz: str) -> i64 {
+    if ev.all_day {
+        let d = if ev.duration_days > 0 { ev.duration_days } else { 1 }
+        return local_epoch_sec(std.time.civil_from_days(ev.start_days + d), 0, 0, 0, household_tz)
+    }
+    ev.start_epoch + ev.duration_sec
+}
+
+fn base_end(ev: RawEvent, start_epoch: i64, days: i64, household_tz: str) -> i64 {
+    if ev.all_day {
+        let d = if ev.duration_days > 0 { ev.duration_days } else { 1 }
+        return local_epoch_sec(std.time.civil_from_days(days + d), 0, 0, 0, household_tz)
+    }
+    start_epoch + ev.duration_sec
+}
+
+fn overrides_excluded(ev: RawEvent, start_epoch: i64, all_day: bool, days: i64) -> bool {
+    if all_day {
+        for d in ev.ex_dates { if d == days { return true } }
+        for e in ev.ex_epochs { if e == start_epoch { return true } }
+    } else {
+        for e in ev.ex_epochs { if e == start_epoch { return true } }
+    }
+    false
+}
+
+fn until_epoch(ev: RawEvent, until: str, household_tz: str) -> (bool, i64) {
+    // Returns (is_date_only, limit). Date-only compares local civil days.
+    let u = vsuite.trim(until)
+    if u.len() == 8 {
+        let .Some((d, _m, _d)) = compact_date(u) else { return (false, 0) }
+        return (true, d)
+    }
+    let .Some(ti) = cal_find2(u.clone(), "T") else { return (false, 0) }
+    let dpart = u[0..ti].clone()
+    let tpart = u[ti + 1..u.len()].clone()
+    let .Some((days, _m, _d)) = compact_date(dpart) else { return (false, 0) }
+    let h = if tpart.len() >= 2 { parse_uint(tpart[0..2].clone()) } else { 0 }
+    let mi = if tpart.len() >= 4 { parse_uint(tpart[2..4].clone()) } else { 0 }
+    let sec = if tpart.len() >= 6 { parse_uint(tpart[4..6].clone()) } else { 0 }
+    let is_z = tpart.len() >= 7 && (tpart.byte(tpart.len() - 1) == 'Z' || tpart.byte(tpart.len() - 1) == 'z')
+    let ep: i64 = if is_z { days * 86400 + h * 3600 + mi * 60 + sec }
+        else if ev.tz_name == "UTC" { days * 86400 + h * 3600 + mi * 60 + sec }
+        else { local_epoch_sec(std.time.civil_from_days(days), h, mi, sec, if ev.tz_name == "DATE" { household_tz } else { ev.tz_name.clone() }) }
+    (false, ep)
+}
+
+fn overlaps(s: i64, e: i64, start: i64, end: i64) -> bool {
+    if s < end && e > start { return true }
+    if s == e && start <= s && s < end { return true }
+    false
+}
+
+
+pub fn cal_events_between(data: str, start: i64, end: i64, household_tz: str) -> Vec<CalEvent> fails { SourceError } {
+    let raw = cal_parse_raw(data, household_tz.clone())
+    let cutoff: i64 = end + 2 * 86400
+    let bases: Vec<RawEvent> = []
+    let overrides: Vec<RawEvent> = []
+    for ev in raw {
+        if ev.has_rec_id { overrides.push(ev.clone()) } else { bases.push(ev.clone()) }
+    }
+    let used: Vec<bool> = []
+    for _ in 0..overrides.len() { used.push(false) }
+    let out: Vec<CalEvent> = []
+    let mut_seen: i64 = 0
+
+    // Candidate list for each base: (start_epoch, all_day, days)
+    for b in bases.clone() {
+        if b.cancelled { continue }
+        let cands: Vec<(i64, bool, i64)> = []
+        let rr = parse_rrule(b.rrule.clone())
+        if b.rrule.len() == 0 {
+            cands.push((b.start_epoch, b.all_day, b.start_days))
+        } else {
+            let (until_is_day, until_lim) = until_epoch(b.clone(), rr.until.clone(), household_tz.clone())
+            let has_until = rr.until.len() > 0
+            let mut_generated: i64 = 0
+            let mut_iter: i64 = 0
+            if rr.freq == "DAILY" {
+                let mut_days = b.start_days
+                while mut_iter < 50000 {
+                    mut_iter += 1
+                    if rr.count >= 0 && mut_generated >= rr.count { break }
+                    let start_ep = occ_epoch(b.clone(), mut_days, household_tz.clone())
+                    if has_until {
+                        if until_is_day { if mut_days > until_lim { break } }
+                        else if start_ep > until_lim { break }
+                    }
+                    if start_ep >= cutoff { break }
+                    mut_generated += 1
+                    if !overrides_excluded(b.clone(), start_ep, b.all_day, mut_days) {
+                        cands.push((start_ep, b.all_day, mut_days))
+                    }
+                    mut_days += rr.interval
+                }
+            } else if rr.freq == "WEEKLY" {
+                let wk_idx = weekday_code_to_idx(rr.wkst.clone())
+                let wk_base: i64 = if wk_idx >= 0 { floor_mod(weekday_mon0(b.start_days) - wk_idx, 7) } else { weekday_mon0(b.start_days) }
+                let first_week = b.start_days - wk_base
+                let mut_week = first_week
+                while mut_iter < 50000 {
+                    mut_iter += 1
+                    if rr.count >= 0 && mut_generated >= rr.count { break }
+                    let mut_any: bool = false
+                    let mut_all_past_cutoff: bool = true
+                    for off in 0..7 {
+                        let days = mut_week + off.to_i64()
+                        if days < b.start_days { continue }
+                        let wd = weekday_mon0(days)
+                        let mut_match: bool = rr.byday.len() == 0
+                        if rr.byday.len() > 0 {
+                            for code in rr.byday.clone() { if weekday_code_to_idx(code) == wd { mut_match = true } }
+                        } else { mut_match = wd == weekday_mon0(b.start_days) }
+                        if !mut_match { continue }
+                        let start_ep = occ_epoch(b.clone(), days, household_tz.clone())
+                        if start_ep < cutoff { mut_all_past_cutoff = false }
+                        if has_until {
+                            if until_is_day { if days > until_lim { break } }
+                            else if start_ep > until_lim { break }
+                        }
+                        if start_ep >= cutoff { continue }
+                        if rr.count >= 0 && mut_generated >= rr.count { break }
+                        mut_generated += 1
+                        mut_any = true
+                        if !overrides_excluded(b.clone(), start_ep, b.all_day, days) {
+                            cands.push((start_ep, b.all_day, days))
+                        }
+                    }
+                    let _ = mut_any
+                    if mut_all_past_cutoff && mut_week > b.start_days { break }
+                    mut_week += rr.interval * 7
+                    if mut_week > cutoff / 86400 + 2 && rr.count < 0 { break }
+                }
+            } else if rr.freq == "MONTHLY" {
+                let mut_n: i64 = 0
+                while mut_iter < 5000 {
+                    mut_iter += 1
+                    if rr.count >= 0 && mut_generated >= rr.count { break }
+                    let probe = days_add_months(b.start_days, mut_n * rr.interval, false)
+                    let c_days = if probe < 0 { days_ymd(std.time.civil_from_days(b.start_days).year, 1, 1) } else { probe }
+                    let cal0 = std.time.civil_from_days(b.start_days)
+                    let total: i64 = cal0.year.to_i64() * 12 + (cal0.month.to_i64() - 1) + mut_n * rr.interval
+                    let ny = floor_div(total, 12); let nm = floor_mod(total, 12) + 1
+                    let dim = std.time.days_in_month(ny.to_i32(), std.time.Month(nm.to_u8())).to_i64()
+                    let _ = c_days
+                    let mut_days_list: Vec<i64> = []
+                    if rr.bymonthday.len() > 0 {
+                        for md in rr.bymonthday.clone() {
+                            let dd: i64 = if md < 0 { dim + 1 + md } else { md }
+                            if dd >= 1 && dd <= dim { mut_days_list.push(days_ymd(ny.to_i32(), nm, dd)) }
+                        }
+                        mut_days_list.sort_by { x, y => x.cmp(y) }
+                    } else {
+                        let od: i64 = cal0.day.to_i64()
+                        if od <= dim { mut_days_list.push(days_ymd(ny.to_i32(), nm, od)) }
+                    }
+                    if mut_days_list.len() == 0 && mut_n > 0 && probe < 0 { }
+                    let mut_any_future: bool = false
+                    for days in mut_days_list {
+                        if days < b.start_days { continue }
+                        let start_ep = occ_epoch(b.clone(), days, household_tz.clone())
+                        if start_ep >= cutoff { continue }
+                        mut_any_future = true
+                        if has_until {
+                            if until_is_day { if days > until_lim { break } }
+                            else if start_ep > until_lim { break }
+                        }
+                        if rr.count >= 0 && mut_generated >= rr.count { break }
+                        mut_generated += 1
+                        if !overrides_excluded(b.clone(), start_ep, b.all_day, days) {
+                            cands.push((start_ep, b.all_day, days))
+                        }
+                    }
+                    let first_of_next = days_ymd(ny.to_i32(), nm, 1)
+                    if first_of_next > cutoff / 86400 + 2 { break }
+                    mut_n += 1
+                }
+            } else if rr.freq == "YEARLY" {
+                let cal0 = std.time.civil_from_days(b.start_days)
+                let mut_n: i64 = 0
+                while mut_iter < 1000 {
+                    mut_iter += 1
+                    if rr.count >= 0 && mut_generated >= rr.count { break }
+                    let y = cal0.year.to_i64() + mut_n * rr.interval
+                    let probe = try { std.time.date(y.to_i32(), cal0.month, cal0.day)? } catch { std.Malformed { .. } => { mut_n += 1; continue } }
+                    let days = std.time.days_from_civil(probe)
+                    let start_ep = occ_epoch(b.clone(), days, household_tz.clone())
+                    if start_ep >= cutoff { break }
+                    if has_until {
+                        if until_is_day { if days > until_lim { break } }
+                        else if start_ep > until_lim { break }
+                    }
+                    if days >= b.start_days {
+                        mut_generated += 1
+                        if !overrides_excluded(b.clone(), start_ep, b.all_day, days) {
+                            cands.push((start_ep, b.all_day, days))
+                        }
+                    }
+                    mut_n += 1
+                }
+            } else if rr.freq == "HOURLY" || rr.freq == "MINUTELY" {
+                let step: i64 = if rr.freq == "HOURLY" { 3600 } else { 60 }
+                let mut_step: i64 = 0
+                while mut_iter < 50000 {
+                    mut_iter += 1
+                    if rr.count >= 0 && mut_generated >= rr.count { break }
+                    let ep = b.start_epoch + mut_step * rr.interval * step
+                    if ep >= cutoff { break }
+                    if has_until && ep > until_lim { break }
+                    mut_generated += 1
+                    if !overrides_excluded(b.clone(), ep, false, floor_div(ep, 86400)) {
+                        cands.push((ep, false, floor_div(ep, 86400)))
+                    }
+                    mut_step += 1
+                }
+            }
+        }
+        for ep in b.rdates.clone() {
+            if ep < cutoff && !overrides_excluded(b.clone(), ep, false, floor_div(ep, 86400)) {
+                cands.push((ep, false, floor_div(ep, 86400)))
+            }
+        }
+        for d in b.rdate_days.clone() {
+            let ep = local_epoch_sec(std.time.civil_from_days(d), 0, 0, 0, household_tz.clone())
+            if ep < cutoff && !overrides_excluded(b.clone(), ep, true, d) {
+                cands.push((ep, true, d))
+            }
+        }
+        for (start_ep, all_day, days) in cands {
+            if start_ep >= cutoff { continue }
+            if start_ep >= start {
+                mut_seen += 1
+                if mut_seen > 5000 { fail SourceError { message: "too many events" } }
+            }
+            // Override lookup by UID + recurrence id.
+            let mut_handled: bool = false
+            for oi in 0..overrides.len() {
+                if used[oi] { continue }
+                let ov = overrides[oi].clone()
+                if ov.uid != b.uid || !ov.has_rec_id { continue }
+                let matches: bool = if all_day { ov.rec_id_all_day && ov.rec_id_day == days }
+                    else { !ov.rec_id_all_day && ov.rec_id_epoch == start_ep }
+                if !matches { continue }
+                used[oi] = true
+                mut_handled = true
+                if ov.cancelled { break }
+                let os = ov.start_epoch
+                let oe = raw_end(ov.clone(), household_tz.clone())
+                if os < cutoff && overlaps(os, oe, start, end) {
+                    let title: str = if ov.summary.len() > 0 { ov.summary.clone() } else { b.summary.clone() }
+                    out.push(CalEvent { title: if title.len() > 0 { title } else { "(no title)".clone() }, start: os, end: oe, all_day: ov.all_day })
+                }
+                break
+            }
+            if mut_handled { continue }
+            let be = base_end(b.clone(), start_ep, days, household_tz.clone())
+            if start_ep < cutoff && overlaps(start_ep, be, start, end) {
+                out.push(CalEvent { title: if b.summary.len() > 0 { b.summary.clone() } else { "(no title)".clone() }, start: start_ep, end: be, all_day })
+            }
+        }
+    }
+    // Unused overrides: emit standalone (unless cancelled).
+    for oi in 0..overrides.len() {
+        if used[oi] { continue }
+        let ov = overrides[oi].clone()
+        if ov.cancelled { continue }
+        let os = ov.start_epoch
+        let oe = raw_end(ov.clone(), household_tz.clone())
+        if os < cutoff && overlaps(os, oe, start, end) {
+            let title: str = if ov.summary.len() > 0 { ov.summary } else { "(no title)" }
+            out.push(CalEvent { title, start: os, end: oe, all_day: ov.all_day })
+        }
+    }
+    // Sort by start, then title, then end (stable deterministic order for comparison).
+    let sorted = out
+    let n = sorted.len()
+    for i in 1..n {
+        let key = sorted[i].clone()
+        let mut_j: i64 = i.to_i64() - 1
+        while mut_j >= 0 {
+            let cur = sorted[mut_j.to_u64()].clone()
+            let before: bool = if key.start != cur.start { key.start < cur.start }
+                else if key.title != cur.title { key.title < cur.title }
+                else { key.end < cur.end }
+            if !before { break }
+            sorted[mut_j.to_u64() + 1] = cur
+            mut_j -= 1
+        }
+        sorted[(mut_j + 1).to_u64()] = key
+    }
+    sorted
+}

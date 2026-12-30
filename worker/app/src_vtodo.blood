@@ -1,0 +1,503 @@
+/// S2 shared source types, vTodo's live REST client, and the unified source functions the hub
+/// uses (chores from vTodo when HUB_SOURCE=live, else the CPU fixture). Requests match
+/// apps/sources/live.py: Authorization Token, Accept application/json, X-Workspace-Id only on
+/// workspace-scoped calls, 5 s timeout, list or {"results":[...]} shapes.
+namespace vhub
+
+pub const VTODO_DEFAULT_URL: str = "https://vtodo.crowdersoup.com"
+pub const VTODO_DONE_TTL: i64 = 3600
+
+pub struct Chore {
+    pub id: i64 = 0
+    pub title: str = ""
+    pub assignee_id: Option<i64> = .None
+    pub due_date: Option<str> = .None
+    pub status: str = ""
+    pub done: bool = false
+    pub recurrence_days: Option<i64> = .None
+    pub recurrence_from: str = ""
+}
+
+pub struct ListItem {
+    pub id: str = ""
+    pub text: str = ""
+    pub checked: bool = false
+}
+
+pub struct HubList {
+    pub id: str = ""
+    pub title: str = ""
+    pub items: Vec<ListItem> = []
+}
+
+pub struct Workspace { pub id: i64 = 0, pub name: str = "" }
+pub struct Project { pub id: i64 = 0, pub name: str = "", pub color: str = "" }
+pub struct Assignee { pub id: i64 = 0, pub name: str = "" }
+pub struct ListIndexEntry { pub id: str = "", pub title: str = "", pub owner: str = "" }
+
+// --- small JSON / date helpers shared with fixture/vJournal ---------------------------------
+
+pub fn json_truthy(v: std.json.Value, key: str) -> bool {
+    match vsuite.value_at(v, key) {
+        .None | .Some(.Null) => false,
+        .Some(.Bool { value }) => value,
+        .Some(.Number { value }) => (try std.num.parse_i64(value.text)).ok() != .Some(0),
+        .Some(.Str { value }) => value.len() > 0,
+        _ => true,
+    }
+}
+
+pub fn json_int_or_none(v: std.json.Value, key: str) -> Option<i64> {
+    match vsuite.value_at(v, key) {
+        .Some(.Number { value }) => (try std.num.parse_i64(value.text)).ok(),
+        .Some(.Str { value }) => (try std.num.parse_i64(value.trim())).ok(),
+        _ => .None,
+    }
+}
+
+pub fn head200(s: str) -> str {
+    if s.len() > 200 { s[0..s.floor_char_boundary(200)].clone() } else { s.clone() }
+}
+
+fn two_digits(n: i64) -> str { if n < 10 { "0$n" } else if n < 100 { "$n" } else { "00" } }
+
+/// Days since 1970-01-01 for a `YYYY-MM-DD` date prefix, or .None.
+pub fn date_days(s: str) -> Option<i64> {
+    if s.len() < 10 { return .None }
+    if s.byte(4) != '-' || s.byte(7) != '-' { return .None }
+    for i in 0..10 {
+        if i == 4 || i == 7 { continue }
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+    }
+    let y: i64 = std.num.parse_i64(s[0..4].clone()) ?? 0
+    let m: i64 = std.num.parse_i64(s[5..7].clone()) ?? 0
+    let d: i64 = std.num.parse_i64(s[8..10].clone()) ?? 0
+    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let date = try { std.time.date(y.to_i32(), std.time.Month(m.to_u8()), std.time.Day(d.to_u8()))? } catch { std.Malformed { .. } => return .None }
+    .Some(std.time.days_from_civil(date))
+}
+
+pub fn date_from_days(days: i64) -> str {
+    let d = std.time.civil_from_days(days)
+    "${d.year}-${two_digits(d.month.to_i64())}-${two_digits(d.day.to_i64())}"
+}
+
+pub fn date_add_days(s: str, offset: i64) -> str {
+    match date_days(s) {
+        .Some(d) => date_from_days(d + offset),
+        .None => s.clone(),
+    }
+}
+
+fn parse_int_part(s: str, start: u64, len: u64) -> Option<i64> {
+    if start + len > s.len() { return .None }
+    let part = s[start..start + len].clone()
+    (try std.num.parse_i64(part)).ok()
+}
+
+/// ISO-8601 datetime (`Z`, `+hh:mm`/`+hhmm`, optional fractional seconds) to Unix seconds.
+pub fn iso_epoch_seconds(s: str) -> Option<i64> {
+    let t = vsuite.trim(s)
+    let .Some(days) = date_days(t.clone()) else { return .None }
+    if t.len() == 10 { return .Some(days * 86400) }
+    let sep = t.byte(10)
+    if sep != 'T' && sep != 't' && sep != ' ' { return .None }
+    let mut_hour: i64 = parse_int_part(t.clone(), 11, 2) ?? return .None
+    let mut_min: i64 = 0
+    let mut_sec: i64 = 0
+    let mut_i: u64 = 13
+    if t.len() >= 16 && t.byte(13) == ':' {
+        mut_min = parse_int_part(t.clone(), 14, 2) ?? return .None
+        mut_i = 16
+        if t.len() >= 19 && t.byte(16) == ':' {
+            mut_sec = parse_int_part(t.clone(), 17, 2) ?? return .None
+            mut_i = 19
+        }
+    } else if t.len() >= 15 && t.byte(13) != ':' {
+        mut_min = parse_int_part(t.clone(), 13, 2) ?? 0
+        mut_sec = parse_int_part(t.clone(), 15, 2) ?? 0
+        mut_i = 17
+    }
+    if mut_i < t.len() && t.byte(mut_i) == '.' {
+        mut_i += 1
+        while mut_i < t.len() && t.byte(mut_i) >= '0' && t.byte(mut_i) <= '9' { mut_i += 1 }
+    }
+    let mut_offset: i64 = 0
+    if mut_i < t.len() {
+        let c = t.byte(mut_i)
+        if c == 'Z' || c == 'z' {
+            mut_offset = 0
+        } else if c == '+' || c == '-' {
+            let sign: i64 = if c == '-' { -1 } else { 1 }
+            let oh = parse_int_part(t.clone(), mut_i + 1, 2) ?? 0
+            let om: i64 = if mut_i + 4 <= t.len() && t.byte(mut_i + 3) == ':' {
+                parse_int_part(t.clone(), mut_i + 4, 2) ?? 0
+            } else {
+                parse_int_part(t.clone(), mut_i + 3, 2) ?? 0
+            }
+            mut_offset = sign * (oh * 3600 + om * 60)
+        }
+    }
+    .Some(days * 86400 + mut_hour * 3600 + mut_min * 60 + mut_sec - mut_offset)
+}
+
+/// Local calendar date `YYYY-MM-DD` for a Unix second in an IANA zone (helpers from sky_time).
+pub fn local_date_iso(epoch: i64, tz: str) -> str {
+    let d = local_date(epoch, tz)
+    "${d.year}-${two_digits(d.month.to_i64())}-${two_digits(d.day.to_i64())}"
+}
+
+fn weekday_name(days: i64) -> str {
+    // 1970-01-01 was a Thursday; Monday = 0.
+    let idx: i64 = floor_mod(days + 3, 7)
+    if idx == 0 { "Monday" }
+    else if idx == 1 { "Tuesday" }
+    else if idx == 2 { "Wednesday" }
+    else if idx == 3 { "Thursday" }
+    else if idx == 4 { "Friday" }
+    else if idx == 5 { "Saturday" }
+    else { "Sunday" }
+}
+
+/// Chore.subtitle in apps/sources/__init__.py: recurrence label and how late it is.
+pub fn chore_subtitle(c: Chore, today: str) -> str {
+    let parts: Vec<str> = []
+    if c.recurrence_days is .Some(n) {
+        if n == 1 { parts.push("Daily") }
+        else if n == 7 { parts.push("Weekly") }
+        else if n != 0 { parts.push("Every $n days") }
+    }
+    if !c.done && c.due_date is .Some(due) {
+        if date_days(today.clone()) is .Some(td) && date_days(due.clone()) is .Some(dd) {
+            let late: i64 = td - dd
+            if late == 1 { parts.push("since yesterday") }
+            else if late > 1 { parts.push("since ${weekday_name(dd)}") }
+        }
+    }
+    std.text.join(parts, " · ")
+}
+
+// --- vTodo live client -----------------------------------------------------------------------
+
+fn vtodo_live_token() -> str needs { artery.Vars } fails { SourceError } {
+    let token = artery.Vars.get("VTODO_API_TOKEN") ?? ""
+    if token.len() == 0 { fail SourceError { message: "HUB_SOURCE is live but VTODO_API_TOKEN is empty" } }
+    token
+}
+
+fn vtodo_base_url() -> str needs { artery.Vars } {
+    let raw = vsuite.trim(artery.Vars.get("VTODO_API_URL") ?? "")
+    let base: str = if raw.len() == 0 { VTODO_DEFAULT_URL } else { raw }
+    let end: u64 = base.len()
+    while end > 0 && base.byte(end - 1) == '/' { end -= 1 }
+    base[0..end].clone()
+}
+
+fn vtodo_workspace_id(household: Household) -> i64 fails { SourceError } {
+    match household.vtodo_workspace_id {
+        .Some(ws) => ws,
+        .None => fail SourceError { message: "${household.name} has no vTodo workspace" },
+    }
+}
+
+fn vtodo_spec(method: str, path: str, ws: Option<i64>, query: str, body: str) -> FetchSpec needs { artery.Vars } fails { SourceError } {
+    let token = vtodo_live_token()?
+    let base = vtodo_base_url()
+    let mut_path: str = path.clone()
+    if query.len() > 0 { mut_path = "${path}?${query}" }
+    let headers: Vec<(str, str)> = []
+    headers.push(("Authorization", "Token ${token}"))
+    headers.push(("Accept", "application/json"))
+    if ws is .Some(id) { headers.push(("X-Workspace-Id", "$id")) }
+    if body.len() > 0 { headers.push(("Content-Type", "application/json")) }
+    FetchSpec { method: method.clone(), url: "${base}/api/v1/${mut_path}", headers, body: body.clone(), timeout_ms: SRC_TIMEOUT_MS }
+}
+
+fn vtodo_check_answer(method: str, path: str, ans: FetchAnswer) fails { SourceError } {
+    if ans.status == 0 { fail SourceError { message: "vTodo unreachable: ${ans.error}" } }
+    if ans.status >= 400 {
+        fail SourceError { message: "vTodo ${method} ${path}: ${ans.status} ${head200(ans.body)}" }
+    }
+}
+
+fn vtodo_live_call(method: str, path: str, ws: Option<i64>, query: str, body: str) -> str needs { artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let spec = vtodo_spec(method.clone(), path.clone(), ws, query, body)?
+    let ans = src_fetch_one(spec)?
+    vtodo_check_answer(method, path, ans.clone())?
+    ans.body
+}
+
+fn vtodo_results(data: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    match data {
+        .List { items } => { for i in 0..items.len() { out.push(items[i].clone()) } }
+        _ => {
+            if vsuite.list_at(data, "results") is .Some(items) {
+                for i in items { out.push(i.clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// vTodo's done status slug (first status with is_done truthy, fallback `done`), cached one hour
+/// per workspace (`vtodo-done:<workspace_id>`).
+pub fn vtodo_live_done_status(household: Household, now: i64) -> str needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = vtodo_live_token()?
+    let ws = vtodo_workspace_id(household)?
+    let key = "vtodo-done:${ws}"
+    if src_cache_get(key.clone(), now)? is .Some(slug) { return slug }
+    let body = vtodo_live_call("GET", "statuses/", .None, "", "")?
+    let data = vsuite.parsed(body) ?? std.json.Value.Null
+    let mut_slug: str = "done"
+    let mut_found: bool = false
+    for s in vtodo_results(data) {
+        if json_truthy(s.clone(), "is_done") {
+            let candidate = vsuite.text_at(s, "slug") ?? ""
+            if candidate.len() > 0 { mut_slug = candidate.clone(); mut_found = true; break }
+        }
+    }
+    let _ = mut_found
+    src_cache_set(key, mut_slug.clone(), now + VTODO_DONE_TTL, now)?
+    mut_slug
+}
+
+fn vtodo_project_ids(household: Household) -> Vec<Option<i64>> {
+    let out: Vec<Option<i64>> = []
+    if vsuite.parsed(household.vtodo_chore_project_ids.clone()) is .Some(data) {
+        match data {
+            .List { items } => {
+                for i in 0..items.len() {
+                    let item = items[i].clone()
+                    match item {
+                        .Number { value } => {
+                            if (try std.num.parse_i64(value.text)).ok() is .Some(id) { out.push(.Some(id)) }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if out.len() == 0 { out.push(.None) }
+    out
+}
+
+fn vtodo_live_tasks(household: Household, now: i64) -> Vec<std.json.Value> needs { artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = now
+    let _ = vtodo_live_token()?
+    let ws = vtodo_workspace_id(household.clone())?
+    let projects = vtodo_project_ids(household)
+    let specs: Vec<FetchSpec> = []
+    for p in projects.clone() {
+        let query: str = if p is .Some(id) { "project=${id}" } else { "" }
+        specs.push(vtodo_spec("GET", "tasks/", .Some(ws), query, "")?)
+    }
+    let answers = src_fetch_batch(specs)?
+    let out: Vec<std.json.Value> = []
+    for ans in answers {
+        vtodo_check_answer("GET", "tasks/", ans.clone())?
+        if ans.body.len() > 0 {
+            let data = vsuite.parsed(ans.body) ?? std.json.Value.Null
+            for t in vtodo_results(data) { out.push(t.clone()) }
+        }
+    }
+    out
+}
+
+fn chore_less(a: Chore, b: Chore, today: str) -> bool {
+    if a.done != b.done { return !a.done }
+    let da: str = a.due_date ?? today.clone()
+    let db: str = b.due_date ?? today.clone()
+    if da != db { return da < db }
+    a.id < b.id
+}
+
+fn sort_chores(items: Vec<Chore>, today: str) -> Vec<Chore> {
+    let out = items.clone()
+    // Stable insertion sort on the small per-day chore list.
+    let n = out.len()
+    for i in 1..n {
+        let key = out[i].clone()
+        let mut_j: i64 = i.to_i64() - 1
+        while mut_j >= 0 && chore_less(key.clone(), out[mut_j.to_u64()].clone(), today.clone()) {
+            out[mut_j.to_u64() + 1] = out[mut_j.to_u64()].clone()
+            mut_j -= 1
+        }
+        out[(mut_j + 1).to_u64()] = key
+    }
+    out
+}
+
+fn sort_chores_due(items: Vec<Chore>) -> Vec<Chore> {
+    let out = items.clone()
+    let n = out.len()
+    for i in 1..n {
+        let key = out[i].clone()
+        let kdue = key.due_date ?? ""
+        let mut_j: i64 = i.to_i64() - 1
+        while mut_j >= 0 {
+            let cur = out[mut_j.to_u64()].clone()
+            let cdue = cur.due_date ?? ""
+            let before: bool = if kdue != cdue { kdue < cdue } else { key.id < cur.id }
+            if !before { break }
+            out[mut_j.to_u64() + 1] = cur
+            mut_j -= 1
+        }
+        out[(mut_j + 1).to_u64()] = key
+    }
+    out
+}
+
+fn chore_from_task(t: std.json.Value, done_slug: str, household: Household, today: str) -> Option<Chore> {
+    if json_truthy(t.clone(), "is_archived") { return .None }
+    let status = vsuite.text_at(t.clone(), "status") ?? ""
+    let due_text = vsuite.text_at(t.clone(), "due_date") ?? ""
+    let mut_due: Option<str> = if due_text.len() > 0 { .Some(due_text.clone()) } else { .None }
+    let is_done = status == done_slug
+    if is_done {
+        let completed = vsuite.text_at(t.clone(), "completed_at") ?? ""
+        if completed.len() == 0 { return .None }
+        let .Some(epoch) = iso_epoch_seconds(completed.clone()) else { return .None }
+        if local_date_iso(epoch, household.timezone) != today { return .None }
+    } else {
+        if mut_due is .None || (mut_due ?? "") > today { return .None }
+    }
+    .Some(Chore {
+        id: vsuite.int_at(t.clone(), "id") ?? 0,
+        title: vsuite.text_at(t.clone(), "title") ?? "",
+        assignee_id: json_int_or_none(t.clone(), "assignee"),
+        due_date: mut_due,
+        status,
+        done: is_done,
+        recurrence_days: json_int_or_none(t.clone(), "recurrence_days"),
+        recurrence_from: vsuite.text_at(t, "recurrence_from") ?? "",
+    })
+}
+
+pub fn vtodo_live_chores(household: Household, today: str, now: i64) -> Vec<Chore> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = vtodo_live_token()?
+    let done_slug = vtodo_live_done_status(household.clone(), now)?
+    let tasks = vtodo_live_tasks(household.clone(), now)?
+    let out: Vec<Chore> = []
+    for t in tasks {
+        if chore_from_task(t, done_slug.clone(), household.clone(), today.clone()) is .Some(c) { out.push(c) }
+    }
+    sort_chores(out, today)
+}
+
+pub fn vtodo_live_upcoming(household: Household, today: str, until: str, now: i64) -> Vec<Chore> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = vtodo_live_token()?
+    let done_slug = vtodo_live_done_status(household.clone(), now)?
+    let tasks = vtodo_live_tasks(household.clone(), now)?
+    let out: Vec<Chore> = []
+    for t in tasks {
+        if json_truthy(t.clone(), "is_archived") { continue }
+        let status = vsuite.text_at(t.clone(), "status") ?? ""
+        if status == done_slug { continue }
+        let due_text = vsuite.text_at(t.clone(), "due_date") ?? ""
+        if due_text.len() == 0 { continue }
+        if !(today < due_text && due_text <= until) { continue }
+        out.push(Chore {
+            id: vsuite.int_at(t.clone(), "id") ?? 0,
+            title: vsuite.text_at(t.clone(), "title") ?? "",
+            assignee_id: json_int_or_none(t.clone(), "assignee"),
+            due_date: .Some(due_text),
+            status,
+            done: false,
+            recurrence_days: json_int_or_none(t.clone(), "recurrence_days"),
+            recurrence_from: vsuite.text_at(t, "recurrence_from") ?? "",
+        })
+    }
+    sort_chores_due(out)
+}
+
+pub fn vtodo_live_complete(household: Household, task_id: i64, now: i64) -> () needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = vtodo_live_token()?
+    let ws = vtodo_workspace_id(household.clone())?
+    let slug = vtodo_live_done_status(household.clone(), now)?
+    let o = vsuite.Obj.new()
+    o.text("status", slug)
+    let path = "tasks/${task_id}/"
+    let _ = vtodo_live_call("PATCH", path, .Some(ws), "", o.done())?
+    ()
+}
+
+pub fn vtodo_live_workspaces() -> Vec<Workspace> needs { artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = vtodo_live_token()?
+    let body = vtodo_live_call("GET", "workspaces/", .None, "", "")?
+    let data = vsuite.parsed(body) ?? std.json.Value.Null
+    let out: Vec<Workspace> = []
+    for w in vtodo_results(data) {
+        out.push(Workspace { id: vsuite.int_at(w.clone(), "id") ?? 0, name: vsuite.text_at(w, "name") ?? "" })
+    }
+    out
+}
+
+pub fn vtodo_live_projects(workspace_id: i64) -> Vec<Project> needs { artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = vtodo_live_token()?
+    let body = vtodo_live_call("GET", "projects/", .Some(workspace_id), "", "")?
+    let data = vsuite.parsed(body) ?? std.json.Value.Null
+    let out: Vec<Project> = []
+    for p in vtodo_results(data) {
+        if json_truthy(p.clone(), "is_archived") { continue }
+        let color = vsuite.text_at(p.clone(), "color") ?? ""
+        out.push(Project { id: vsuite.int_at(p.clone(), "id") ?? 0, name: vsuite.text_at(p.clone(), "name") ?? "", color: if color.len() > 0 { color } else { "" } })
+    }
+    out
+}
+
+pub fn vtodo_live_assignees(workspace_id: i64) -> Vec<Assignee> needs { artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    let _ = vtodo_live_token()?
+    let body = vtodo_live_call("GET", "assignees/", .Some(workspace_id), "", "")?
+    let data = vsuite.parsed(body) ?? std.json.Value.Null
+    let out: Vec<Assignee> = []
+    for a in vtodo_results(data) {
+        let kind = vsuite.text_at(a.clone(), "kind") ?? "person"
+        if kind == "agent" { continue }
+        out.push(Assignee { id: vsuite.int_at(a.clone(), "id") ?? 0, name: vsuite.text_at(a, "name") ?? "" })
+    }
+    out
+}
+
+// --- unified source: live vTodo or the CPU fixture -------------------------------------------
+
+pub fn src_chore_source_is_live() -> bool needs { artery.Vars } {
+    (artery.Vars.get("HUB_SOURCE") ?? "fixture") == "live"
+}
+
+pub fn chores_for(household: Household, today: str, now: i64) -> Vec<Chore> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    if src_chore_source_is_live() { return vtodo_live_chores(household, today, now)? }
+    fixture_chores(household, today, now)?
+}
+
+pub fn upcoming_chores_for(household: Household, today: str, until: str, now: i64) -> Vec<Chore> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    if src_chore_source_is_live() { return vtodo_live_upcoming(household, today, until, now)? }
+    fixture_upcoming_chores(household, today, until, now)?
+}
+
+pub fn complete_chore_for(household: Household, task_id: i64, now: i64) -> () needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    if src_chore_source_is_live() {
+        vtodo_live_complete(household, task_id, now)?
+    } else {
+        fixture_complete_chore(household, task_id, now)?
+    }
+    ()
+}
+
+pub fn workspaces() -> Vec<Workspace> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    if src_chore_source_is_live() { return vtodo_live_workspaces()? }
+    fixture_workspaces()
+}
+
+pub fn projects(workspace_id: i64) -> Vec<Project> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    if src_chore_source_is_live() { return vtodo_live_projects(workspace_id)? }
+    fixture_projects(workspace_id)
+}
+
+pub fn assignees(workspace_id: i64) -> Vec<Assignee> needs { Db, artery.Fetch, artery.Vars } fails { SourceError, artery.BindingError } {
+    if src_chore_source_is_live() { return vtodo_live_assignees(workspace_id)? }
+    fixture_assignees(workspace_id)
+}

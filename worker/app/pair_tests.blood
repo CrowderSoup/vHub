@@ -1,0 +1,29 @@
+namespace vhub
+
+test "pair normalize_code uppercases, keeps only alphabet letters, needs eight" {
+    assert normalize_code(" kxqf 7m3p ") == "KXQF-7M3P"
+    assert normalize_code("KXQF-7M2") == ""
+    assert normalize_code("O0O0-1111") == "" // ambiguous characters never appear in codes
+    assert normalize_code("abcd-efgh") == "ABCD-EFGH"
+    assert normalize_code("") == ""
+    assert normalize_code("ABCDEFGHI") == "ABCD-EFGH" // extra trailing letters ignored once eight taken
+}
+
+test "pair page carries poll URL, code, QR and five-second interval; activate matches template" {
+    let c = Ctx { req: artery.Request.of("GET", "/pair/"), origin: "https://hub.crowder.cloud", secure: true, csrf: "tok<&>" }
+    let page = pair_page_html(c.clone(), "KXQF-7M3P", "<svg>qr</svg>")
+    assert page.contains("data-poll=\"/pair/poll\"")
+    assert page.contains("data-hub=\"/hub/\"")
+    assert page.contains("data-interval=\"5\"")
+    assert page.contains("data-csrf=\"tok&lt;&amp;&gt;\"")
+    assert page.contains("pair-code\" aria-label=\"Pairing code\">KXQF-7M3P</p>")
+    assert page.contains("<strong>hub.crowder.cloud/activate</strong>")
+    assert page.contains("<div class=\"pair-qr\"><svg>qr</svg></div>")
+    let admin = activate_page_html(c.clone(), "Home", true, "KXQF-7M3P", "That code isn't waiting for approval.")
+    assert admin.contains("Only an admin") == false
+    assert admin.contains("Check that the code matches") && admin.contains("That code isn&#x27;t waiting for approval.")
+    assert admin.contains("value=\"KXQF-7M3P\"") && admin.contains("value=\"approve\"")
+    let member = activate_page_html(c, "Home", false, "KXQF-7M3P", "")
+    assert member.contains("Only an admin of Home can pair a screen.")
+    assert !member.contains("<form")
+}

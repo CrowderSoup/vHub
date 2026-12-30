@@ -1,0 +1,401 @@
+/// S3 calendar fetch: person-supplied URLs are the attack surface. Only http(s) (webcal
+/// rewritten to https), no userinfo, valid explicit port, and never private/loopback/link-local/
+/// metadata addresses in decimal/hex/octal/IPv6-mapped notation or internal/local names. Redirects
+/// are followed by hand (5 hops max), validating every hop; each response is capped at 10 MiB and
+/// 10 s. Actual outbound requests go through the srcfetch bridge, which calls the unpatched real
+/// fetch and never the internal bridge hostnames. DNS rebinding (a public name resolving to a
+/// private IP) cannot be pinned inside a Worker; on Cloudflare there is no private network behind
+/// the Worker, so that residual risk matters far less than on a datacenter host.
+namespace vhub
+
+pub const CAL_TIMEOUT_MS: u64 = 10000
+pub const CAL_MAX_BYTES: u64 = 10 * 1024 * 1024
+pub const CAL_MAX_REDIRECTS: u64 = 5
+
+fn cal_find(s: str, needle: str) -> Option<u64> {
+    if needle.len() == 0 { return .Some(0) }
+    if needle.len() > s.len() { return .None }
+    for i in 0..s.len() - needle.len() + 1 {
+        let mut_ok: bool = true
+        for j in 0..needle.len() {
+            if s.byte(i + j) != needle.byte(j) { mut_ok = false; break }
+        }
+        if mut_ok { return .Some(i) }
+    }
+    .None
+}
+
+fn cal_lower(s: str) -> str { vsuite.lower(s) }
+
+fn cal_is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Parses an IPv4 host in 1-4 parts with decimal, 0x hex or leading-zero octal notation.
+fn parse_ipv4(text: str) -> Option<u32> {
+    if text.len() == 0 { return .None }
+    let parts: Vec<str> = []
+    let start: u64 = 0
+    let mut_i: u64 = 0
+    while mut_i <= text.len() {
+        if mut_i == text.len() || text.byte(mut_i) == '.' {
+            if mut_i == start { return .None }
+            parts.push(text[start..mut_i].clone())
+            start = mut_i + 1
+        }
+        mut_i += 1
+    }
+    if parts.len() < 1 || parts.len() > 4 { return .None }
+    let vals: Vec<u64> = []
+    for p in parts {
+        if p.len() == 0 { return .None }
+        let mut_v: u64 = 0
+        if p.len() > 2 && p.byte(0) == '0' && (p.byte(1) == 'x' || p.byte(1) == 'X') {
+            if p.len() == 2 { return .None }
+            for i in 2..p.len() {
+                let c = p.byte(i)
+                let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() }
+                    else if c >= 'a' && c <= 'f' { (c - 'a' + 10).to_u64() }
+                    else if c >= 'A' && c <= 'F' { (c - 'A' + 10).to_u64() }
+                    else { return .None }
+                mut_v = mut_v * 16 + d
+                if mut_v > 0xffffffff { return .None }
+            }
+        } else if p.len() > 1 && p.byte(0) == '0' {
+            for i in 1..p.len() {
+                let c = p.byte(i)
+                if c < '0' || c > '7' { return .None }
+                mut_v = mut_v * 8 + (c - '0').to_u64()
+                if mut_v > 0xffffffff { return .None }
+            }
+        } else {
+            for i in 0..p.len() {
+                let c = p.byte(i)
+                if !cal_is_digit(c) { return .None }
+                mut_v = mut_v * 10 + (c - '0').to_u64()
+                if mut_v > 0xffffffff { return .None }
+            }
+        }
+        vals.push(mut_v)
+    }
+    let n = vals.len()
+    if n == 1 { return .Some(vals[0].to_u32()) }
+    if n == 2 {
+        if vals[0] > 255 || vals[1] > 0xffffff { return .None }
+        return .Some(((vals[0] << 24) | vals[1]).to_u32())
+    }
+    if n == 3 {
+        if vals[0] > 255 || vals[1] > 255 || vals[2] > 0xffff { return .None }
+        return .Some(((vals[0] << 24) | (vals[1] << 16) | vals[2]).to_u32())
+    }
+    if vals[0] > 255 || vals[1] > 255 || vals[2] > 255 || vals[3] > 255 { return .None }
+    .Some(((vals[0] << 24) | (vals[1] << 16) | (vals[2] << 8) | vals[3]).to_u32())
+}
+
+fn ipv4_private(v: u32) -> bool {
+    let a: u32 = (v >> 24) & 255
+    let b: u32 = (v >> 16) & 255
+    let c: u32 = (v >> 8) & 255
+    let _ = c
+    if a == 0 || a == 10 || a == 127 { return true }
+    if a == 100 && b >= 64 && b <= 127 { return true }
+    if a == 169 && b == 254 { return true }
+    if a == 172 && b >= 16 && b <= 31 { return true }
+    if a == 192 && b == 0 && ((v >> 8) & 255) <= 2 { return true }
+    if a == 192 && b == 168 { return true }
+    if a == 198 && (b == 18 || b == 19) { return true }
+    if a == 198 && b == 51 && ((v >> 8) & 255) == 100 { return true }
+    if a == 203 && b == 0 && ((v >> 8) & 255) == 113 { return true }
+    if a >= 224 { return true }
+    false
+}
+
+fn hexval(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { .Some((c - '0').to_u32()) }
+    else if c >= 'a' && c <= 'f' { .Some((c - 'a' + 10).to_u32()) }
+    else if c >= 'A' && c <= 'F' { .Some((c - 'A' + 10).to_u32()) }
+    else { .None }
+}
+
+fn ipv6_groups(text: str) -> Option<Vec<u32>> {
+    let mut_clean = text.clone()
+    if mut_clean.starts_with(":") && !mut_clean.starts_with("::") { return .None }
+    let has_double = cal_find(mut_clean.clone(), "::") is .Some(_)
+    let mut_head: Vec<u32> = []
+    let mut_tail: Vec<u32> = []
+    if has_double {
+        let .Some(at) = cal_find(mut_clean.clone(), "::") else { return .None }
+        let left = mut_clean[0..at].clone()
+        let right = mut_clean[at + 2..mut_clean.len()].clone()
+        if cal_find(right.clone(), "::") is .Some(_) { return .None }
+        if left.len() > 0 {
+            for p in left.split(":") {
+                if p.len() == 0 || p.len() > 4 { return .None }
+                let v: u32 = 0
+                for j in 0..p.len() {
+                    let .Some(d) = hexval(p.byte(j)) else { return .None }
+                    v = v * 16 + d
+                }
+                mut_head.push(v)
+            }
+        }
+        if right.len() > 0 {
+            let rparts: Vec<str> = []
+            for p in right.split(":") { rparts.push(p.clone()) }
+            for idx in 0..rparts.len() {
+                let p = rparts[idx].clone()
+                if idx == rparts.len() - 1 && cal_find(p.clone(), ".") is .Some(_) {
+                    let .Some(v4) = parse_ipv4(p) else { return .None }
+                    mut_tail.push((v4 >> 16) & 0xffff)
+                    mut_tail.push(v4 & 0xffff)
+                } else {
+                    if p.len() == 0 || p.len() > 4 { return .None }
+                    let v: u32 = 0
+                    for j in 0..p.len() {
+                        let .Some(d) = hexval(p.byte(j)) else { return .None }
+                        v = v * 16 + d
+                    }
+                    mut_tail.push(v)
+                }
+            }
+        }
+        let total = mut_head.len() + mut_tail.len()
+        if total > 8 { return .None }
+        let groups: Vec<u32> = []
+        for v in mut_head { groups.push(v) }
+        for _ in 0..(8 - total) { groups.push(0) }
+        for v in mut_tail { groups.push(v) }
+        return .Some(groups)
+    }
+    let parts: Vec<str> = []
+    for p in mut_clean.split(":") { parts.push(p.clone()) }
+    for idx in 0..parts.len() {
+        let p = parts[idx].clone()
+        if idx == parts.len() - 1 && cal_find(p.clone(), ".") is .Some(_) {
+            let .Some(v4) = parse_ipv4(p) else { return .None }
+            mut_tail.push((v4 >> 16) & 0xffff)
+            mut_tail.push(v4 & 0xffff)
+        } else {
+            if p.len() == 0 || p.len() > 4 { return .None }
+            let v: u32 = 0
+            for j in 0..p.len() {
+                let .Some(d) = hexval(p.byte(j)) else { return .None }
+                v = v * 16 + d
+            }
+            mut_tail.push(v)
+        }
+    }
+    if mut_tail.len() != 8 { return .None }
+    .Some(mut_tail)
+}
+fn ipv6_private(groups: Vec<u32>) -> bool {
+    if groups.len() != 8 { return true }
+    let g = groups
+    let all0 = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 0
+    if all0 { return true }
+    if g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 && g[6] == 0 && g[7] == 1 { return true }
+    if (g[0] & 0xffc0) == 0xfe80 { return true }
+    if (g[0] & 0xfe00) == 0xfc00 { return true }
+    if (g[0] & 0xff00) == 0xff00 { return true }
+    if g[0] == 0x2001 && g[1] == 0x0db8 { return true }
+    if g[0] == 0x2002 { return true }
+    // IPv4-mapped ::ffff:a.b.c.d and IPv4-compatible ::a.b.c.d
+    let mut_v4_prefix = g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0
+    if mut_v4_prefix && (g[5] == 0xffff || g[5] == 0) {
+        let v4: u32 = (g[6] << 16) | g[7]
+        if ipv4_private(v4) { return true }
+    }
+    if g[0] == 0x0064 && g[1] == 0xff9b && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0 {
+        let v4: u32 = (g[6] << 16) | g[7]
+        if ipv4_private(v4) { return true }
+    }
+    false
+}
+
+fn host_is_local_name(h: str) -> bool {
+    let t = cal_lower(h)
+    let name: str = if t.ends_with(".") { t[0..t.len() - 1].clone() } else { t.clone() }
+    if name == "localhost" || name == "internal" { return true }
+    let suffixes: Vec<str> = [".localhost", ".local", ".internal", ".localdomain", ".lan", ".home.arpa", ".intranet", ".corp", ".private"]
+    for s in suffixes { if name.ends_with(s) { return true } }
+    false
+}
+
+fn host_is_private_ip(h: str) -> bool {
+    if h.starts_with("[") {
+        if !h.ends_with("]") { return true }
+        let inner = h[1..h.len() - 1].clone()
+        match ipv6_groups(inner) {
+            .Some(g) => return ipv6_private(g),
+            .None => return true,
+        }
+    }
+    // Numeric/obfuscated IPv4 forms: if every dot label looks numeric (digits, 0x prefix)
+    // treat it as an IP. Public numeric IPs are allowed; malformed numeric ones are refused.
+    let looks_num: bool = true
+    let mut_has_digit: bool = false
+    for i in 0..h.len() {
+        let c = h.byte(i)
+        if cal_is_digit(c) { mut_has_digit = true; continue }
+        if c == '.' || c == 'x' || c == 'X' || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') { continue }
+        looks_num = false; break
+    }
+    if mut_has_digit && looks_num {
+        match parse_ipv4(h) {
+            .Some(v) => return ipv4_private(v),
+            .None => return true,
+        }
+    }
+    false
+}
+
+/// The one validation rule for calendar URLs (both stored and redirect hops). Returns the
+/// normalized URL (webcal -> https) when allowed.
+pub fn calendar_url_ok(url: str) -> Option<str> {
+    let t = vsuite.trim(url)
+    if t.len() == 0 || t.len() > 2000 { return .None }
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if c <= 32 || c == 92 || c == 127 { return .None }
+    }
+    let .Some(scheme_at) = cal_find(t.clone(), "://") else { return .None }
+    let scheme = cal_lower(t[0..scheme_at].clone())
+    let rewritten: str = if scheme == "webcal" { "https://${t[scheme_at + 3..].clone()}" }
+        else if scheme == "http" || scheme == "https" { t.clone() } else { return .None }
+    let start: u64 = scheme_at + 3
+    if scheme == "webcal" { } // computed below from rewritten
+    let rest = rewritten[start..].clone()
+    let mut_end: u64 = rest.len()
+    for mark in ["/", "?", "#"] {
+        if cal_find(rest.clone(), mark) is .Some(i) && i < mut_end { mut_end = i }
+    }
+    let authority = rest[0..mut_end].clone()
+    if authority.len() == 0 || cal_find(authority.clone(), "@") is .Some(_) { return .None }
+    let host: str = ""
+    let port: str = ""
+    let mut_has_port_sep: bool = false
+    if authority.starts_with("[") {
+        let .Some(close_b) = cal_find(authority.clone(), "]") else { return .None }
+        let close: u64 = close_b
+        let h = authority[0..close + 1].clone()
+        host = h
+        if close + 1 < authority.len() {
+            if authority.byte(close + 1) != ':' { return .None }
+            mut_has_port_sep = true
+            port = authority[close + 2..].clone()
+        }
+    } else {
+        if cal_find(authority.clone(), "]:") is .Some(_) { return .None }
+        let mut_colon: Option<u64> = .None
+        // Only one colon allowed outside brackets; IPv6 must be bracketed.
+        let mut_seen: u64 = 0
+        for i in 0..authority.len() {
+            if authority.byte(i) == ':' { mut_seen += 1; if mut_seen == 1 { mut_colon = .Some(i) } }
+        }
+        if mut_seen > 1 { return .None }
+        if mut_colon is .Some(at) {
+            host = authority[0..at].clone()
+            mut_has_port_sep = true
+            port = authority[at + 1..].clone()
+        } else {
+            host = authority.clone()
+        }
+    }
+    if host.len() == 0 || host.ends_with(".") { return .None }
+    if mut_has_port_sep && port.len() == 0 { return .None }
+    if port.len() > 0 {
+        let mut_p: u64 = 0
+        for i in 0..port.len() {
+            let c = port.byte(i)
+            if !cal_is_digit(c) { return .None }
+            mut_p = mut_p * 10 + (c - '0').to_u64()
+            if mut_p > 65535 { return .None }
+        }
+        if mut_p < 1 { return .None }
+    }
+    if host_is_local_name(host.clone()) { return .None }
+    if host_is_private_ip(host.clone()) { return .None }
+    // Hostname sanity: labels of letters/digits/hyphen, not starting/ending hyphen.
+    if !host.starts_with("[") {
+        if cal_find(host.clone(), ".") is .None { return .None }
+        for label in host.split(".") {
+            if label.len() == 0 || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return .None }
+            for i in 0..label.len() {
+                let c = label.byte(i)
+                let okc = cal_is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-'
+                if !okc { return .None }
+            }
+        }
+    }
+    // Reuse the shared sky_url rule for https/webcal (scheme, internal bridge names, userinfo
+    // and control characters). http stays allowed here only after our own host checks above.
+    if cal_lower(rewritten.clone()).starts_with("https://") {
+        let .Some(shared) = user_fetch_https(rewritten.clone()) else { return .None }
+        let _ = shared
+    }
+    .Some(rewritten)
+}
+
+fn url_origin(url: str) -> str {
+    let .Some(at) = cal_find(url.clone(), "://") else { return url.clone() }
+    let rest = url[at + 3..].clone()
+    let mut_end: u64 = rest.len()
+    for mark in ["/", "?", "#"] {
+        if cal_find(rest.clone(), mark) is .Some(i) && i < mut_end { mut_end = i }
+    }
+    url[0..at + 3 + mut_end].clone()
+}
+
+fn url_path_query(url: str) -> str {
+    let .Some(at) = cal_find(url.clone(), "://") else { return "/" }
+    let rest = url[at + 3..].clone()
+    if cal_find(rest.clone(), "/") is .Some(i) { rest[i..rest.len()].clone() }
+    else if cal_find(rest.clone(), "?") is .Some(_) { "/${rest}" } else { "/" }
+}
+
+fn resolve_redirect(base: str, location: str) -> Option<str> {
+    let loc = vsuite.trim(location)
+    if loc.len() == 0 { return .None }
+    let low = cal_lower(loc.clone())
+    if low.starts_with("http://") || low.starts_with("https://") { return .Some(loc) }
+    if low.starts_with("webcal://") { return .Some("https://${loc[9..].clone()}") }
+    let origin = url_origin(base)
+    if loc.starts_with("//") {
+        let .Some(sa) = cal_find(origin.clone(), "://") else { return .None }
+        return .Some("${origin[0..sa + 1].clone()}${loc}")
+    }
+    if loc.starts_with("/") { return .Some("${origin}${loc}") }
+    let pq = url_path_query(base)
+    // Strip query/fragment from base path and drop the last segment.
+    let mut_path: str = pq.clone()
+    if cal_find(mut_path.clone(), "?") is .Some(i) { mut_path = mut_path[0..i].clone() }
+    if cal_find(mut_path.clone(), "#") is .Some(i) { mut_path = mut_path[0..i].clone() }
+    let mut_last: u64 = 0
+    for i in 0..mut_path.len() { if mut_path.byte(i) == '/' { mut_last = i } }
+    let prefix = if mut_last == 0 { "/" } else { mut_path[0..mut_last + 1].clone() }
+    .Some("${origin}${prefix}${loc}")
+}
+
+/// Fetches a calendar feed with URL checks, manual redirects and caps. Never uses the patched
+/// bridge hostnames for the target; the srcfetch bridge runs real fetch.
+pub fn cal_fetch_feed(url: str) -> str needs { artery.Fetch } fails { SourceError, artery.BindingError } {
+    let .Some(mut_cur) = calendar_url_ok(url) else { fail SourceError { message: "calendar address isn't allowed" } }
+    for hop in 0..CAL_MAX_REDIRECTS + 1 {
+        let .Some(validated) = calendar_url_ok(mut_cur.clone()) else { fail SourceError { message: "calendar redirect isn't allowed" } }
+        let headers: Vec<(str, str)> = [("User-Agent", "vHub calendar"), ("Accept", "text/calendar, */*")]
+        let spec = FetchSpec { method: "GET", url: validated.clone(), headers, body: "", timeout_ms: CAL_TIMEOUT_MS, max_bytes: CAL_MAX_BYTES }
+        let ans = src_fetch_one(spec)?
+        if ans.status == 0 {
+            if ans.error == "response too large" { fail SourceError { message: "calendar feed too large" } }
+            fail SourceError { message: "calendar unreachable: ${ans.error}" }
+        }
+        if ans.status == 301 || ans.status == 302 || ans.status == 303 || ans.status == 307 || ans.status == 308 {
+            if hop >= CAL_MAX_REDIRECTS { fail SourceError { message: "too many calendar redirects" } }
+            let .Some(next_url) = resolve_redirect(validated.clone(), ans.location.clone()) else { fail SourceError { message: "calendar redirect has no location" } }
+            let .Some(norm) = calendar_url_ok(next_url) else { fail SourceError { message: "calendar redirect isn't allowed" } }
+            mut_cur = norm
+            continue
+        }
+        if ans.status >= 400 { fail SourceError { message: "calendar answered ${ans.status}" } }
+        return ans.body.clone()
+    }
+    fail SourceError { message: "too many calendar redirects" }
+}

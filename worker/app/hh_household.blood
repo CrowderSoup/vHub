@@ -1,0 +1,229 @@
+/// S5 household page and admin actions: members, invites, calendars, paired screens. Admin-only
+/// mutations; invite links are copyable when email isn't configured.
+namespace vhub
+
+pub struct HHMemberRow {
+    pub id: i64 = 0
+    pub user_id: Option<i64> = .None
+    pub display_name: str = ""
+    pub color: str = "#0F766E"
+    pub role: str = "member"
+    pub vtodo_assignee_id: Option<i64> = .None
+    pub sort_order: i64 = 0
+    pub email: str = ""
+    pub username: str = ""
+    pub pending: Option<InviteRow> = .None
+}
+
+pub struct HHCalendarRow {
+    pub id: i64 = 0
+    pub name: str = ""
+    pub url: str = ""
+    pub member_id: Option<i64> = .None
+    pub member_name: str = ""
+    pub member_color: str = ""
+    pub member_initial: str = ""
+}
+
+pub struct HHDeviceRow {
+    pub id: i64 = 0
+    pub name: str = ""
+    pub last_seen_at: str = ""
+    pub approved_by_name: str = ""
+}
+
+pub fn hh_role_label(role: str) -> str {
+    if role == "admin" { "Admin" } else if role == "member" { "Member" } else { "Kid" }
+}
+
+pub fn hh_form_fields(c: Ctx) -> Vec<(str, str)> needs { artery.RequestData } fails { artery.BindingError } {
+    try { artery.form_fields(c.req.clone())? } catch { artery.BadInput { .. } => [] }
+}
+
+pub fn hh_field(fields: Vec<(str, str)>, name: str) -> str {
+    for kv in fields { if kv.0 == name { return kv.1.clone() } }
+    ""
+}
+
+pub fn hh_field_opt(fields: Vec<(str, str)>, name: str) -> Option<str> {
+    for kv in fields { if kv.0 == name { return .Some(kv.1.clone()) } }
+    .None
+}
+
+pub fn hh_fields_all(fields: Vec<(str, str)>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for kv in fields { if kv.0 == name { out.push(kv.1.clone()) } }
+    out
+}
+
+fn hh_i64_opt(s: str) -> Option<i64> { (try std.num.parse_i64(vsuite.trim(s))).ok() }
+
+pub fn hh_flash(c: Ctx, tag: str, text: str) needs { Db, artery.Crypto, artery.RequestData } fails { artery.BindingError } {
+    add_messages(c, [Flash { tag: tag.clone(), text: text.clone() }])?
+}
+
+pub fn hh_member_rows(household_id: i64, now: i64) -> Vec<HHMemberRow> needs { Db } fails { artery.BindingError } {
+    let invites = hh_open_invites_for_household(household_id, now)?
+    let out: Vec<HHMemberRow> = []
+    let rows = Db.query("SELECT m.id, m.user_id, m.display_name, m.color, m.role, m.vtodo_assignee_id, m.sort_order, COALESCE(u.email, '') AS email, COALESCE(u.username, '') AS username FROM households_householdmember m LEFT JOIN users_user u ON u.id = m.user_id WHERE m.household_id = ? ORDER BY m.sort_order, m.id", [vsuite.int(household_id)])?
+    for r in rows {
+        let uid: Option<i64> = if r.is_null("user_id") { .None } else { .Some(r.int("user_id")) }
+        let assignee: Option<i64> = if r.is_null("vtodo_assignee_id") { .None } else { .Some(r.int("vtodo_assignee_id")) }
+        let mut_pending: Option<InviteRow> = .None
+        for inv in invites.clone() {
+            if inv.member_id is .Some(mid) && mid == r.int("id") { mut_pending = .Some(inv.clone()); break }
+        }
+        out.push(HHMemberRow {
+            id: r.int("id"), user_id: uid, display_name: r.text("display_name"), color: r.text("color"), role: r.text("role"),
+            vtodo_assignee_id: assignee, sort_order: r.int("sort_order"), email: r.text("email"), username: r.text("username"), pending: mut_pending,
+        })
+    }
+    out
+}
+
+pub fn hh_invites_without_member(household_id: i64, now: i64) -> Vec<InviteRow> needs { Db } fails { artery.BindingError } {
+    let out: Vec<InviteRow> = []
+    for inv in hh_open_invites_for_household(household_id, now)? { if inv.member_id is .None { out.push(inv.clone()) } }
+    out
+}
+
+pub fn hh_calendar_rows(household_id: i64) -> Vec<HHCalendarRow> needs { Db } fails { artery.BindingError } {
+    let out: Vec<HHCalendarRow> = []
+    let rows = cal_order_rows(Db.query("SELECT c.id, c.name, c.url, c.member_id, COALESCE(m.display_name, '') AS member_name, COALESCE(m.color, '') AS member_color FROM calendars_calendarsource c LEFT JOIN households_householdmember m ON m.id = c.member_id WHERE c.household_id = ?", [vsuite.int(household_id)])?)
+    for r in rows {
+        let mid: Option<i64> = if r.is_null("member_id") { .None } else { .Some(r.int("member_id")) }
+        let mn = r.text("member_name")
+        out.push(HHCalendarRow { id: r.int("id"), name: r.text("name"), url: r.text("url"), member_id: mid,
+            member_name: mn.clone(), member_color: r.text("member_color"), member_initial: hub_initial(mn) })
+    }
+    out
+}
+
+pub fn hh_device_rows(household_id: i64) -> Vec<HHDeviceRow> needs { Db } fails { artery.BindingError } {
+    let out: Vec<HHDeviceRow> = []
+    let rows = Db.query("SELECT d.id, d.name, d.last_seen_at, COALESCE(NULLIF(u.first_name, ''), u.username, '') AS approver FROM devices_hubdevice d LEFT JOIN users_user u ON u.id = d.approved_by_id WHERE d.household_id = ? AND d.revoked_at IS NULL ORDER BY d.approved_at DESC, d.id DESC", [vsuite.int(household_id)])?
+    for r in rows {
+        let seen: str = if r.is_null("last_seen_at") { "" } else { r.text("last_seen_at") }
+        out.push(HHDeviceRow { id: r.int("id"), name: r.text("name"), last_seen_at: seen, approved_by_name: r.text("approver") })
+    }
+    out
+}
+
+pub fn hh_household_page(c: Ctx, a: HubAccess) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let h = a.household.clone()
+    let user = c.account.clone() ?? Account {}
+    let is_admin = a.membership is .Some(m) && m.role == "admin"
+    let msgs = take_messages(c.clone())?
+    let members = hh_member_rows(h.id, c.now)?
+    let other_invites = hh_invites_without_member(h.id, c.now)?
+    let calendars = hh_calendar_rows(h.id)?
+    let devices = hh_device_rows(h.id)?
+    let mut_new_invite: Option<InviteRow> = .None
+    if is_admin {
+        if c.req.query("link") is .Some(raw) {
+            if hh_i64_opt(raw.clone()) is .Some(id) {
+                if hh_invite_by_id(id, h.id)? is .Some(inv) { mut_new_invite = .Some(inv) }
+            }
+        }
+    }
+    let html = hh_household_html(c.clone(), a, user, is_admin, msgs, members, other_invites, calendars, devices, mut_new_invite, hh_email_enabled())
+    html_response(200, html)
+}
+
+pub fn hh_household_post(c: Ctx, a: HubAccess) -> artery.Response needs { Db, artery.Crypto, artery.Fetch, artery.RequestData, artery.Vars } fails { artery.BindingError } {
+    let h = a.household.clone()
+    let acct = c.account.clone() ?? Account {}
+    let is_admin = a.membership is .Some(m) && m.role == "admin"
+    let fields = hh_form_fields(c.clone())?
+    if !is_admin {
+        hh_flash(c.clone(), "error", "Only an admin can invite people.")?
+        return vsuite.go("/household/")
+    }
+    let op = hh_field(fields.clone(), "op")
+    if op == "invite" {
+        let raw_member = hh_field(fields.clone(), "member")
+        let mut_member_id: Option<i64> = .None
+        let mut_member_role: str = "member".clone()
+        if raw_member.len() > 0 {
+            let .Some(mid) = hh_i64_opt(raw_member) else { return artery.Response.not_found() }
+            let rows = Db.query("SELECT id, household_id, role FROM households_householdmember WHERE id = ?", [vsuite.int(mid)])?
+            if rows.len() != 1 || rows[0].int("household_id") != h.id { return artery.Response.not_found() }
+            mut_member_id = .Some(mid)
+            mut_member_role = rows[0].text("role")
+        }
+        let mut_role = hh_field(fields.clone(), "role")
+        if mut_role.len() == 0 { mut_role = mut_member_role }
+        let display_name = hh_field(fields.clone(), "name")
+        let email = hh_field(fields.clone(), "email")
+        let created = hh_create_invite(h.id, h.name.clone(), acct.id, email.clone(), mut_role, mut_member_id, display_name, c.now)?
+        if created.error.len() > 0 {
+            hh_flash(c.clone(), "error", created.error.clone())?
+            return vsuite.go("/household/")
+        }
+        let inv = created.invite
+        let sent: bool = try {
+            hh_send_invite(c.clone(), inv.id, inv.display_name.clone(), inv.email.clone(), inv.household_name.clone(), inv.role.clone(), inv.token.clone(), inv.inviter_name.clone(), inv.expires_at.clone())?
+        } catch { _ => false }
+        if sent {
+            hh_flash(c.clone(), "success", "Invited ${inv.display_name}. They'll get an email at ${inv.email}.")?
+        } else {
+            hh_flash(c.clone(), "success", "Invited ${inv.display_name}. Send them the link below.")?
+        }
+        return vsuite.go("/household/?link=${inv.id}")
+    }
+    if op == "add_calendar" {
+        let mut_name = vsuite.trim(hh_field(fields.clone(), "name"))
+        if mut_name.len() > 60 { mut_name = mut_name[0..mut_name.floor_char_boundary(60)].clone() }
+        let mut_url = vsuite.trim(hh_field(fields.clone(), "url"))
+        if vsuite.lower(mut_url.clone()).starts_with("webcal://") { mut_url = "https://${mut_url[9..].clone()}" }
+        if !mut_url.starts_with("https://") {
+            hh_flash(c.clone(), "error", "That isn't an https calendar address (ICS).")?
+            return vsuite.go("/household/")
+        }
+        let .Some(validated) = calendar_url_ok(mut_url.clone()) else {
+            hh_flash(c.clone(), "error", "That calendar address isn't allowed.")?
+            return vsuite.go("/household/")
+        }
+        if !validated.starts_with("https://") {
+            hh_flash(c.clone(), "error", "That isn't an https calendar address (ICS).")?
+            return vsuite.go("/household/")
+        }
+        let raw_member = hh_field(fields.clone(), "member")
+        let mut_member_id: Option<i64> = .None
+        if raw_member.len() > 0 {
+            if hh_i64_opt(raw_member) is .Some(mid) {
+                let rows = Db.query("SELECT id FROM households_householdmember WHERE id = ? AND household_id = ?", [vsuite.int(mid), vsuite.int(h.id)])?
+                if rows.len() == 1 { mut_member_id = .Some(mid) }
+            }
+        }
+        let name_final: str = if mut_name.len() == 0 { "Calendar".clone() } else { mut_name.clone() }
+        let _ = Db.run("INSERT INTO calendars_calendarsource (household_id, name, url, member_id, created_at) VALUES (?, ?, ?, ?, ?)", [
+            vsuite.int(h.id), vsuite.text(name_final), vsuite.text(validated), if mut_member_id is .Some(m) { vsuite.int(m) } else { artery.Value.Null }, vsuite.text(vsuite.iso(c.now)),
+        ])?
+        let added_name: str = if mut_name.len() == 0 { "the calendar".clone() } else { mut_name.clone() }
+        hh_flash(c.clone(), "success", "Added ${added_name}. It shows on the hub within a minute.")?
+        return vsuite.go("/household/")
+    }
+    if op == "remove_calendar" {
+        let id = hh_i64_opt(hh_field(fields.clone(), "calendar")) ?? 0
+        let _ = Db.run("DELETE FROM calendars_calendarsource WHERE id = ? AND household_id = ?", [vsuite.int(id), vsuite.int(h.id)])?
+        hh_flash(c.clone(), "success", "Calendar removed.")?
+        return vsuite.go("/household/")
+    }
+    if op == "revoke_device" {
+        let id = hh_i64_opt(hh_field(fields.clone(), "device")) ?? 0
+        let rows = Db.query("SELECT id, name FROM devices_hubdevice WHERE id = ? AND household_id = ?", [vsuite.int(id), vsuite.int(h.id)])?
+        if rows.len() != 1 { return artery.Response.not_found() }
+        let name = rows[0].text("name")
+        let _ = Db.run("UPDATE devices_hubdevice SET revoked_at = ? WHERE id = ? AND household_id = ? AND revoked_at IS NULL", [vsuite.text(vsuite.iso(c.now)), vsuite.int(id), vsuite.int(h.id)])?
+        hh_flash(c.clone(), "success", "${name} is unpaired. It'll show a new pairing code.")?
+        return vsuite.go("/household/")
+    }
+    if op == "revoke" {
+        let id = hh_i64_opt(hh_field(fields.clone(), "invite")) ?? 0
+        let _ = Db.run("DELETE FROM households_householdinvite WHERE id = ? AND household_id = ? AND accepted_at IS NULL", [vsuite.int(id), vsuite.int(h.id)])?
+        hh_flash(c.clone(), "success", "Invite cancelled.")?
+        return vsuite.go("/household/")
+    }
+    vsuite.go("/household/")
+}

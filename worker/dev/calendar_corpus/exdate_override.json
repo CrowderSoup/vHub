@@ -1,0 +1,19 @@
+{
+ "tz": "America/Denver",
+ "start": 1795503600,
+ "end": 1796194800,
+ "events": [
+  [
+   "Master",
+   1795622400,
+   1795626000,
+   false
+  ],
+  [
+   "Moved occurrence",
+   1795802400,
+   1795806000,
+   false
+  ]
+ ]
+}

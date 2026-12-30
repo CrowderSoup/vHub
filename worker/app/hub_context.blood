@@ -1,0 +1,97 @@
+/// S6 hub shell and agenda partial, matching templates/hub/_hub_base.html and _agenda.html
+/// (attributes hub.js/board.js and tests rely on).
+namespace vhub
+
+fn h_esc(s: str) -> str { vsuite.html_escape(s) }
+
+pub fn hub_time_hm(epoch: i64, tz: str) -> (str, str) {
+    let local = epoch + tz_offset_east(tz, epoch)
+    let sod = floor_mod(local, 86400)
+    let h24 = sod / 3600
+    let m = (sod % 3600) / 60
+    let h12 = if h24 % 12 == 0 { 12 } else { h24 % 12 }
+    let ms: str = if m < 10 { "0$m" } else { "$m" }
+    ("${h12}:${ms}", if h24 < 12 { "am" } else { "pm" })
+}
+
+pub fn hub_day_short(days: i64) -> str { cal_weekday_short(days) }
+
+pub fn agenda_html(agenda: Agenda, tz: str) -> str {
+    let s: str = ""
+    if !agenda.has_sources {
+        s.push("  <h2>Today</h2>\n")
+        s.push("  <p class=\"muted\">No calendars yet. An admin can add one under ☰ → Household → Calendars.</p>\n")
+        return s
+    }
+    for i in 0..agenda.days.len() {
+        let day = agenda.days[i].clone()
+        s.push("  <div class=\"agenda-day\">\n")
+        s.push("    <h2>${h_esc(day.label)}</h2>\n")
+        if day.events.len() > 0 {
+            s.push("    <ul class=\"events\">\n")
+            for e in day.events {
+                let cls: str = if e.is_past { "event is-past" } else { "event" }
+                s.push("      <li class=\"${cls}\" style=\"--who: ${h_esc(e.color)}\">\n")
+                if e.all_day {
+                    s.push("        <span class=\"event-time\">All day</span>\n")
+                } else {
+                    let (hm, ap) = hub_time_hm(e.start, tz.clone())
+                    s.push("        <span class=\"event-time\">${hm}<small>${ap}</small></span>\n")
+                }
+                let who: str = if e.who.len() > 0 { " <span class=\"event-who\">${h_esc(e.who)}</span>" } else { "" }
+                s.push("        <span class=\"event-title\">${h_esc(e.title)}${who}</span>\n")
+                s.push("      </li>\n")
+            }
+            s.push("    </ul>\n")
+        } else {
+            let msg: str = if i == 0 { "Nothing on the calendar today." } else { "Nothing yet." }
+            s.push("    <p class=\"muted\">${msg}</p>\n")
+        }
+        s.push("  </div>\n")
+    }
+    if agenda.errors > 0 {
+        let plural: str = if agenda.errors == 1 { "" } else { "s" }
+        s.push("  <p class=\"muted small-note\">${agenda.errors} calendar${plural} couldn't be read just now.</p>\n")
+    }
+    s
+}
+
+pub fn hub_shell_html(c: Ctx, a: HubAccess, screen: str, title: str, hub_title: str, main: str,
+                      theme: str, light: str, weather: Option<Weather>, idle_after: i64,
+                      undo_seconds: i64, error: str) -> str {
+    let on_screen: str = if a.device is .Some(_) { " on-screen" } else { "" }
+    let html_attrs = " class=\"kiosk-html${on_screen}\" data-theme=\"${h_esc(theme)}\""
+    let extra = "  <script src=\"/static/hub/hub.js\" defer></script>\n  <script src=\"/static/hub/board.js\" defer></script>\n"
+    let s: str = page_base_head(title, extra, html_attrs)
+    s.push("<body class=\"kiosk\" hx-headers='{\"X-CSRFToken\": \"${h_esc(c.csrf)}\"}'>\n")
+    s.push("<div class=\"hub\" hx-boost=\"true\" data-screen=\"${h_esc(screen)}\" data-idle-after=\"${idle_after}\" data-idle-url=\"/hub/idle/\" data-undo-seconds=\"${undo_seconds}\" data-csrf=\"${h_esc(c.csrf)}\" data-tz=\"${h_esc(a.household.timezone)}\" data-events=\"/hub/events\" data-light=\"${h_esc(light)}\">\n")
+    s.push("  <header class=\"hub-bar\">\n")
+    if screen != "home" {
+        s.push("    <a class=\"hub-back\" href=\"/hub/\" aria-label=\"Home\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M15 5l-7 7 7 7\" /></svg></a>\n")
+    }
+    s.push("    <div class=\"hub-clock\"><span data-clock>${clock_time(c.now, a.household.timezone.clone())}</span><small data-date>${clock_date(c.now, a.household.timezone.clone())}</small></div>\n")
+    if weather is .Some(w) {
+        s.push("    ${weather_html(.Some(w.clone()))}\n")
+    }
+    s.push("    <div class=\"hub-title\">${hub_title}</div>\n")
+    if a.device is .None {
+        s.push("    <a class=\"hub-menu\" hx-boost=\"false\" href=\"/household/\" aria-label=\"Household, photos and settings\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\" /></svg></a>\n")
+    }
+    s.push("  </header>\n")
+    let full: str = if c.query.len() > 0 { "${c.path}?${c.query}" } else { c.path.clone() }
+    s.push("  <main id=\"main\" class=\"hub-main\"\n")
+    s.push("        hx-get=\"${h_esc(full)}\" hx-trigger=\"every 300s, refresh\" data-refresh\n")
+    s.push("        hx-select=\"#main\" hx-target=\"#main\" hx-swap=\"outerHTML\"\n")
+    s.push("        hx-disinherit=\"hx-get hx-trigger hx-select hx-target hx-swap\">\n")
+    if error.len() > 0 {
+        s.push("    <p class=\"hub-error\" role=\"status\">${h_esc(error)}</p>\n")
+    }
+    s.push(main)
+    s.push("\n  </main>\n")
+    s.push("  <div class=\"toast\" data-toast hidden>\n")
+    s.push("    <span data-toast-text></span>\n")
+    s.push("    <button type=\"button\" class=\"toast-undo\" data-toast-undo>Undo</button>\n")
+    s.push("  </div>\n")
+    s.push("</div>\n</body>\n</html>")
+    s
+}

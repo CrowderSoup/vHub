@@ -1,0 +1,31 @@
+namespace vhub
+
+test "hub safe idle parsing rejects invalid/negative and clamps, BUGS #1" {
+    assert hub_safe_idle("", 300) == 300
+    assert hub_safe_idle("abc", 300) == 300
+    assert hub_safe_idle("-5", 300) == 300
+    assert hub_safe_idle("0", 300) == 300
+    assert hub_safe_idle("45", 300) == 45
+    assert hub_safe_idle("999999999", 300) == 86400
+    assert hub_safe_idle(" 25 ", 300) == 25
+}
+
+test "hub initials, weekday and peek folding match Django" {
+    assert hub_initial("Rosa") == "R" && hub_initial("eloise") == "E" && hub_initial("") == ""
+    assert cal_weekday_short(0) == "Thu" // 1970-01-01
+    let tz = "America/Denver"
+    let mon = date_days("2026-11-30") ?? 0
+    let w = Week { monday_days: mon, monday: "2026-11-30".clone(), offset: 0, days: [], peek: [], has_calendars: false, calendar_errors: 0, chores_error: "" }
+    assert w.days.len() == 0
+    // Five consecutive all-day "Kids" fold to Mon-Fri; Mon/Wed Piano keeps "Mon, Wed".
+    let peek: Vec<WeekPeekEvent> = []
+    for d in 0..5 {
+        peek.push(WeekPeekEvent { date_days: mon + d.to_i64(), event: AgendaEvent { title: "Kids".clone(), start: 0, end: 0, all_day: true, color: "#000", who: "", is_past: false } })
+    }
+    peek.push(WeekPeekEvent { date_days: mon, event: AgendaEvent { title: "Piano".clone(), start: 1000, end: 2000, all_day: false, color: "#000", who: "", is_past: false } })
+    peek.push(WeekPeekEvent { date_days: mon + 2, event: AgendaEvent { title: "Piano".clone(), start: 1000, end: 2000, all_day: false, color: "#000", who: "", is_past: false } })
+    let w2 = Week { monday_days: mon, monday: "2026-11-30".clone(), offset: 0, days: [], peek, has_calendars: true, calendar_errors: 0, chores_error: "" }
+    let rows = week_peek_rows(w2, tz)
+    assert rows.len() == 2 && rows[0].days == "Mon–Fri" && rows[0].event.title == "Kids"
+    assert rows[1].days == "Mon, Wed" && rows[1].event.title == "Piano"
+}

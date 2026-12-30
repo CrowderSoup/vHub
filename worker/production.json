@@ -1,0 +1,18 @@
+{
+	"VHUB_WORKER": "vhub",
+	"VHUB_DOMAINS": "hub.crowder.cloud",
+	"VHUB_ROUTES": "hub.crowdersoup.com/*",
+	"VHUB_MAIN_ORIGIN": "https://hub.crowder.cloud",
+	"VHUB_OLD_ORIGIN": "https://hub.crowdersoup.com",
+	"VHUB_ISSUER": "https://id.crowder.cloud",
+	"VHUB_CLIENT_ID": "vhub",
+	"HUB_SOURCE": "live",
+	"VHUB_D1_NAME": "vhub",
+	"VHUB_D1_ID": "0b1aa489-5662-4f2c-883e-5268dac41e11",
+	"VHUB_BUCKET": "vhub-files",
+	"VHUB_VUPLOAD_WORKER": "vupload",
+	"VTODO_API_URL": "https://todo.crowder.cloud",
+	"VJOURNAL_API_URL": "https://vjournal.crowdersoup.com",
+	"VHUB_MAIL_FROM": "vHub <hub@email.crowder.cloud>",
+	"SENTRY_ENVIRONMENT": "production"
+}

@@ -1,0 +1,93 @@
+/// S10 hub fingerprint: today's chores, visible lists/items, visible photos, board revisions
+/// and cached agenda events, hashed for change detection. Uses the short read cache so an idle
+/// household's periodic check mostly reads D1 cache rows, not upstream.
+namespace vhub
+
+fn live_sorted_strings(items: Vec<str>) -> Vec<str> {
+    let out = items.clone()
+    let n = out.len()
+    for i in 1..n {
+        let key = out[i].clone()
+        let mut_j: i64 = i.to_i64() - 1
+        while mut_j >= 0 && key < out[mut_j.to_u64()].clone() {
+            out[mut_j.to_u64() + 1] = out[mut_j.to_u64()].clone()
+            mut_j -= 1
+        }
+        out[(mut_j + 1).to_u64()] = key
+    }
+    out
+}
+
+pub fn live_compute_fingerprint(household_id: i64, now: i64) -> str needs { Db, artery.Fetch, artery.Crypto, artery.Vars } fails { artery.BindingError } {
+    let hrows = Db.query("SELECT name, timezone, vtodo_workspace_id, vtodo_chore_project_ids FROM households_household WHERE id = ?", [vsuite.int(household_id)])?
+    if hrows.len() == 0 { return "missing" }
+    let h = hrows[0].clone()
+    let tz = h.text("timezone")
+    let ws: Option<i64> = if h.is_null("vtodo_workspace_id") { .None } else { .Some(h.int("vtodo_workspace_id")) }
+    let projects = h.text("vtodo_chore_project_ids")
+    let household = Household { id: household_id, name: h.text("name"), timezone: tz.clone(), vtodo_workspace_id: ws, vtodo_chore_project_ids: projects.clone() }
+    let parts: Vec<str> = []
+    let today = local_date_iso(now, tz.clone())
+
+    // Chores: sorted (id, status, done, assignee_id), or "chores?" on source failure.
+    let got_ch: Option<Vec<Chore>> = try { .Some(hub_chores_cached(household.clone(), today.clone(), now, false)?) } catch {
+        SourceError { message } => .None
+        _ => ?
+    }
+    if got_ch is .Some(chores) {
+        let tuples: Vec<str> = []
+        for c in chores {
+            let aid: str = if c.assignee_id is .Some(a) { "$a" } else { "None".clone() }
+            tuples.push("${c.id}|${c.status}|${c.done}|${aid}")
+        }
+        parts.push("chores:[${std.text.join(live_sorted_strings(tuples), ",")}]")
+    } else {
+        parts.push("chores?".clone())
+    }
+
+    // Visible lists: [(list id, [(item id, text, checked)])], or "lists?" on failure.
+    let got_lists: Option<Vec<HubList>> = try { .Some(hub_visible_lists(household.clone(), now, false)?) } catch {
+        SourceError { message } => .None
+        _ => ?
+    }
+    if got_lists is .Some(lists) {
+        let lp: Vec<str> = []
+        for l in lists {
+            let ip: Vec<str> = []
+            for i in l.items { ip.push("${i.id}|${i.text}|${i.checked}") }
+            lp.push("${l.id}|[${std.text.join(ip, ",")}]")
+        }
+        parts.push("lists:[${std.text.join(lp, ",")}]")
+    } else {
+        parts.push("lists?".clone())
+    }
+
+    let photos = Db.query("SELECT id FROM photos_slideshowphoto WHERE household_id = ? AND is_hidden = 0 ORDER BY created_at DESC, id DESC", [vsuite.int(household_id)])?
+    let pp: Vec<str> = []
+    for r in photos { let id = r.int("id"); pp.push("${id}") }
+    parts.push("photos:[${std.text.join(pp, ",")}]")
+
+    let boards = Db.query("SELECT id, revision FROM boards_board WHERE household_id = ? ORDER BY sort_order, id", [vsuite.int(household_id)])?
+    let bp: Vec<str> = []
+    for r in boards { let id = r.int("id"); let rev = r.int("revision"); bp.push("${id}:${rev}") }
+    parts.push("boards:[${std.text.join(bp, ",")}]")
+
+    let ag = agenda_for(household_id, tz.clone(), now, 2, true)?
+    let dp: Vec<str> = []
+    for d in ag.days {
+        let ep: Vec<str> = []
+        for e in d.events { ep.push("${e.title}|${e.start}|${e.end}") }
+        dp.push("${d.date}|[${std.text.join(ep, ",")}]")
+    }
+    parts.push("agenda:[${std.text.join(dp, ",")}]")
+
+    vsuite.sha256_hex(std.bytes.of_str(std.text.join(parts, ";")))?
+}
+
+pub fn live_fingerprint_cached(household_id: i64, now: i64) -> str needs { Db, artery.Fetch, artery.Crypto, artery.Vars } fails { artery.BindingError } {
+    let key = "hub-fp:${household_id}"
+    if src_cache_get(key.clone(), now)? is .Some(v) { return v }
+    let fp = live_compute_fingerprint(household_id, now)?
+    src_cache_set(key, fp.clone(), now + 10, now)?
+    fp
+}

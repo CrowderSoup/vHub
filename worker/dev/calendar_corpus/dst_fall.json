@@ -1,0 +1,13 @@
+{
+ "tz": "America/Denver",
+ "start": 1793340000,
+ "end": 1794121200,
+ "events": [
+  [
+   "Fall weekly",
+   1793548800,
+   1793552400,
+   false
+  ]
+ ]
+}

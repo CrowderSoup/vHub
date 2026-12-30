@@ -1,0 +1,311 @@
+/// S5 household/settings/invite HTML matching templates/households/*.html and accounts/login.html.
+namespace vhub
+
+fn hh_esc(s: str) -> str { vsuite.html_escape(s) }
+
+fn csrf_hidden(c: Ctx) -> str {
+    "<input type=\"hidden\" name=\"csrfmiddlewaretoken\" value=\"${hh_esc(c.csrf)}\">"
+}
+
+fn hh_notices(msgs: Vec<Flash>) -> str {
+    let s: str = ""
+    for m in msgs { s.push("<p class=\"notice ${hh_esc(m.tag)}\" role=\"status\">${hh_esc(m.text)}</p>\n") }
+    s
+}
+
+fn hh_page(c: Ctx, title: str, body_class: str, inner: str) -> str {
+    let s: str = page_base_head(title, "", "")
+    s.push("<body class=\"${body_class}\" hx-headers='{\"X-CSRFToken\": \"${hh_esc(c.csrf)}\"}'>\n")
+    s.push(inner)
+    s.push("</body>\n</html>")
+    s
+}
+
+fn hh_account_nav(c: Ctx, active: str) -> str {
+    let photos_cur: str = if active == "photos" { " aria-current=\"page\"" } else { "" }
+    let hh_cur: str = if active == "household" { " aria-current=\"page\"" } else { "" }
+    let s: str = "<nav class=\"account-nav\" aria-label=\"vHub\">\n"
+    s.push("  <a href=\"/hub/\">Hub</a>\n")
+    s.push("  <a href=\"/photos/\"${photos_cur}>Photos</a>\n")
+    s.push("  <a href=\"/household/\"${hh_cur}>Household</a>\n")
+    s.push("  <form method=\"post\" action=\"/logout/\">${csrf_hidden(c.clone())}<button type=\"submit\">Sign out</button></form>\n")
+    s.push("</nav>")
+    s
+}
+
+fn hh_timesince(iso: str, now: i64) -> str {
+    let .Some(ep) = iso_epoch_seconds(iso) else { return "0 minutes" }
+    let diff: i64 = if now > ep { now - ep } else { 0 }
+    let minutes = diff / 60
+    if minutes < 1 { return "0 minutes" }
+    if minutes < 60 { return if minutes == 1 { "1 minute" } else { "${minutes} minutes" } }
+    let hours = minutes / 60
+    let rem_m = minutes % 60
+    if hours < 24 {
+        let hstr: str = if hours == 1 { "1 hour" } else { "${hours} hours" }
+        let mstr: str = if rem_m == 0 { "" } else if rem_m == 1 { ", 1 minute" } else { ", ${rem_m} minutes" }
+        return "${hstr}${mstr}"
+    }
+    let days = hours / 24
+    let rem_h = hours % 24
+    let dstr: str = if days == 1 { "1 day" } else { "${days} days" }
+    let hstr: str = if rem_h == 0 { "" } else if rem_h == 1 { ", 1 hour" } else { ", ${rem_h} hours" }
+    "${dstr}${hstr}"
+}
+
+pub fn hh_household_html(c: Ctx, a: HubAccess, user: Account, is_admin: bool, msgs: Vec<Flash>,
+                         members: Vec<HHMemberRow>, other_invites: Vec<InviteRow>, calendars: Vec<HHCalendarRow>,
+                         devices: Vec<HHDeviceRow>, new_link: Option<InviteRow>, email_enabled: bool) -> str {
+    let h = a.household.clone()
+    let inner: str = "<main class=\"page\">\n"
+    inner.push(hh_account_nav(c.clone(), "household"))
+    inner.push("\n  <header class=\"page-head\"><h1>${hh_esc(h.name)}</h1>")
+    if is_admin { inner.push("<a class=\"button small\" href=\"/household/settings/\">Hub settings</a>") }
+    inner.push("</header>\n  ")
+    inner.push(hh_notices(msgs))
+    if new_link is .Some(inv) {
+        let url = hh_invite_url(c.clone(), inv.token.clone())
+        let setup: str = if !email_enabled { " (email isn't set up here, so send it yourself)" } else { "" }
+        inner.push("\n  <div class=\"card invite-link\">\n")
+        inner.push("    <p><strong>Invite link for ${hh_esc(inv.display_name)}</strong>${setup}</p>\n")
+        inner.push("    <div class=\"copy-row\">\n      <input type=\"text\" readonly value=\"${hh_esc(url)}\" aria-label=\"Invite link\" data-copy-source>\n      <button class=\"button\" type=\"button\" data-copy>Copy</button>\n    </div>\n")
+        inner.push("    <p class=\"muted\">Works for two weeks. They sign in with Pocket ID and they're in.</p>\n  </div>\n")
+    }
+    inner.push("\n  <h2>People</h2>\n  <ul class=\"members\">\n")
+    for m in members {
+        inner.push("    <li class=\"member\" style=\"--who: ${hh_esc(m.color)}\">\n")
+        inner.push("      <span class=\"avatar small\">${hh_esc(hub_initial(m.display_name.clone()))}</span>\n")
+        inner.push("      <div class=\"member-text\">\n        <span class=\"member-name\">${hh_esc(m.display_name)} <span class=\"role\">${hh_role_label(m.role.clone())}</span></span>\n        <span class=\"muted member-status\">\n")
+        if m.user_id is .Some(_) {
+            let who: str = if m.email.len() > 0 { m.email.clone() } else { m.username.clone() }
+            inner.push("          Signed in as ${hh_esc(who)}\n")
+        } else if m.role == "kid" {
+            inner.push("          Uses the kitchen screen\n")
+        } else if m.pending is .Some(inv) {
+            let emailed: str = if inv.emailed_at.len() > 0 { ", emailed" } else { "" }
+            inner.push("          Invited ${hh_esc(inv.email)}${emailed}\n")
+        } else {
+            inner.push("          Not invited yet\n")
+        }
+        inner.push("        </span>\n      </div>\n")
+        if is_admin && m.user_id is .None && m.role != "kid" {
+            if m.pending is .Some(inv) {
+                inner.push("        <form method=\"post\">${csrf_hidden(c.clone())}<input type=\"hidden\" name=\"op\" value=\"revoke\"><input type=\"hidden\" name=\"invite\" value=\"${inv.id}\"><button class=\"button small\" type=\"submit\">Cancel invite</button></form>\n")
+            } else {
+                inner.push("        <details class=\"invite-inline\">\n          <summary class=\"button small\">Invite</summary>\n          <form method=\"post\" class=\"invite-form\">${csrf_hidden(c.clone())}\n")
+                inner.push("            <input type=\"hidden\" name=\"op\" value=\"invite\"><input type=\"hidden\" name=\"member\" value=\"${m.id}\">\n")
+                inner.push("            <label class=\"field\"><span>${hh_esc(m.display_name)}'s email (the one they use for Pocket ID)</span>\n              <input type=\"email\" name=\"email\" required autocomplete=\"off\"></label>\n")
+                inner.push("            <button class=\"button primary\" type=\"submit\">Send invite</button>\n          </form>\n        </details>\n")
+            }
+        }
+        inner.push("    </li>\n")
+    }
+    for inv in other_invites {
+        let emailed: str = if inv.emailed_at.len() > 0 { ", emailed" } else { "" }
+        inner.push("    <li class=\"member\">\n      <span class=\"avatar small\">${hh_esc(hub_initial(inv.display_name.clone()))}</span>\n      <div class=\"member-text\">\n")
+        inner.push("        <span class=\"member-name\">${hh_esc(inv.display_name)} <span class=\"role\">${hh_role_label(inv.role.clone())}</span></span>\n")
+        inner.push("        <span class=\"muted member-status\">Invited ${hh_esc(inv.email)}${emailed}</span>\n      </div>\n")
+        if is_admin { inner.push("      <form method=\"post\">${csrf_hidden(c.clone())}<input type=\"hidden\" name=\"op\" value=\"revoke\"><input type=\"hidden\" name=\"invite\" value=\"${inv.id}\"><button class=\"button small\" type=\"submit\">Cancel invite</button></form>\n") }
+        inner.push("    </li>\n")
+    }
+    inner.push("  </ul>\n\n  <h2>Calendars</h2>\n  <ul class=\"members\">\n")
+    if calendars.len() == 0 {
+        inner.push("    <li class=\"muted empty\">No calendars on the hub yet.</li>\n")
+    } else {
+        for cal in calendars {
+            let who: str = if cal.member_id is .Some(_) { cal.member_color.clone() } else { "#6E7A86".clone() }
+            let ic: str = if cal.member_id is .Some(_) { cal.member_initial.clone() } else { "★".clone() }
+            let whose: str = if cal.member_id is .Some(_) { "${cal.member_name}'s" } else { "Everyone's".clone() }
+            inner.push("    <li class=\"member\" style=\"--who: ${hh_esc(who)}\">\n      <span class=\"avatar small\">${hh_esc(ic)}</span>\n      <div class=\"member-text\">\n")
+            inner.push("        <span class=\"member-name\">${hh_esc(cal.name)}</span>\n        <span class=\"muted member-status\">${hh_esc(whose)} · ${hh_esc(cal_calendar_masked_url(cal.url.clone()))}</span>\n      </div>\n")
+            if is_admin {
+                let confirm = "return confirm('Remove ${hh_esc(cal.name)} from the hub?')"
+                inner.push("      <form method=\"post\" onsubmit=\"${confirm}\">${csrf_hidden(c.clone())}<input type=\"hidden\" name=\"op\" value=\"remove_calendar\"><input type=\"hidden\" name=\"calendar\" value=\"${cal.id}\"><button class=\"button small\" type=\"submit\">Remove</button></form>\n")
+            }
+            inner.push("    </li>\n")
+        }
+    }
+    inner.push("  </ul>\n")
+    if is_admin {
+        inner.push("  <details class=\"card add-calendar\">\n    <summary class=\"button\">Add a calendar</summary>\n    <form method=\"post\" class=\"invite-form\">${csrf_hidden(c.clone())}\n")
+        inner.push("      <input type=\"hidden\" name=\"op\" value=\"add_calendar\">\n")
+        inner.push("      <label class=\"field\"><span>Name</span><input type=\"text\" name=\"name\" maxlength=\"60\" placeholder=\"Family\" required></label>\n")
+        inner.push("      <label class=\"field\"><span>Calendar address (ICS)</span><input type=\"url\" name=\"url\" required autocomplete=\"off\" placeholder=\"https://calendar.google.com/calendar/ical/…/basic.ics\"></label>\n")
+        inner.push("      <p class=\"muted small-note\">Google Calendar: Settings → the calendar → Integrate calendar → <strong>Secret address in iCal format</strong>. Anyone with it can read the calendar, so it's only ever used by vHub.</p>\n")
+        inner.push("      <label class=\"field\"><span>Whose is it</span>\n        <select name=\"member\"><option value=\"\">Everyone</option>")
+        for m in members.clone() { inner.push("<option value=\"${m.id}\">${hh_esc(m.display_name)}</option>") }
+        inner.push("</select>\n      </label>\n      <button class=\"button primary\" type=\"submit\">Add calendar</button>\n    </form>\n  </details>\n")
+    }
+    inner.push("\n  <h2>Screens</h2>\n  <ul class=\"members\">\n")
+    if devices.len() == 0 {
+        inner.push("    <li class=\"muted empty\">No screens paired yet. A screen running vHub shows a code to pair it.</li>\n")
+    } else {
+        for d in devices {
+            inner.push("    <li class=\"member\">\n      <span class=\"avatar small\" style=\"--who: var(--ink-soft)\"><svg viewBox=\"0 0 24 24\" width=\"22\" height=\"22\" aria-hidden=\"true\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"13\" rx=\"2\" /><path d=\"M8 21h8M12 17v4\" /></svg></span>\n")
+            inner.push("      <div class=\"member-text\">\n        <span class=\"member-name\">${hh_esc(d.name)}</span>\n        <span class=\"muted member-status\">")
+            if d.last_seen_at.len() > 0 { inner.push("Last seen ${hh_timesince(d.last_seen_at.clone(), c.now)} ago") } else { inner.push("Not seen yet") }
+            if d.approved_by_name.len() > 0 { inner.push(" · paired by ${hh_esc(d.approved_by_name)}") }
+            inner.push("</span>\n      </div>\n")
+            if is_admin {
+                let confirm = "return confirm('Unpair ${hh_esc(d.name)}? It will need pairing again.')"
+                inner.push("      <form method=\"post\" onsubmit=\"${confirm}\">${csrf_hidden(c.clone())}<input type=\"hidden\" name=\"op\" value=\"revoke_device\"><input type=\"hidden\" name=\"device\" value=\"${d.id}\"><button class=\"button small\" type=\"submit\">Unpair</button></form>\n")
+            }
+            inner.push("    </li>\n")
+        }
+    }
+    inner.push("  </ul>\n")
+    if is_admin { inner.push("  <p><a class=\"button\" href=\"/activate/\">Pair a screen</a></p>\n") }
+    if is_admin {
+        inner.push("\n  <h2>Invite someone new</h2>\n  <form method=\"post\" class=\"card invite-form\">${csrf_hidden(c.clone())}\n")
+        inner.push("    <input type=\"hidden\" name=\"op\" value=\"invite\">\n")
+        inner.push("    <label class=\"field\"><span>Name</span><input type=\"text\" name=\"name\" maxlength=\"40\" required autocomplete=\"off\"></label>\n")
+        inner.push("    <label class=\"field\"><span>Email (the one they use for Pocket ID)</span><input type=\"email\" name=\"email\" required autocomplete=\"off\"></label>\n")
+        inner.push("    <label class=\"field\"><span>Role</span>\n      <select name=\"role\"><option value=\"admin\">Admin (can invite and manage)</option><option value=\"member\" selected>Member</option></select>\n    </label>\n")
+        inner.push("    <button class=\"button primary\" type=\"submit\">Send invite</button>\n  </form>\n")
+    }
+    inner.push("</main>\n")
+    inner.push("<script>\n  document.querySelectorAll(\"[data-copy]\").forEach((b) => b.addEventListener(\"click\", async () => {\n    const input = b.parentElement.querySelector(\"[data-copy-source]\");\n    input.select();\n    try { await navigator.clipboard.writeText(input.value); b.textContent = \"Copied\"; } catch { document.execCommand(\"copy\"); }\n  }));\n</script>")
+    let _ = user
+    hh_page(c, "${h.name} · vHub", "", inner)
+}
+
+pub fn hh_settings_html(c: Ctx, a: HubAccess, user: Account, msgs: Vec<Flash>, workspaces: Vec<Workspace>,
+                        workspace_id: Option<i64>, workspace_changed: bool, projects: Vec<SettingsProject>,
+                        people: Vec<Assignee>, members: Vec<HHMemberRow>, lists: Vec<SettingsListRow>,
+                        lists_error: str, vtodo_error: str, places: Vec<Place>) -> str {
+    let h = a.household.clone()
+    let ws: i64 = workspace_id ?? 0
+    let inner: str = "<main class=\"page settings\">\n"
+    inner.push(hh_account_nav(c.clone(), ""))
+    inner.push("\n  <header class=\"page-head\"><h1>Hub settings</h1></header>\n  ")
+    inner.push(hh_notices(msgs))
+    inner.push("\n  <nav class=\"jump\" aria-label=\"Sections\"><a href=\"#chores\">Chores</a><a href=\"#people\">People</a><a href=\"#lists\">Lists</a><a href=\"#weather\">Weather</a></nav>\n\n")
+    inner.push("  <h2 id=\"chores\">Chores</h2>\n  <p class=\"muted\">The hub shows tasks from these vTodo projects that are due today or overdue, plus the ones finished today.</p>\n")
+    if vtodo_error.len() > 0 { inner.push("  <p class=\"notice error\">${hh_esc(vtodo_error)}</p>\n") }
+    inner.push("  <form method=\"get\" id=\"workspace-form\"></form>\n  <form method=\"post\" class=\"card stack\">${csrf_hidden(c.clone())}\n")
+    inner.push("    <input type=\"hidden\" name=\"op\" value=\"save_chores\"><input type=\"hidden\" name=\"workspace\" value=\"${ws}\">\n")
+    inner.push("    <label class=\"field\"><span>vTodo workspace</span>\n      <select name=\"workspace\" form=\"workspace-form\" data-autosubmit>\n")
+    if ws == 0 { inner.push("        <option value=\"\">Choose…</option>\n") }
+    for w in workspaces.clone() {
+        let sel: str = if w.id == ws { " selected" } else { "" }
+        inner.push("        <option value=\"${w.id}\"${sel}>${hh_esc(w.name)}</option>\n")
+    }
+    inner.push("      </select>\n    </label>\n    <noscript><button class=\"button small\" type=\"submit\" form=\"workspace-form\">Show its projects</button></noscript>\n")
+    if ws > 0 {
+        inner.push("    <fieldset class=\"checks\"><legend>Projects with chores</legend>\n      <div class=\"opts\">\n")
+        if projects.len() == 0 {
+            let msg: str = if vtodo_error.len() > 0 { "Not available right now." } else { "This workspace has no projects." }
+            inner.push("      <p class=\"muted\">${msg}</p>\n")
+        } else {
+            for p in projects {
+                let checked: str = if p.checked { " checked" } else { "" }
+                inner.push("      <label class=\"opt\"><input class=\"tick\" type=\"checkbox\" name=\"projects\" value=\"${p.id}\"${checked}>\n")
+                if p.color.len() > 0 { inner.push("        <span class=\"swatch\" style=\"background: ${hh_esc(p.color)}\"></span>") }
+                inner.push("<span>${hh_esc(p.name)}</span></label>\n")
+            }
+        }
+        inner.push("      </div>\n    </fieldset>\n")
+        if workspace_changed { inner.push("    <p class=\"muted small-note\">Not saved yet: the hub still uses the workspace it had.</p>\n") }
+        inner.push("    <button class=\"button primary\" type=\"submit\">Save chores</button>\n")
+    }
+    inner.push("  </form>\n\n  <h2 id=\"people\">People</h2>\n  <p class=\"muted\">Each person's tile shows the chores assigned to their vTodo person. Chores assigned to nobody here go on Everyone.</p>\n")
+    inner.push("  <form method=\"post\" class=\"stack\">${csrf_hidden(c.clone())}\n    <input type=\"hidden\" name=\"op\" value=\"save_people\">\n    <ul class=\"members\" data-sortable>\n")
+    for m in members.clone() {
+        inner.push("      <li class=\"member person-edit\" style=\"--who: ${hh_esc(m.color)}\">\n        <input type=\"hidden\" name=\"member\" value=\"${m.id}\">\n")
+        inner.push("        <span class=\"avatar small\">${hh_esc(hub_initial(m.display_name.clone()))}</span>\n")
+        inner.push("        <label class=\"field grow\"><span>Name on the hub</span><input type=\"text\" name=\"m${m.id}-name\" value=\"${hh_esc(m.display_name)}\" maxlength=\"40\" required></label>\n")
+        inner.push("        <label class=\"field who\"><span>vTodo person</span>\n          <select name=\"m${m.id}-assignee\">\n            <option value=\"\">Nobody</option>\n")
+        for a2 in people.clone() {
+            let sel: str = if m.vtodo_assignee_id is .Some(ma) && ma == a2.id { " selected" } else { "" }
+            inner.push("            <option value=\"${a2.id}\"${sel}>${hh_esc(a2.name)}</option>\n")
+        }
+        if m.vtodo_assignee_id is .Some(ma) && people.len() == 0 {
+            inner.push("            <option value=\"${ma}\" selected>vTodo person #${ma}</option>\n")
+        }
+        inner.push("          </select>\n        </label>\n        <fieldset class=\"colors\"><legend>Colour</legend>\n")
+        let lower_color = vsuite.lower(m.color.clone())
+        let mut_pal_hit: bool = false
+        for col in HH_PALETTE.clone() {
+            let checked: str = if vsuite.lower(col.clone()) == lower_color { mut_pal_hit = true; " checked" } else { "" }
+            inner.push("          <label class=\"color\" style=\"--c: ${col}\"><input type=\"radio\" name=\"m${m.id}-color\" value=\"${col}\"${checked}><span class=\"visually-hidden\">${col}</span></label>\n")
+        }
+        if !mut_pal_hit {
+            inner.push("          <label class=\"color\" style=\"--c: ${hh_esc(m.color)}\"><input type=\"radio\" name=\"m${m.id}-color\" value=\"${hh_esc(m.color)}\" checked><span class=\"visually-hidden\">${hh_esc(m.color)}</span></label>\n")
+        }
+        inner.push("        </fieldset>\n        <span class=\"row-tools\">\n          <span class=\"role\">${hh_role_label(m.role.clone())}</span>\n")
+        inner.push("          <button type=\"button\" class=\"button small\" data-move=\"-1\" aria-label=\"Move ${hh_esc(m.display_name)} up\">↑</button>\n")
+        inner.push("          <button type=\"button\" class=\"button small\" data-move=\"1\" aria-label=\"Move ${hh_esc(m.display_name)} down\">↓</button>\n")
+        let mut_can_remove: bool = true
+        if m.user_id is .Some(uid) && uid == user.id { mut_can_remove = false }
+        if mut_can_remove {
+            inner.push("          <button class=\"button small\" type=\"submit\" form=\"remove-${m.id}\">Remove</button>\n")
+        }
+        inner.push("        </span>\n      </li>\n")
+    }
+    inner.push("    </ul>\n    <button class=\"button primary\" type=\"submit\">Save people</button>\n  </form>\n")
+    for m in members.clone() {
+        let mut_can_rm: bool = true
+        if m.user_id is .Some(uid) && uid == user.id { mut_can_rm = false }
+        if mut_can_rm {
+            let confirm = "return confirm('Remove ${hh_esc(m.display_name)} from ${hh_esc(h.name)}?')"
+            inner.push("  <form method=\"post\" id=\"remove-${m.id}\" onsubmit=\"${confirm}\">${csrf_hidden(c.clone())}<input type=\"hidden\" name=\"op\" value=\"remove_member\"><input type=\"hidden\" name=\"member\" value=\"${m.id}\"></form>\n")
+        }
+    }
+    inner.push("  <details class=\"card add-calendar\">\n    <summary class=\"button\">Add someone</summary>\n    <form method=\"post\" class=\"invite-form\">${csrf_hidden(c.clone())}\n      <input type=\"hidden\" name=\"op\" value=\"add_member\">\n")
+    inner.push("      <label class=\"field\"><span>Name</span><input type=\"text\" name=\"name\" maxlength=\"40\" required autocomplete=\"off\"></label>\n")
+    inner.push("      <label class=\"field\"><span>Role</span>\n        <select name=\"role\"><option value=\"admin\">Admin</option><option value=\"member\">Member</option><option value=\"kid\" selected>Kid</option></select>\n      </label>\n")
+    inner.push("      <label class=\"field\"><span>vTodo person</span>\n        <select name=\"assignee\"><option value=\"\">Nobody</option>")
+    for a2 in people.clone() { inner.push("<option value=\"${a2.id}\">${hh_esc(a2.name)}</option>") }
+    inner.push("</select>\n      </label>\n")
+    inner.push("      <p class=\"muted small-note\">Kids use the kitchen screen and don't sign in. Adults get an invite from the Household page.</p>\n      <button class=\"button primary\" type=\"submit\">Add</button>\n    </form>\n  </details>\n\n")
+    inner.push("  <h2 id=\"lists\">Lists</h2>\n  <p class=\"muted\">vJournal lists the hub can see. Tick the ones to show on the kitchen screen; the order here is the order there.</p>\n")
+    if lists_error.len() > 0 { inner.push("  <p class=\"notice error\">${hh_esc(lists_error)}</p>\n") }
+    inner.push("  <form method=\"post\" class=\"stack\">${csrf_hidden(c.clone())}\n    <input type=\"hidden\" name=\"op\" value=\"save_lists\">\n    <ul class=\"members\" data-sortable>\n")
+    if lists.len() == 0 {
+        inner.push("      <li class=\"muted empty\">No lists. Share a vJournal list with the vHub agent to see it here.</li>\n")
+    } else {
+        for l in lists {
+            let checked: str = if l.shown { " checked" } else { "" }
+            let status: str = if l.missing { "vHub can't open this list any more" } else if l.owner.len() > 0 { "${l.owner}'s list" } else { "" }
+            inner.push("      <li class=\"member list-edit\">\n        <input type=\"hidden\" name=\"list\" value=\"${hh_esc(l.id)}\">\n")
+            inner.push("        <input class=\"tick\" type=\"checkbox\" name=\"shown\" value=\"${hh_esc(l.id)}\"${checked} aria-label=\"Show ${hh_esc(l.title)} on the hub\">\n")
+            inner.push("        <div class=\"member-text\">\n          <span class=\"member-name\">${hh_esc(l.title)}</span>\n          <span class=\"muted member-status\">${hh_esc(status)}</span>\n        </div>\n")
+            inner.push("        <label class=\"field\"><span>Name on the hub</span><input type=\"text\" name=\"l${hh_esc(l.id)}-name\" value=\"${hh_esc(l.name)}\" maxlength=\"80\" placeholder=\"${hh_esc(l.title)}\"></label>\n")
+            inner.push("        <span class=\"row-tools\">\n          <button type=\"button\" class=\"button small\" data-move=\"-1\" aria-label=\"Move ${hh_esc(l.title)} up\">↑</button>\n          <button type=\"button\" class=\"button small\" data-move=\"1\" aria-label=\"Move ${hh_esc(l.title)} down\">↓</button>\n        </span>\n      </li>\n")
+        }
+    }
+    inner.push("    </ul>\n")
+    if lists.len() > 0 { inner.push("    <button class=\"button primary\" type=\"submit\">Save lists</button>\n") }
+    inner.push("  </form>\n\n  <h2 id=\"weather\">Weather</h2>\n  <div class=\"card stack\">\n    <p>")
+    if h.place_name.len() > 0 { inner.push("Showing the weather for <strong>${hh_esc(h.place_name)}</strong>.") }
+    else if h.latitude is .Some(_) { inner.push("Showing the weather for the saved spot.") }
+    else { inner.push("No weather on the hub yet. Find your town to add it.") }
+    inner.push("</p>\n")
+    if places.len() > 0 {
+        inner.push("    <p class=\"field\"><span>Which one?</span></p>\n")
+        for p in places {
+            inner.push("    <form method=\"post\">${csrf_hidden(c.clone())}\n      <input type=\"hidden\" name=\"op\" value=\"set_place\"><input type=\"hidden\" name=\"latitude\" value=\"${p.latitude}\">\n      <input type=\"hidden\" name=\"longitude\" value=\"${p.longitude}\"><input type=\"hidden\" name=\"label\" value=\"${hh_esc(p.label)}\">\n      <button class=\"button place\" type=\"submit\">${hh_esc(p.label)}</button>\n    </form>\n")
+        }
+    }
+    inner.push("    <form method=\"post\" class=\"copy-row\">${csrf_hidden(c.clone())}\n      <input type=\"hidden\" name=\"op\" value=\"find_place\">\n      <input type=\"text\" name=\"place\" required placeholder=\"Town, e.g. Denver\" aria-label=\"Town\" autocomplete=\"off\">\n      <button class=\"button\" type=\"submit\">Find</button>\n    </form>\n")
+    inner.push("    <form method=\"post\" class=\"copy-row wrap\">${csrf_hidden(c.clone())}\n      <input type=\"hidden\" name=\"op\" value=\"save_weather\">\n")
+    let f_sel: str = if h.fahrenheit { " selected" } else { "" }
+    let c_sel: str = if !h.fahrenheit { " selected" } else { "" }
+    inner.push("      <select name=\"unit\" aria-label=\"Temperature unit\"><option value=\"F\"${f_sel}>°F</option><option value=\"C\"${c_sel}>°C</option></select>\n      <button class=\"button\" type=\"submit\">Save unit</button>\n")
+    if h.latitude is .Some(_) { inner.push("      <button class=\"button\" type=\"submit\" name=\"clear\" value=\"1\">Turn weather off</button>\n") }
+    inner.push("    </form>\n  </div>\n</main>\n")
+    inner.push("<script>\n  document.querySelectorAll(\"[data-autosubmit]\").forEach((s) => s.addEventListener(\"change\", () => s.form.submit()));\n  document.querySelectorAll(\"[data-move]\").forEach((b) => b.addEventListener(\"click\", () => {\n    const li = b.closest(\"li\");\n    const step = Number(b.dataset.move);\n    const other = step < 0 ? li.previousElementSibling : li.nextElementSibling;\n    if (!other) return;\n    other.insertAdjacentElement(step < 0 ? \"beforebegin\" : \"afterend\", li);\n    b.focus();\n  }));\n  document.querySelectorAll(\".color input\").forEach((r) => r.addEventListener(\"change\", () => {\n    r.closest(\"li\").style.setProperty(\"--who\", r.value);\n  }));\n</script>")
+    hh_page(c, "Hub settings · ${h.name} · vHub", "", inner)
+}
+
+pub fn hh_invite_gone_html(c: Ctx) -> str {
+    let card: str = "<h1>This invite has ended</h1>\n  <p class=\"muted\">It was used already, cancelled, or it's more than two weeks old. Ask for a new one, or sign in if you've already joined.</p>\n  <a class=\"button primary wide\" href=\"/login/\">Sign in</a>"
+    auth_page_html(c, "Invite expired", card)
+}
+
+pub fn hh_invite_login_html(c: Ctx, inv: InviteRow) -> str {
+    let next = "/invite/${inv.token}/"
+    let start = "/accounts/oidc/pocketid/login/?next=${vsuite.url_encode(next)}"
+    let card: str = "<h1>Join ${hh_esc(inv.household_name.clone())}</h1>\n  <p class=\"muted\">${hh_esc(inv.inviter_name.clone())} invited you to ${hh_esc(inv.household_name.clone())} on vHub: chores, lists and photos for the family screen. Sign in to join.</p>\n  <form method=\"post\" action=\"${start}\">${csrf_hidden(c.clone())}\n    <button class=\"button primary wide\" type=\"submit\">Sign in with Antigen</button>\n  </form>"
+    auth_page_html(c, "Sign in", card)
+}
