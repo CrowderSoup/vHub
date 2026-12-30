@@ -135,14 +135,14 @@ try:
     lock = json.load(open(os.path.join(ROOT, "package-lock.json")))
     ok("artery-workers pinned 0.3.0", pkg["devDependencies"]["artery-workers"] == "0.3.0" and lock["packages"]["node_modules/artery-workers"]["version"] == "0.3.0")
     ok("Blood toolchain pinned 0.0.19", 'toolchain: "0.0.19"' in open(os.path.join(ROOT, "workspace.blood")).read())
-    r = subprocess.run(["node", os.path.join(COMMON, "tools/check-vendor.mjs"), ROOT, "--source"], capture_output=True, text=True)
-    ok("vendored vsuite matches lock and common source", r.returncode == 0, r.stdout + r.stderr)
+    r = subprocess.run(["node", os.path.join(ROOT, "tools/check-vendor.mjs"), ROOT], capture_output=True, text=True)
+    ok("vendored vsuite matches lock", r.returncode == 0, r.stdout + r.stderr)
     tmp = tempfile.mkdtemp(prefix="vhub-vendor-", dir="/tmp/opencode")
     try:
         os.makedirs(os.path.join(tmp, "vendor")); shutil.copytree(os.path.join(ROOT, "vendor/vsuite"), os.path.join(tmp, "vendor/vsuite"))
         shutil.copy(os.path.join(ROOT, "vendor/vsuite.lock.json"), os.path.join(tmp, "vendor/vsuite.lock.json"))
         open(os.path.join(tmp, "vendor/vsuite/util.blood"), "a").write("\n// edited\n")
-        r2 = subprocess.run(["node", os.path.join(COMMON, "tools/check-vendor.mjs"), tmp], capture_output=True, text=True)
+        r2 = subprocess.run(["node", os.path.join(ROOT, "tools/check-vendor.mjs"), tmp], capture_output=True, text=True)
         ok("check-vendor fails when the copy is edited", r2.returncode != 0 and "edited util.blood" in (r2.stdout + r2.stderr), r2.stdout + r2.stderr)
     finally: shutil.rmtree(tmp, ignore_errors=True)
 

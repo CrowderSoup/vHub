@@ -46,7 +46,7 @@ if (configIssues.length) {
 	process.exit(1);
 }
 const read = (f) => fs.readFileSync(path.join(root, f), "utf8");
-const sharedLimits = fs.readFileSync(path.join(root, "../../vSuite-blood/common/dev/d1_limits.mjs"), "utf8");
+const sharedLimits = fs.readFileSync(path.join(root, "dev/d1_limits.mjs"), "utf8");
 // The simulator answers D1 calls in no time, and Cloudflare in tens of milliseconds. So with --d1-delay (also 0) they are
 // counted, answered that much later, and told at /__d1. Around the app, not in it.
 const d1Delay = opt("--d1-delay", "");

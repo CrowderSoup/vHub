@@ -5,3 +5,4 @@ build/
 .wrangler/
 .dev.vars
 *.log
+.cloudflare/

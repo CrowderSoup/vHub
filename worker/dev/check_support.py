@@ -101,7 +101,7 @@ const manifest = {
   mainModule: "db_limit.js",
   modules: {
     "db_limit.js": { type: "esm", contents: limitSrc },
-    "d1_limits.js": { type: "esm", contents: fs.readFileSync(path.join(root, "../../vSuite-blood/common/dev/d1_limits.mjs"), "utf8") },
+    "d1_limits.js": { type: "esm", contents: fs.readFileSync(path.join(root, "dev/d1_limits.mjs"), "utf8") },
     "worker.js": { type: "esm", contents: read("worker.js") },
     ...(CFG.hold ? { "hold_worker.js": { type: "esm", contents: read("dev/hold_worker.js") } } : {}),
     "env_check.js": { type: "esm", contents: read("env_check.js") },
